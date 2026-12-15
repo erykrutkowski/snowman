@@ -1,5 +1,7 @@
 set(SOURCES
     main.cpp
+    SourceMap.cpp
+    SourceMap.h
 )
 
 add_executable(nocode ${SOURCES})

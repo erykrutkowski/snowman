@@ -4,6 +4,9 @@
 
 #include <nc/common/make_unique.h>
 
+#include <nc/core/ir/Statement.h>
+#include <nc/core/ir/Term.h>
+#include <nc/core/likec/Statement.h>
 #include <nc/core/likec/BinaryOperator.h>
 #include <nc/core/likec/Expression.h>
 #include <nc/core/likec/IntegerConstant.h>
@@ -12,6 +15,23 @@
 namespace nc {
 namespace core {
 namespace likec {
+
+Origin getOrigin(const TreeNode *node) {
+    assert(node);
+    Origin origin;
+    if (auto statement = node->as<Statement>()) {
+        origin.statement = statement->statement();
+    } else if (auto expression = node->as<Expression>()) {
+        origin.term = expression->term();
+        if (origin.term) {
+            origin.statement = origin.term->statement();
+        }
+    }
+    if (origin.statement) {
+        origin.instruction = origin.statement->instruction();
+    }
+    return origin;
+}
 
 std::unique_ptr<Expression> divide(Expression *dividend, SignedConstantValue divisor) {
     assert(divisor != 0);

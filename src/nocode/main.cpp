@@ -24,6 +24,11 @@
 
 #include <nc/config.h>
 
+#include "SourceMap.h"
+
+#include <algorithm>
+#include <boost/optional.hpp>
+#include <nc/common/RangeClass.h>
 #include <nc/common/Branding.h>
 #include <nc/common/Exception.h>
 #include <nc/common/Foreach.h>
@@ -48,17 +53,15 @@
 #include <nc/core/ir/Terms.h>
 #include <nc/core/ir/cflow/Graphs.h>
 #include <nc/core/likec/Tree.h>
+#include <nc/core/mangling/Demangler.h>
 
 #include <QCoreApplication>
 #include <QFile>
 #include <QStringList>
 #include <QTextStream>
 
-#include <nc/core/image/Section.h>
-
 const char *self = "nocode";
 
-QTextStream qin(stdin, QIODevice::ReadOnly);
 QTextStream qout(stdout, QIODevice::WriteOnly);
 QTextStream qerr(stderr, QIODevice::WriteOnly);
 
@@ -71,10 +74,15 @@ void openFileForWritingAndCall(const QString &filename, T functor) {
     } else {
         QFile file(filename);
         if (!file.open(QIODevice::WriteOnly)) {
-            throw nc::Exception("could not open file for writing");
+            throw nc::Exception(filename + ": " + file.errorString());
         }
         QTextStream out(&file);
+        out.setCodec("UTF-8");
         functor(out);
+        out.flush();
+        if (out.status() != QTextStream::Ok || !file.flush()) {
+            throw nc::Exception(filename + ": " + file.errorString());
+        }
     }
 }
 
@@ -108,7 +116,7 @@ void printSections(nc::core::Context &context, QTextStream &out) {
     }
 }
 
-void printSymbols(nc::core::Context &context, QTextStream &out) {
+void printSymbols(nc::core::Context &context, QTextStream &out, bool demangle) {
     foreach (const auto *symbol, context.image()->symbols()) {
         QString value;
         if (symbol->value()) {
@@ -118,7 +126,15 @@ void printSymbols(nc::core::Context &context, QTextStream &out) {
         }
         out << QString("symbol name = '%1', type = %2, value = 0x%3, section = %4")
             .arg(symbol->name()).arg(symbol->type().getName()).arg(value)
-            .arg(symbol->section() ? symbol->section()->name() : QString()) << '\n';
+            .arg(symbol->section() ? symbol->section()->name() : QString());
+        if (demangle && (symbol->name().startsWith("_Z") || symbol->name().startsWith("__Z") ||
+                         symbol->name().startsWith('?'))) {
+            const auto pretty = context.image()->demangler()->demangle(symbol->name());
+            if (!pretty.isEmpty()) {
+                out << ", demangled = '" << pretty << "'";
+            }
+        }
+        out << '\n';
     }
 }
 
@@ -128,6 +144,51 @@ void printRegionGraphs(nc::core::Context &context, QTextStream &out) {
         context.graphs()->at(function)->print(out);
     }
     out << "}" << '\n';
+}
+
+using AddressRange = nc::Range<nc::ByteAddr>;
+
+nc::ByteAddr parseAddress(const QString &text) {
+    bool ok;
+    const auto value = text.toULongLong(&ok, 16);
+    if (!ok || text != text.trimmed() || text.startsWith('-') || text.startsWith('+')) {
+        throw nc::Exception(QString("invalid hexadecimal address: %1").arg(text));
+    }
+    return static_cast<nc::ByteAddr>(value);
+}
+
+AddressRange checkedRange(nc::ByteAddr begin, nc::ByteAddr end) {
+    if (begin >= end || (begin < 0 && end >= 0)) {
+        throw nc::Exception("invalid address range, expected start < end");
+    }
+    return AddressRange(begin, end);
+}
+
+void disassemble(nc::core::Context &context, const std::vector<AddressRange> &ranges) {
+    if (ranges.empty()) {
+        nc::core::Driver::disassemble(context);
+        return;
+    }
+    for (const auto &range : ranges) {
+        const nc::core::image::Section *match = nullptr;
+        for (const auto *section : context.image()->sections()) {
+            if (section->addr() <= range.start() && range.end() <= section->endAddr()) {
+                // In relocatable objects several sections may start at zero.
+                if (section->isCode()) {
+                    match = section;
+                    break;
+                }
+                if (!match && section->isAllocated()) {
+                    match = section;
+                }
+            }
+        }
+        if (!match) {
+            throw nc::Exception(QString("no single mapped section contains [0x%1, 0x%2)")
+                                    .arg(range.start(), 0, 16).arg(range.end(), 0, 16));
+        }
+        nc::core::Driver::disassemble(context, match, range.start(), range.end());
+    }
 }
 
 void help() {
@@ -146,8 +207,10 @@ void help() {
          << "  --print-ir[=FILE]           Print intermediate representation in DOT language to the file." << '\n'
          << "  --print-regions[=FILE]      Print results of structural analysis in DOT language to the file." << '\n'
          << "  --print-cxx[=FILE]          Print reconstructed program into given file." << '\n'
-         << "  --from[=ADDR]               From disassemble boundary." << '\n'
-         << "  --to[=ADDR]                 To disassemble boundary." << '\n'
+         << "  --print-ranges[=FILE]       Map instructions to C++ text (address, UTF-16 start, end)." << '\n'
+         << "  --demangle                  Append decoded C++ names to --print-symbols." << '\n'
+         << "  --from=ADDR --to=ADDR       Disassemble [from, to), hexadecimal addresses." << '\n'
+         << "  --range=START:END           Select a hexadecimal [start, end) range. Repeatable." << '\n'
          << '\n'
          << branding.applicationName() << " is a command-line native code to C/C++ decompiler." << '\n'
          << "It parses given files, decompiles them, and prints the requested" << '\n'
@@ -173,6 +236,7 @@ void help() {
 
 int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
+    qout.setCodec("UTF-8");
 
     try {
         QString sectionsFile;
@@ -182,14 +246,12 @@ int main(int argc, char *argv[]) {
         QString irFile;
         QString regionsFile;
         QString cxxFile;
-        nc::ByteAddr from_addr = 0;
-        nc::ByteAddr to_addr = 0;
-
+        QString rangesFile;
+        boost::optional<nc::ByteAddr> from, to;
+        std::vector<AddressRange> ranges;
         bool autoDefault = true;
         bool verbose = false;
-
-        std::vector<nc::ByteAddr> functionAddresses;
-        std::vector<nc::ByteAddr> callAddresses;
+        bool demangle = false;
 
         QStringList files;
 
@@ -199,9 +261,23 @@ int main(int argc, char *argv[]) {
             QString arg = args[i];
             if (arg == "--help" || arg == "-h") {
                 help();
-                return 1;
+                return 0;
             } else if (arg == "--verbose" || arg == "-v") {
                 verbose = true;
+            } else if (arg == "--demangle") {
+                demangle = true;
+            } else if (arg.startsWith("--from=") || arg.startsWith("--to=")) {
+                auto &bound = arg.startsWith("--from=") ? from : to;
+                if (bound) {
+                    throw nc::Exception("duplicate address bound, use --range for multiple intervals");
+                }
+                bound = parseAddress(arg.section('=', 1));
+            } else if (arg.startsWith("--range=")) {
+                const auto bounds = arg.section('=', 1).split(':');
+                if (bounds.size() != 2) {
+                    throw nc::Exception("expected --range=START:END");
+                }
+                ranges.push_back(checkedRange(parseAddress(bounds[0]), parseAddress(bounds[1])));
 
             #define FILE_OPTION(option, variable)       \
             } else if (arg == option) {                 \
@@ -209,12 +285,10 @@ int main(int argc, char *argv[]) {
                 autoDefault = false;                    \
             } else if (arg.startsWith(option "=")) {    \
                 variable = arg.section('=', 1);         \
+                if (variable.isEmpty()) {               \
+                    throw nc::Exception("empty output filename for " option); \
+                }                                       \
                 autoDefault = false;
-            #define ADDR_OPTION(option, variable)                   \
-            } else if (arg.startsWith(option "=")) {                \
-                bool ok;                                            \
-                variable = arg.section('=', 1).toInt(&ok,16);       \
-                autoDefault = true;
 
             FILE_OPTION("--print-sections", sectionsFile)
             FILE_OPTION("--print-symbols", symbolsFile)
@@ -223,11 +297,9 @@ int main(int argc, char *argv[]) {
             FILE_OPTION("--print-ir", irFile)
             FILE_OPTION("--print-regions", regionsFile)
             FILE_OPTION("--print-cxx", cxxFile)
-            ADDR_OPTION("--from", from_addr)
-            ADDR_OPTION("--to", to_addr)
+            FILE_OPTION("--print-ranges", rangesFile)
 
             #undef FILE_OPTION
-            #undef ADDR_OPTION
 
             } else if (arg == "--") {
                 while (++i < args.size()) {
@@ -240,6 +312,22 @@ int main(int argc, char *argv[]) {
             }
         }
 
+        if (from || to) {
+            if (!from || !to) {
+                throw nc::Exception("--from and --to must be supplied together");
+            }
+            ranges.push_back(checkedRange(*from, *to));
+        }
+        std::sort(ranges.begin(), ranges.end());
+        for (std::size_t i = 0; i < ranges.size(); ++i) {
+            const auto &range = ranges[i];
+            if (i && range.start() < ranges[i - 1].end()) {
+                throw nc::Exception("overlapping address ranges");
+            }
+        }
+        if (demangle && symbolsFile.isEmpty()) {
+            throw nc::Exception("--demangle requires --print-symbols");
+        }
         if (autoDefault) {
             cxxFile = "-";
         }
@@ -265,28 +353,32 @@ int main(int argc, char *argv[]) {
         }
 
         openFileForWritingAndCall(sectionsFile, [&](QTextStream &out) { printSections(context, out); });
-        openFileForWritingAndCall(symbolsFile, [&](QTextStream &out) { printSymbols(context, out); });
+        openFileForWritingAndCall(symbolsFile, [&](QTextStream &out) { printSymbols(context, out, demangle); });
 
-        if (!instructionsFile.isEmpty() || !cfgFile.isEmpty() || !irFile.isEmpty() || !regionsFile.isEmpty() || !cxxFile.isEmpty()) {
-            if(from_addr && to_addr)
-            {
-                foreach (const nc::core::image::Section *section, context.image()->sections())
-                    if( from_addr >= section->addr() && to_addr <= section->endAddr() )
-                        nc::core::Driver::disassemble(context, section, from_addr, to_addr);
-            }
-            else
-                nc::core::Driver::disassemble(context);
-
+        const bool decompile = !cfgFile.isEmpty() || !irFile.isEmpty() || !regionsFile.isEmpty() ||
+                               !cxxFile.isEmpty() || !rangesFile.isEmpty();
+        if (!instructionsFile.isEmpty() || decompile) {
+            disassemble(context, ranges);
             openFileForWritingAndCall(instructionsFile, [&](QTextStream &out) { context.instructions()->print(out); });
 
-            if (!cfgFile.isEmpty() || !irFile.isEmpty() || !regionsFile.isEmpty() || !cxxFile.isEmpty()) {
+            if (decompile) {
                 nc::core::Driver::decompile(context);
 
                 openFileForWritingAndCall(cfgFile,     [&](QTextStream &out) { context.program()->print(out); });
                 openFileForWritingAndCall(irFile,      [&](QTextStream &out) { context.functions()->print(out); });
                 openFileForWritingAndCall(regionsFile, [&](QTextStream &out) { printRegionGraphs(context, out); });
-                openFileForWritingAndCall(cxxFile,     [&](QTextStream &out) { context.tree()->print(out); });
+                if (rangesFile.isEmpty()) {
+                    openFileForWritingAndCall(cxxFile, [&](QTextStream &out) { context.tree()->print(out); });
+                } else {
+                    const nocode::SourceMap map(*context.tree());
+                    openFileForWritingAndCall(cxxFile, [&](QTextStream &out) { out << map.text(); });
+                    openFileForWritingAndCall(rangesFile, [&](QTextStream &out) { map.printRanges(out); });
+                }
             }
+        }
+        qout.flush();
+        if (qout.status() != QTextStream::Ok) {
+            throw nc::Exception("could not write standard output");
         }
     } catch (const nc::Exception &e) {
         qerr << self << ": " << e.unicodeWhat() << '\n';

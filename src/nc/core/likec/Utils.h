@@ -11,9 +11,22 @@
 
 namespace nc {
 namespace core {
+namespace arch { class Instruction; }
+namespace ir { class Statement; class Term; }
+
 namespace likec {
 
 class Expression;
+class TreeNode;
+
+/** Machine and intermediate representations associated with a printed node. */
+struct Origin {
+    const ir::Statement *statement = nullptr;
+    const ir::Term *term = nullptr;
+    const arch::Instruction *instruction = nullptr;
+};
+
+Origin getOrigin(const TreeNode *node);
 
 /**
  * \param dividend A valid pointer to an expression.

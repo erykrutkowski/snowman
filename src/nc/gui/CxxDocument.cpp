@@ -41,6 +41,7 @@
 #include <nc/core/likec/LabelStatement.h>
 #include <nc/core/likec/Statement.h>
 #include <nc/core/likec/Tree.h>
+#include <nc/core/likec/Utils.h>
 #include <nc/core/likec/VariableDeclaration.h>
 #include <nc/core/likec/VariableIdentifier.h>
 
@@ -145,7 +146,7 @@ std::vector<const core::likec::TreeNode *> CxxDocument::getNodesIn(const Range<i
     auto rangeNodes = rangeTree_.getNodesIn(range);
 
     std::vector<const core::likec::TreeNode *> result;
-    result.reserve(result.size());
+    result.reserve(rangeNodes.size());
 
     foreach (auto rangeNode, rangeNodes) {
         result.push_back(getNode(rangeNode));
@@ -211,24 +212,10 @@ void CxxDocument::replaceText(const Range<int> &range, const QString &text) {
 void CxxDocument::getOrigin(const core::likec::TreeNode *node, const core::ir::Statement *&statement,
                             const core::ir::Term *&term, const core::arch::Instruction *&instruction)
 {
-    assert(node != nullptr);
-
-    statement = nullptr;
-    term = nullptr;
-    instruction = nullptr;
-
-    if (auto stmt = node->as<core::likec::Statement>()) {
-        statement = stmt->statement();
-    } else if (auto expr = node->as<core::likec::Expression>()) {
-        term = expr->term();
-        if (term) {
-            statement = term->statement();
-        }
-    }
-
-    if (statement) {
-        instruction = statement->instruction();
-    }
+    const auto origin = core::likec::getOrigin(node);
+    statement = origin.statement;
+    term = origin.term;
+    instruction = origin.instruction;
 }
 
 const core::likec::Declaration *CxxDocument::getDeclarationOfIdentifier(const core::likec::TreeNode *node) {
