@@ -3,8 +3,6 @@
 
 #pragma once
 
-#pragma once
-
 #include <nc/config.h>
 
 #include <QIODevice>
@@ -19,7 +17,8 @@ namespace input {
 template <class T>
 bool read(QIODevice *source, T &obj, std::size_t count = 1) {
     std::size_t size = sizeof(obj) * count;
-    return checked_cast<std::size_t>(source->read(reinterpret_cast<char *>(&obj), size)) == size;
+    const auto bytesRead = source->read(reinterpret_cast<char *>(&obj), size);
+    return bytesRead >= 0 && static_cast<std::size_t>(bytesRead) == size;
 }
 
 template <std::size_t size>

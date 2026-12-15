@@ -26,6 +26,9 @@
 
 #include <QString>
 
+#include <algorithm>
+#include <cstring>
+
 namespace nc {
 namespace core {
 namespace image {
@@ -37,21 +40,25 @@ ByteSize Reader::readBytes(ByteAddr addr, void *buf, ByteSize size) const {
 QString Reader::readAsciizString(ByteAddr addr, ByteSize maxSize) const {
     assert(maxSize >= 0);
 
-    if (maxSize == 0) {
-        return QString();
+    // A string-table bound can be many megabytes. Read only as far as
+    // the terminator instead of allocating the remaining table for each name.
+    QString result;
+    char buffer[256];
+    while (maxSize > 0) {
+        const auto requested = std::min<ByteSize>(maxSize, sizeof(buffer));
+        const auto size = readBytes(addr, buffer, requested);
+        if (size <= 0) {
+            break;
+        }
+        const auto end = static_cast<const char *>(std::memchr(buffer, 0, size));
+        result += QString::fromLatin1(buffer, end ? end - buffer : size);
+        if (end || size < requested) {
+            break;
+        }
+        addr += size;
+        maxSize -= size;
     }
-
-    std::unique_ptr<char[]> buf(new char[maxSize + 1]);
-
-    ByteSize size = readBytes(addr, buf.get(), maxSize);
-    assert(size <= maxSize);
-
-    if (size == 0) {
-        return QString();
-    } else {
-        buf.get()[size] = '\0';
-        return QString::fromLatin1(buf.get());
-    }
+    return result;
 }
 
 } // namespace image

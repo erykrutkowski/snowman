@@ -27,6 +27,8 @@
 #include <QCoreApplication> /* For Q_DECLARE_TR_FUNCTIONS. */
 #include <QIODevice>
 
+#include <limits>
+
 #include <nc/common/Foreach.h>
 #include <nc/common/LogToken.h>
 #include <nc/common/Range.h>
@@ -175,8 +177,10 @@ private:
         byteOrder_.convertFrom(ehdr_.e_machine);
         byteOrder_.convertFrom(ehdr_.e_shoff);
         byteOrder_.convertFrom(ehdr_.e_shnum);
+        byteOrder_.convertFrom(ehdr_.e_shentsize);
         byteOrder_.convertFrom(ehdr_.e_phoff);
         byteOrder_.convertFrom(ehdr_.e_phnum);
+        byteOrder_.convertFrom(ehdr_.e_phentsize);
         byteOrder_.convertFrom(ehdr_.e_shstrndx);
         byteOrder_.convertFrom(ehdr_.e_entry);
 
@@ -199,15 +203,40 @@ private:
         }
     }
 
+    void checkMemoryRange(quint64 address, quint64 size) const {
+        const auto limit = static_cast<quint64>(std::numeric_limits<ByteAddr>::max());
+        if (size > limit || (address <= limit && size > limit - address) ||
+            size > std::numeric_limits<quint64>::max() - address) {
+            throw ParseError(tr("ELF address range is too large."));
+        }
+    }
+
+    QByteArray readContent(quint64 offset, quint64 size) {
+        if (!size) {
+            return {};
+        }
+        // Section contents are represented by a Qt 5 QByteArray with an int size.
+        const auto length = source_->size();
+        if (length < 0 || offset > static_cast<quint64>(length) ||
+            size > static_cast<quint64>(length) - offset ||
+            size >= std::numeric_limits<int>::max() || !source_->seek(offset)) {
+            throw ParseError(tr("Invalid ELF data range at file offset 0x%1.").arg(offset, 0, 16));
+        }
+        auto bytes = source_->read(size);
+        if (bytes.size() != static_cast<int>(size)) {
+            throw ParseError(tr("Incomplete ELF data at file offset 0x%1.").arg(offset, 0, 16));
+        }
+        return bytes;
+    }
+
     void parseSections() {
-        if (!source_->seek(ehdr_.e_shoff)) {
-            log_.warning(tr("Could not seek to the section headers."));
+        if (!ehdr_.e_shnum) {
             return;
         }
-
-        /*
-         * Read section headers.
-         */
+        if (!ehdr_.e_shoff || ehdr_.e_shentsize != sizeof(typename Elf::Shdr) ||
+            !source_->seek(ehdr_.e_shoff)) {
+            throw ParseError(tr("Invalid ELF section header table."));
+        }
         shdrs_.resize(ehdr_.e_shnum);
         if (!read(source_, *shdrs_.data(), shdrs_.size())) {
             throw ParseError(tr("Cannot read section headers."));
@@ -227,6 +256,7 @@ private:
             byteOrder_.convertFrom(shdr.sh_offset);
             byteOrder_.convertFrom(shdr.sh_link);
 
+            checkMemoryRange(shdr.sh_addr, shdr.sh_size);
             auto section = std::make_unique<core::image::Section>(QString(), shdr.sh_addr, shdr.sh_size);
 
             section->setAllocated(shdr.sh_flags & SHF_ALLOC);
@@ -238,21 +268,8 @@ private:
             section->setBss(shdr.sh_type == SHT_NOBITS);
             section->setData(section->isAllocated() && !section->isCode() && !section->isBss());
 
-            if (!section->isBss()) {
-                if (source_->seek(shdr.sh_offset)) {
-                    auto bytes = source_->read(shdr.sh_size);
-
-                    if (bytes.size() != static_cast<int>(shdr.sh_size)) {
-                        log_.warning(tr("Could read only 0x%1 bytes of section %2, although its size is 0x%3.")
-                                         .arg(bytes.size(), 0, 16)
-                                         .arg(section->name())
-                                         .arg(shdr.sh_size));
-                    }
-
-                    section->setContent(std::move(bytes));
-                } else {
-                    log_.warning(tr("Could not seek to the data of section %1.").arg(section->name()));
-                }
+            if (!section->isBss() && shdr.sh_type != SHT_NULL) {
+                section->setContent(readContent(shdr.sh_offset, shdr.sh_size));
             }
 
             sections_.push_back(std::move(section));
@@ -261,20 +278,27 @@ private:
         /*
          * Read names of the sections.
          */
-        if (ehdr_.e_shstrndx < shdrs_.size()) {
+        if (ehdr_.e_shstrndx != SHN_UNDEF && ehdr_.e_shstrndx < shdrs_.size() &&
+            shdrs_[ehdr_.e_shstrndx].sh_type == SHT_STRTAB) {
             auto shstrtab = sections_[ehdr_.e_shstrndx].get();
             core::image::Reader reader(shstrtab);
 
             for (std::size_t i = 0; i < shdrs_.size(); ++i) {
-                sections_[i]->setName(reader.readAsciizString(shdrs_[i].sh_name, shstrtab->size()));
+                const auto offset = shdrs_[i].sh_name;
+                if (offset < shstrtab->size()) {
+                    sections_[i]->setName(reader.readAsciizString(shstrtab->addr() + offset, shstrtab->size() - offset));
+                }
             }
         }
     }
 
     void parseProgramHeaders() {
-        if (!source_->seek(ehdr_.e_phoff)) {
-            log_.warning(tr("Could not seek to the program headers."));
+        if (!ehdr_.e_phnum) {
             return;
+        }
+        if (!ehdr_.e_phoff || ehdr_.e_phentsize != sizeof(typename Elf::Phdr) ||
+            !source_->seek(ehdr_.e_phoff)) {
+            throw ParseError(tr("Invalid ELF program header table."));
         }
 
         std::vector<typename Elf::Phdr> phdrs;
@@ -293,37 +317,36 @@ private:
             byteOrder_.convertFrom(phdr.p_vaddr);
             byteOrder_.convertFrom(phdr.p_filesz);
 
-            if ((phdr.p_type == PT_LOAD || phdr.p_type == PT_INTERP) && (phdr.p_filesz > 0)) {
-                auto section = std::make_unique<core::image::Section>(tr("[Segment %1]").arg(segmentIndex),
-                                                                      phdr.p_vaddr, phdr.p_filesz);
+            byteOrder_.convertFrom(phdr.p_memsz);
+            if (phdr.p_type != PT_LOAD) {
+                continue;
+            }
+            if (phdr.p_filesz > phdr.p_memsz) {
+                throw ParseError(tr("ELF load segment exceeds its memory size."));
+            }
+            checkMemoryRange(phdr.p_vaddr, phdr.p_memsz);
 
+            const auto name = tr("[Segment %1]").arg(segmentIndex++);
+            auto addPart = [&](ByteAddr address, ByteSize size, bool bss) {
+                if (!size) {
+                    return;
+                }
+                auto section = std::make_unique<core::image::Section>(bss ? name + ".bss" : name, address, size);
                 section->setAllocated(true);
                 section->setReadable(phdr.p_flags & PF_R);
                 section->setWritable(phdr.p_flags & PF_W);
                 section->setExecutable(phdr.p_flags & PF_X);
-
-                section->setCode(section->isExecutable());
-                section->setBss(false);
-                section->setData(!section->isExecutable());
-
-                if (source_->seek(phdr.p_offset)) {
-                    auto bytes = source_->read(phdr.p_filesz);
-
-                    if (bytes.size() != static_cast<int>(phdr.p_filesz)) {
-                        log_.warning(tr("Could read only 0x%1 bytes of segment %2, although its size is 0x%3.")
-                                         .arg(bytes.size(), 0, 16)
-                                         .arg(section->name())
-                                         .arg(phdr.p_filesz));
-                    }
-
-                    section->setContent(std::move(bytes));
-                } else {
-                    log_.warning(tr("Could not seek to the data of segment %1.").arg(section->name()));
+                section->setCode(!bss && section->isExecutable());
+                section->setBss(bss);
+                section->setData(!bss && !section->isExecutable());
+                if (!bss) {
+                    section->setContent(readContent(phdr.p_offset, size));
                 }
-
                 sections_.push_back(std::move(section));
-                ++segmentIndex;
-            }
+            };
+            // Section::readBytes supplies zeros without allocating the tail.
+            addPart(phdr.p_vaddr, phdr.p_filesz, false);
+            addPart(static_cast<ByteAddr>(phdr.p_vaddr) + phdr.p_filesz, phdr.p_memsz - phdr.p_filesz, true);
         }
     }
 
@@ -339,7 +362,7 @@ private:
         assert(symtabIndex < sections_.size());
 
         auto strtabIndex = shdrs_[symtabIndex].sh_link;
-        if (strtabIndex >= shdrs_.size()) {
+        if (strtabIndex >= shdrs_.size() || shdrs_[strtabIndex].sh_type != SHT_STRTAB) {
             log_.warning(tr("Symbol table (section number %1) has invalid string table section number %2.").arg(symtabIndex).arg(strtabIndex));
             return;
         }
@@ -386,7 +409,10 @@ private:
                 section = sections_[sym.st_shndx].get();
             }
 
-            auto name = strtabReader.readAsciizString(strtab->addr() + sym.st_name, strtab->size());
+            QString name;
+            if (sym.st_name < strtab->size()) {
+                name = strtabReader.readAsciizString(strtab->addr() + sym.st_name, strtab->size() - sym.st_name);
+            }
             auto symbol = std::make_unique<Symbol>(type, std::move(name), sym.st_value, section);
 
             result.push_back(std::move(symbol));
@@ -416,7 +442,8 @@ private:
         }
 
         if (!nc::contains(symbolTables_, symIndex)) {
-            parseSymbols(symIndex);
+            log_.warning(tr("Skipping relocations without a valid symbol table."));
+            return;
         }
 
         const auto &symbolTable = nc::find(symbolTables_, symIndex);
