@@ -7,6 +7,7 @@
 
 #include <algorithm> /* std::max */
 #include <cassert>
+#include <limits>
 
 #include <nc/common/BitTwiddling.h>
 #include <nc/common/SizedValue.h>
@@ -121,7 +122,13 @@ public:
     /**
      * \return True if all (at least one) bits of the value are known to be either one or zero, false otherwise.
      */
-    bool isConcrete() const { return size_ > 0 && (zeroBits_ ^ oneBits_) == bitMask<ConstantValue>(size_); }
+    bool isConcrete() const { return isComplete() && !isNondeterministic(); }
+
+    /** True when every bit has at least one possible value in the masks. */
+    bool isComplete() const {
+        return size_ > 0 && size_ <= std::numeric_limits<ConstantValue>::digits &&
+               (zeroBits_ | oneBits_) == bitMask<ConstantValue>(size_);
+    }
 
     /**
      * \return True if the value has a bit that can be both zero and one, false otherwise.
@@ -212,7 +219,7 @@ private:
     template<class T>
     class SignedT: public T {
     public:
-        SignedT(const T& that): T(that) {}
+        explicit SignedT(const T &that): T(that) {}
     };
 
     /**
@@ -221,7 +228,7 @@ private:
     template<class T>
     class UnsignedT: public T {
     public:
-        UnsignedT(const T& that): T(that) {}
+        explicit UnsignedT(const T &that): T(that) {}
     };
 
 public:
@@ -271,8 +278,8 @@ AbstractValue operator~(const AbstractValue &a) {
 
 inline
 AbstractValue operator<<(const AbstractValue &a, const AbstractValue &b) {
-    if (b.isConcrete()) {
-        auto nbits = b.asConcrete().value();
+    if (b.isConcrete() && a.size() > 0 && a.size() <= std::numeric_limits<ConstantValue>::digits) {
+        auto nbits = std::min<ConstantValue>(b.asConcrete().value(), a.size());
         return AbstractValue(a.size(),
             shiftLeft(a.zeroBits(), nbits) | bitMask<ConstantValue>(nbits),
             shiftLeft(a.oneBits(), nbits));
@@ -283,8 +290,8 @@ AbstractValue operator<<(const AbstractValue &a, const AbstractValue &b) {
 
 inline
 AbstractValue operator>>(const AbstractValue::Unsigned &a, const AbstractValue &b) {
-    if (b.isConcrete()) {
-        auto nbits = b.asConcrete().value();
+    if (b.isConcrete() && a.size() > 0 && a.size() <= std::numeric_limits<ConstantValue>::digits) {
+        auto nbits = std::min<ConstantValue>(b.asConcrete().value(), a.size());
 
         return AbstractValue(a.size(),
             shiftRight(a.zeroBits(), nbits) | shiftLeft(bitMask<ConstantValue>(nbits), a.size() - nbits),
@@ -296,8 +303,8 @@ AbstractValue operator>>(const AbstractValue::Unsigned &a, const AbstractValue &
 
 inline
 AbstractValue operator>>(const AbstractValue::Signed &a, const AbstractValue &b) {
-    if (b.isConcrete()) {
-        auto nbits = b.asConcrete().value();
+    if (b.isConcrete() && a.size() > 0 && a.size() <= std::numeric_limits<ConstantValue>::digits) {
+        auto nbits = std::min<ConstantValue>(b.asConcrete().value(), a.size());
 
         auto zeroBits = shiftRight(a.zeroBits(), nbits);
         auto oneBits  = shiftRight(a.oneBits(), nbits);
@@ -318,39 +325,32 @@ AbstractValue operator>>(const AbstractValue::Signed &a, const AbstractValue &b)
     }
 }
 
-inline
-AbstractValue operator+(const AbstractValue &a, const AbstractValue &b) {
+/**
+ * A carry into a bit is monotone in the lower input bits. Adding the smallest
+ * and largest possible operands therefore tests both extreme carries. Where
+ * both operands are fixed, a changing carry changes the sum bit and vice versa.
+ */
+inline AbstractValue addWithCarry(const AbstractValue &a, const AbstractValue &b, bool carry) {
     assert(a.size() == b.size());
-
-    if (a.isConcrete() && b.isConcrete()) {
-        return SizedValue(a.size(), a.asConcrete().value() + b.asConcrete().value());
-    } else if (b.isConcrete() && b.asConcrete().value() == 0) {
-        return a;
-    } else if (a.isConcrete() && a.asConcrete().value() == 0) {
-        return b;
-    } else {
+    if (!a.isComplete() || !b.isComplete()) {
         return AbstractValue(a.size(), -1, -1);
     }
+    const auto low = (a.oneBits() & ~a.zeroBits()) + (b.oneBits() & ~b.zeroBits()) + carry;
+    const auto high = a.oneBits() + b.oneBits() + carry;
+    const auto variable = (a.zeroBits() & a.oneBits()) | (b.zeroBits() & b.oneBits()) | (low ^ high);
+    return AbstractValue(a.size(), ~low | variable, low | variable);
 }
 
-inline
-AbstractValue operator-(const AbstractValue &a) {
-    return ~a + AbstractValue(a.size(), 0, 1);
+inline AbstractValue operator+(const AbstractValue &a, const AbstractValue &b) {
+    return addWithCarry(a, b, false);
 }
 
-inline
-AbstractValue operator-(const AbstractValue &a, const AbstractValue &b) {
-    assert(a.size() == b.size());
+inline AbstractValue operator-(const AbstractValue &a) {
+    return addWithCarry(~a, SizedValue(a.size(), 0), true);
+}
 
-    if (a.isConcrete() && b.isConcrete()) {
-        return SizedValue(a.size(), a.asConcrete().value() - b.asConcrete().value());
-    } else if (b.isConcrete() && b.asConcrete().value() == 0) {
-        return a;
-    } else if (a.isConcrete() && a.asConcrete().value() == 0) {
-        return -b;
-    } else {
-        return AbstractValue(a.size(), -1, -1);
-    }
+inline AbstractValue operator-(const AbstractValue &a, const AbstractValue &b) {
+    return addWithCarry(a, ~b, true);
 }
 
 inline
@@ -396,7 +396,12 @@ AbstractValue operator/(const AbstractValue::Signed &a, const AbstractValue::Sig
     if (b.isConcrete() && b.asConcrete().value() == 0) {
         return AbstractValue();
     } else if (a.isConcrete() && b.isConcrete()) {
-        return SizedValue(a.size(), a.asConcrete().signedValue() / b.asConcrete().signedValue());
+        const auto dividend = a.asConcrete().signedValue();
+        const auto divisor = b.asConcrete().signedValue();
+        if (dividend == std::numeric_limits<SignedConstantValue>::min() && divisor == -1) {
+            return AbstractValue(a.size(), -1, -1);
+        }
+        return SizedValue(a.size(), dividend / divisor);
     } else if (b.isConcrete() && b.asConcrete().value() == 1) {
         return a;
     } else if (a.isConcrete() && a.asConcrete().value() == 0) {
@@ -430,7 +435,12 @@ AbstractValue operator%(const AbstractValue::Signed &a, const AbstractValue::Sig
     if (b.isConcrete() && b.asConcrete().value() == 0) {
         return AbstractValue();
     } else if (a.isConcrete() && b.isConcrete()) {
-        return SizedValue(a.size(), a.asConcrete().signedValue() % b.asConcrete().signedValue());
+        const auto dividend = a.asConcrete().signedValue();
+        const auto divisor = b.asConcrete().signedValue();
+        if (dividend == std::numeric_limits<SignedConstantValue>::min() && divisor == -1) {
+            return AbstractValue(a.size(), -1, -1);
+        }
+        return SizedValue(a.size(), dividend % divisor);
     } else if (a.isConcrete() && a.asConcrete().value() == 0) {
         return a;
     } else if (b.isConcrete() && b.asConcrete().value() == 1) {
@@ -444,47 +454,42 @@ inline
 AbstractValue operator==(const AbstractValue &a, const AbstractValue &b) {
     assert(a.size() == b.size());
 
+    if (!a.isComplete() || !b.isComplete()) {
+        return AbstractValue(1, 1, 1);
+    }
     return AbstractValue(1,
         (a.zeroBits() & b.oneBits()) || (a.oneBits() & b.zeroBits()),
         ((a.zeroBits() & b.zeroBits()) | (a.oneBits() & b.oneBits())) == bitMask<ConstantValue>(a.size()),
         AbstractValue::exact);
 }
 
-inline
-AbstractValue operator<(const AbstractValue::Signed &a, const AbstractValue::Signed &b) {
-    if (a.isConcrete() && b.isConcrete()) {
-        return SizedValue(1, a.asConcrete().signedValue() < b.asConcrete().signedValue(), SizedValue::exact);
-    } else {
-        return AbstractValue(1, 1, 1, AbstractValue::exact);
+inline AbstractValue operator<(const AbstractValue::Unsigned &a, const AbstractValue::Unsigned &b) {
+    assert(a.size() == b.size());
+    if (!a.isComplete() || !b.isComplete()) {
+        return AbstractValue(1, 1, 1);
     }
+    // A strict comparison can be false at max(a) >= min(b), true at min(a) < max(b).
+    return AbstractValue(1, a.oneBits() >= (b.oneBits() & ~b.zeroBits()),
+                         (a.oneBits() & ~a.zeroBits()) < b.oneBits());
 }
 
-inline
-AbstractValue operator<=(const AbstractValue::Signed &a, const AbstractValue::Signed &b) {
-    if (a.isConcrete() && b.isConcrete()) {
-        return SizedValue(1, a.asConcrete().signedValue() <= b.asConcrete().signedValue(), SizedValue::exact);
-    } else {
-        return AbstractValue(1, 1, 1, AbstractValue::exact);
+inline AbstractValue operator<(const AbstractValue::Signed &a, const AbstractValue::Signed &b) {
+    // Flipping the sign bit maps two's-complement order to unsigned order.
+    if (a.size() == 0) {
+        return AbstractValue(1, 1, 1);
     }
+    const SizedValue sign(a.size(), shiftLeft<ConstantValue>(1, a.size() - 1));
+    return (a ^ sign).asUnsigned() < (b ^ sign).asUnsigned();
 }
 
-inline
-AbstractValue operator<(const AbstractValue::Unsigned &a, const AbstractValue::Unsigned &b) {
-    if (a.isConcrete() && b.isConcrete()) {
-        return SizedValue(1, a.asConcrete().value() < b.asConcrete().value(), SizedValue::exact);
-    } else {
-        return AbstractValue(1, 1, 1, AbstractValue::exact);
-    }
+inline AbstractValue operator<=(const AbstractValue::Unsigned &a, const AbstractValue::Unsigned &b) {
+    return ~(b < a);
 }
 
-inline
-AbstractValue operator<=(const AbstractValue::Unsigned &a, const AbstractValue::Unsigned &b) {
-    if (a.isConcrete() && b.isConcrete()) {
-        return SizedValue(1, a.asConcrete().value() <= b.asConcrete().value(), SizedValue::exact);
-    } else {
-        return AbstractValue(1, 1, 1, AbstractValue::exact);
-    }
+inline AbstractValue operator<=(const AbstractValue::Signed &a, const AbstractValue::Signed &b) {
+    return ~(b < a);
 }
+
 } // namespace dflow
 } // namespace ir
 } // namespace core

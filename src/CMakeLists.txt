@@ -208,6 +208,10 @@ if(${IDA_PLUGIN_ENABLED})
     add_subdirectory(ida-plugin)
 endif()
 
+if(BUILD_TESTING)
+    add_subdirectory(../tests tests)
+endif()
+
 # Prevent 3rd-party modules from installing anything.
 macro(install)
 endmacro(install)

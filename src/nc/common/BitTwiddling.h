@@ -27,6 +27,7 @@
 
 #include <cassert>
 #include <climits>
+#include <type_traits>
 
 #include <nc/common/CheckedCast.h>
 
@@ -90,7 +91,10 @@ T bitShift(T value, I nbits) {
     if (nbits > 0) {
         return shiftLeft(value, nbits);
     } else if (nbits < 0) {
-        return shiftRight(value, nbits);
+        // Compute the magnitude in unsigned arithmetic, including for INT_MIN.
+        typedef typename std::make_unsigned<I>::type Unsigned;
+        const Unsigned magnitude = Unsigned(0) - static_cast<Unsigned>(nbits);
+        return shiftRight(value, magnitude);
     } else {
         return value;
     }

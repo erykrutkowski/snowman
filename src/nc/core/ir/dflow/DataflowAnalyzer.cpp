@@ -578,23 +578,23 @@ AbstractValue DataflowAnalyzer::apply(const BinaryOperator *binary, const Abstra
         case BinaryOperator::MUL:
             return a * b;
         case BinaryOperator::SIGNED_DIV:
-            return a.asSigned() / b;
+            return a.asSigned() / b.asSigned();
         case BinaryOperator::SIGNED_REM:
-            return a.asSigned() % b;
+            return a.asSigned() % b.asSigned();
         case BinaryOperator::UNSIGNED_DIV:
-            return a.asUnsigned() / b;
+            return a.asUnsigned() / b.asUnsigned();
         case BinaryOperator::UNSIGNED_REM:
-            return a.asUnsigned() % b;
+            return a.asUnsigned() % b.asUnsigned();
         case BinaryOperator::EQUAL:
             return a == b;
         case BinaryOperator::SIGNED_LESS:
-            return a.asSigned() < b;
+            return a.asSigned() < b.asSigned();
         case BinaryOperator::SIGNED_LESS_OR_EQUAL:
-            return a.asSigned() <= b;
+            return a.asSigned() <= b.asSigned();
         case BinaryOperator::UNSIGNED_LESS:
-            return a.asUnsigned() < b;
+            return a.asUnsigned() < b.asUnsigned();
         case BinaryOperator::UNSIGNED_LESS_OR_EQUAL:
-            return a.asUnsigned() <= b;
+            return a.asUnsigned() <= b.asUnsigned();
         default:
             log_.warning(tr("%1: Unknown binary operator kind: %2.").arg(Q_FUNC_INFO).arg(binary->operatorKind()));
             return dflow::AbstractValue();
