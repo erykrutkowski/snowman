@@ -46,6 +46,7 @@ namespace likec {
 
 namespace ir {
 
+class Assignment;
 class BinaryOperator;
 class BasicBlock;
 class CFG;
@@ -323,6 +324,9 @@ private:
      * \param term Valid pointer to the term.
      */
     std::unique_ptr<likec::Expression> makeVariableAccess(const Term *term);
+
+    /** Return the low write of an adjacent pair implementing a zero-extending register write. */
+    const Assignment *zeroExtendingWrite(const Assignment *assignment);
 
     /**
      * \param[in] read Valid pointer to a read term.

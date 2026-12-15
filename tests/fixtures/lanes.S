@@ -17,4 +17,29 @@ vector_roundtrip:
     movd %xmm0, %eax
     ret
 .size vector_roundtrip, .-vector_roundtrip
+
+.globl extract_byte
+.type extract_byte, @function
+extract_byte:
+    mov %rdi, %rax
+    movzbl %ah, %eax
+    ret
+.size extract_byte, .-extract_byte
+
+.globl extract_bit
+.type extract_bit, @function
+extract_bit:
+    mov %rdi, %rax
+    movzbl %ah, %eax
+    and $1, %eax
+    add $84, %eax
+    ret
+.size extract_bit, .-extract_bit
+
+.globl clear_high
+.type clear_high, @function
+clear_high:
+    mov %edi, %eax
+    ret
+.size clear_high, .-clear_high
 .section .note.GNU-stack,"",@progbits

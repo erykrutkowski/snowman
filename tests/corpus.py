@@ -47,12 +47,14 @@ def corpus(nocode, cc, cxx, out, optimization):
                 assert re.search(r"add_pair\((\w+), \1\)", text), text
         else:
             assert "__asm__" not in text, text
+            if name == "lanes":
+                assert ">> 8" in text and "reinterpret_cast" not in text, text
 
     # Compile the actual emitted source unchanged. The other two examples are for
     # structural checks only, since the decompiler does not recover full C++ types.
     objects = []
     for source, functions in (("folding.c", ("masked", "bounded", "rotate_fields", "combine")),
-                              ("lanes.S", ("read_high", "vector_roundtrip"))):
+                              ("lanes.S", ("read_high", "vector_roundtrip", "extract_byte", "extract_bit", "clear_high"))):
         obj = out / (source + ".o")
         command(cc, *flags, *["-D" + f + "=ref_" + f for f in functions],
                 "-c", FIXTURES / source, "-o", obj)

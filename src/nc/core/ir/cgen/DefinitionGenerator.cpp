@@ -643,6 +643,19 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::doMakeStatement(const Sta
                 return nullptr;
             }
 
+            if (const auto *low = zeroExtendingWrite(assignment)) {
+                if (low != assignment) {
+                    return nullptr; // The high half was emitted with the low write.
+                }
+                auto variable = parent().variables().getVariable(low->left());
+                auto left = std::make_unique<likec::VariableIdentifier>(makeVariableDeclaration(variable));
+                left->setTerm(low->left());
+                return std::make_unique<likec::ExpressionStatement>(
+                    std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ASSIGN,
+                        std::move(left), std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                            tree().makeIntegerType(32, true), makeExpression(low->right()))));
+            }
+
             std::unique_ptr<likec::Expression> left(makeExpression(assignment->left()));
             std::unique_ptr<likec::Expression> right(makeExpression(assignment->right()));
 
@@ -1149,6 +1162,52 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
     return std::make_unique<likec::IntegerConstant>(value, tree().makeIntegerType(value.size(), type->isUnsigned()));
 }
 
+namespace {
+
+bool isRegisterLocation(const MemoryLocation &location) {
+    return location.domain() >= MemoryDomain::FIRST_REGISTER && location.domain() <= MemoryDomain::LAST_REGISTER;
+}
+
+} // namespace
+
+const Assignment *DefinitionGenerator::zeroExtendingWrite(const Assignment *assignment) {
+    // X86MasterAnalyzer represents EAX = x as separate writes of x and zero.
+    // Keep them separate through dataflow, where each half can be used independently.
+    const auto &location = dataflow_.getMemoryLocation(assignment->left());
+    if (!assignment->instruction() || !isRegisterLocation(location) || location.size() != 32 ||
+        (location.addr() != 0 && location.addr() != 32)) {
+        return nullptr;
+    }
+    const auto *variable = parent().variables().getVariable(assignment->left());
+    if (!variable || variable->memoryLocation() != MemoryLocation(location.domain(), 0, 64) ||
+        !parent().makeVariableType(variable)->isInteger()) {
+        return nullptr;
+    }
+    const auto &list = assignment->basicBlock()->statements();
+    auto it = list.get_iterator(assignment);
+    if (location.addr() == 0) {
+        if (++it == list.end()) return nullptr;
+    } else {
+        if (it == list.begin()) return nullptr;
+        --it;
+    }
+    const auto *other = (*it)->asAssignment();
+    if (!other || other->instruction() != assignment->instruction() ||
+        !liveness_.isLive(other->left()) || parent().variables().getVariable(other->left()) != variable ||
+        isSubstituted(other->left())) {
+        return nullptr;
+    }
+    const auto *low = location.addr() == 0 ? assignment : other;
+    const auto *high = location.addr() == 0 ? other : assignment;
+    if (dataflow_.getMemoryLocation(low->left()) != MemoryLocation(location.domain(), 0, 32) ||
+        dataflow_.getMemoryLocation(high->left()) != MemoryLocation(location.domain(), 32, 32) ||
+        !high->right()->asConstant() || high->right()->asConstant()->value().value() != 0 ||
+        !parent().makeType(parent().types().getType(low->right()))->isInteger()) {
+        return nullptr;
+    }
+    return low;
+}
+
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const Term *term) {
     assert(term != nullptr);
 
@@ -1162,39 +1221,55 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const
 
     if (termLocation == variable->memoryLocation()) {
         return identifier;
-    } else {
-        /*
-         * Generate pointer arithmetics to get to the right part of the variable.
-         *
-         * Note: this does not handle the case of non-byte-aligned locations.
-         * However, I am not sure whether they can be reliably handled in C at all.
-         */
-        auto variableAddress = std::make_unique<likec::Typecast>(
-            likec::Typecast::REINTERPRET_CAST,
-            tree().makeIntegerType(tree().pointerSize(), false),
-            std::make_unique<likec::UnaryOperator>(
-                likec::UnaryOperator::REFERENCE,
-                std::move(identifier)));
-
-        std::unique_ptr<likec::Expression> termAddress;
-        if (termLocation.addr() == variable->memoryLocation().addr()) {
-            termAddress = std::move(variableAddress);
-        } else {
-            termAddress = std::make_unique<likec::BinaryOperator>(
-                likec::BinaryOperator::ADD,
-                std::move(variableAddress),
-                std::make_unique<likec::IntegerConstant>(
-                    (termLocation.addr() - variable->memoryLocation().addr()) / CHAR_BIT,
-                    tree().makeIntegerType(tree().pointerSize(), false)));
-        }
-
-        return std::make_unique<likec::UnaryOperator>(
-            likec::UnaryOperator::DEREFERENCE,
-            std::make_unique<likec::Typecast>(
-                likec::Typecast::REINTERPRET_CAST,
-                tree().makePointerType(parent().makeType(parent().types().getType(term))),
-                std::move(termAddress)));
     }
+    const auto &whole = variable->memoryLocation();
+    if (term->isRead() && isRegisterLocation(whole) && whole.covers(termLocation) &&
+        whole.size() <= 64 && identifier->declaration()->type()->isInteger() &&
+        (termLocation.size() == 8 || termLocation.size() == 16 || termLocation.size() == 32)) {
+        const auto *type = parent().makeType(parent().types().getType(term));
+        if (type->isInteger()) {
+            std::unique_ptr<likec::Expression> value = std::move(identifier);
+            const auto offset = termLocation.addr() - whole.addr();
+            if (offset) {
+                value = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::SHR,
+                    std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                        tree().makeIntegerType(whole.size(), true), std::move(value)),
+                    std::make_unique<likec::IntegerConstant>(offset, tree().makeIntegerType(tree().intSize(), false)));
+            }
+            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, type, std::move(value));
+        }
+    }
+    /*
+     * Generate pointer arithmetics to get to the right part of the variable.
+     *
+     * Note: this does not handle the case of non-byte-aligned locations.
+     * However, I am not sure whether they can be reliably handled in C at all.
+     */
+    auto variableAddress = std::make_unique<likec::Typecast>(
+        likec::Typecast::REINTERPRET_CAST,
+        tree().makeIntegerType(tree().pointerSize(), false),
+        std::make_unique<likec::UnaryOperator>(
+            likec::UnaryOperator::REFERENCE,
+            std::move(identifier)));
+
+    std::unique_ptr<likec::Expression> termAddress;
+    if (termLocation.addr() == variable->memoryLocation().addr()) {
+        termAddress = std::move(variableAddress);
+    } else {
+        termAddress = std::make_unique<likec::BinaryOperator>(
+            likec::BinaryOperator::ADD,
+            std::move(variableAddress),
+            std::make_unique<likec::IntegerConstant>(
+                (termLocation.addr() - variable->memoryLocation().addr()) / CHAR_BIT,
+                tree().makeIntegerType(tree().pointerSize(), false)));
+    }
+
+    return std::make_unique<likec::UnaryOperator>(
+        likec::UnaryOperator::DEREFERENCE,
+        std::make_unique<likec::Typecast>(
+            likec::Typecast::REINTERPRET_CAST,
+            tree().makePointerType(parent().makeType(parent().types().getType(term))),
+            std::move(termAddress)));
 }
 
 const Term *DefinitionGenerator::getSubstitute(const Term *read) {

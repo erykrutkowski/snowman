@@ -354,7 +354,8 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
         if (auto src = node->right()->as<Typecast>()) {
             auto destType = typeCalculator_.getType(node->left().get());
             auto cstType = typeCalculator_.getType(src->operand().get());
-            if (destType->isInteger() && cstType->isInteger() && destType->size() >= cstType->size()) {
+            if (src->type() == destType && destType->isInteger() && cstType->isInteger() &&
+                destType->size() >= cstType->size()) {
                 if (destType->as<IntegerType>()->isSigned() == cstType->as<IntegerType>()->isSigned()) {
                     node->right() = std::move(src->operand());
                     return simplify(std::move(node));
@@ -470,9 +471,12 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
         }
     }
 
-    /* This really must be the last rule. */
-    if (node->type() == typeCalculator_.getType(node->operand().get())) {
+    const auto *operandType = typeCalculator_.getType(node->operand().get());
+    if (node->type() == operandType) {
         return std::move(node->operand());
+    }
+    if (node->castKind() == Typecast::REINTERPRET_CAST && node->type()->isInteger() && operandType->isInteger()) {
+        node->setCastKind(Typecast::STATIC_CAST);
     }
 
     return node;

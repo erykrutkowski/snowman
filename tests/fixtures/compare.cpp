@@ -10,6 +10,9 @@ unsigned long ref_bounded(unsigned long);
 unsigned long ref_rotate_fields(unsigned long);
 unsigned long ref_combine(unsigned long, unsigned long);
 unsigned long ref_read_high();
+unsigned long ref_extract_byte(unsigned long);
+unsigned long ref_extract_bit(unsigned long);
+unsigned long ref_clear_high(unsigned long);
 unsigned long ref_vector_roundtrip();
 }
 
@@ -21,6 +24,9 @@ static bool compare(uint64_t a, uint64_t b) {
     if (uint64_t(evaluate(masked, a)) != ref_masked(a) ||
         uint64_t(evaluate(bounded, a)) != ref_bounded(a) ||
         uint64_t(rotate_fields(a)) != ref_rotate_fields(a) ||
+        uint64_t(extract_byte(a)) != ref_extract_byte(a) ||
+        uint64_t(extract_bit(a)) != ref_extract_bit(a) ||
+        uint64_t(clear_high(a)) != ref_clear_high(a) ||
         uint64_t(combine(a, b)) != ref_combine(a, b)) {
         std::fprintf(stderr, "mismatch for %#lx and %#lx\n", (unsigned long)a, (unsigned long)b);
         return false;

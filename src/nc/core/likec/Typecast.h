@@ -67,6 +67,7 @@ public:
      * \return Kind of the cast.
      */
     CastKind castKind() const { return castKind_; }
+    void setCastKind(CastKind kind) { castKind_ = kind; }
 
     /**
      * \return Type to cast to.
