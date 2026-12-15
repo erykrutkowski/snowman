@@ -230,7 +230,9 @@ void help() {
         qout << " " << parser->name();
     }
     qout << '\n';
-    qout << "Report bugs to: " << branding.reportBugsTo() << '\n';
+    if (!branding.reportBugsTo().isEmpty()) {
+        qout << "Report bugs to: " << branding.reportBugsTo() << '\n';
+    }
     qout << "License: " << branding.licenseName() << " <" << branding.licenseUrl() << ">" << '\n';
 }
 

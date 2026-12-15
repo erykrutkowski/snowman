@@ -321,9 +321,9 @@ else()
     set(NC_VERSION "recovered-source")
 endif()
 
-set(NC_REPORT_BUGS_TO "https://github.com/yegord/snowman/issues" CACHE STRING "Address for reporting bugs.")
+set(NC_REPORT_BUGS_TO "" CACHE STRING "Address for reporting bugs.")
 set(NC_LICENSE_NAME "GNU General Public License, version 3 or any later version" CACHE STRING "License name.")
-set(NC_LICENSE_URL "https://github.com/yegord/snowman/blob/master/doc/licenses.asciidoc" CACHE STRING "License URL.")
+set(NC_LICENSE_URL "https://www.gnu.org/licenses/gpl-3.0.html" CACHE STRING "License URL.")
 
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/common/Version.cpp.in" "${CMAKE_CURRENT_BINARY_DIR}/common/Version.cpp" @ONLY)
 list(APPEND SOURCES "${CMAKE_CURRENT_BINARY_DIR}/common/Version.cpp")

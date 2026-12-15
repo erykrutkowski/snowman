@@ -36,6 +36,7 @@
 #include <QProgressDialog>
 #include <QSettings>
 #include <QStatusBar>
+#include <QStringList>
 #include <QTextStream>
 #include <QTreeView>
 
@@ -47,7 +48,11 @@
 
 #include <nc/core/Context.h>
 #include <nc/core/Driver.h>
+#include <nc/core/arch/Architecture.h>
+#include <nc/core/arch/ArchitectureRepository.h>
 #include <nc/core/arch/Instructions.h>
+#include <nc/core/input/Parser.h>
+#include <nc/core/input/ParserRepository.h>
 #include <nc/core/image/Image.h>
 #include <nc/core/image/Section.h>
 #include <nc/core/image/Symbol.h>
@@ -686,27 +691,31 @@ void MainWindow::setStatusText(const QString &text) {
 }
 
 void MainWindow::about() {
-    QMessageBox::about(this, tr("About %1").arg(branding_.applicationName()), tr(
+    QStringList architectures, formats;
+    foreach (auto architecture, core::arch::ArchitectureRepository::instance()->architectures()) {
+        architectures << architecture->name();
+    }
+    foreach (auto parser, core::input::ParserRepository::instance()->parsers()) {
+        formats << parser->name();
+    }
+    auto message = tr(
         "<h3>About %1</h3>"
         "<p>%1 is a native code to C/C++ decompiler.</p>"
         "<p>This is version %2.</p>"
-        "<p>%1 supports the following architectures:<ul>"
-        "<li>ARM (little endian, big endian, powered by <a href=\"http://www.capstone-engine.org/\">Capstone</a>),</li>"
-        "<li>Intel x86,</li>"
-        "<li>Intel x86-64.</li>"
-        "</ul></p>"
-        "<p>%1 supports the following input file formats:<ul>"
-        "<li>ELF,</li>"
-        "<li>Mach-O,</li>"
-        "<li>PE.</li>"
-        "</ul></p>"
-        "<p>Report bugs to <a href=\"%3\">%3</a>.</p>"
-        "<p>The software is distributed under the terms of <a href=\"%5\">%4</a>.</p>")
+        "<p>Architectures: %3</p>"
+        "<p>File formats: %4</p>"
+        "<p>Disassembly uses <a href=\"https://www.capstone-engine.org/\">Capstone</a> and udis86.</p>"
+        "<p>The software is distributed under the terms of <a href=\"%6\">%5</a>.</p>")
         .arg(branding_.applicationName())
         .arg(branding_.applicationVersion())
-        .arg(branding_.reportBugsTo())
+        .arg(architectures.join(", "))
+        .arg(formats.join(", "))
         .arg(branding_.licenseName())
-        .arg(branding_.licenseUrl()));
+        .arg(branding_.licenseUrl());
+    if (!branding_.reportBugsTo().isEmpty()) {
+        message += tr("<p>Report bugs to <a href=\"%1\">%1</a>.</p>").arg(branding_.reportBugsTo());
+    }
+    QMessageBox::about(this, tr("About %1").arg(branding_.applicationName()), message);
 }
 
 }} // namespace nc::gui
