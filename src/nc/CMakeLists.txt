@@ -331,6 +331,15 @@ list(APPEND SOURCES "${CMAKE_CURRENT_BINARY_DIR}/common/Version.cpp")
 qt4_wrap_cpp(SOURCES ${MOC_HEADERS} OPTIONS -DQ_MOC_RUN)
 
 add_library(nc ${SOURCES})
+if(NC_ENABLE_MIPS)
+    target_compile_definitions(nc PRIVATE NC_ENABLE_MIPS)
+    target_sources(nc PRIVATE
+        arch/mips/CallingConventions.cpp
+        arch/mips/MipsArchitecture.cpp
+        arch/mips/MipsDisassembler.cpp
+        arch/mips/MipsInstructionAnalyzer.cpp
+        arch/mips/MipsRegisters.cpp)
+endif()
 target_link_libraries(nc capstone-static udis86 iberty undname ${Boost_LIBRARIES} ${NC_QT_CORE})
 
 if(NC_BUILD_GUI)

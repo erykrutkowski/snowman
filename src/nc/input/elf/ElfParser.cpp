@@ -191,6 +191,21 @@ private:
             case EM_X86_64:
                 image_->platform().setArchitecture(QLatin1String("x86-64"));
                 break;
+#ifdef NC_ENABLE_MIPS
+            case EM_MIPS: {
+                byteOrder_.convertFrom(ehdr_.e_flags);
+                const auto isa = ehdr_.e_flags >> 28;
+                const auto abi = ehdr_.e_flags & 0x0000f000;
+                // MIPS I, II, 32 and 32r2. Exclude MIPS16, microMIPS and N32.
+                if (Elf::elfclass != ELFCLASS32 || (isa != 0 && isa != 1 && isa != 5 && isa != 7) ||
+                    (abi != 0 && abi != 0x1000) || (ehdr_.e_flags & 0x06000020)) {
+                    throw ParseError(tr("Unsupported MIPS instruction set or ABI."));
+                }
+                image_->platform().setArchitecture(byteOrder_ == ByteOrder::LittleEndian
+                    ? QLatin1String("mips-le") : QLatin1String("mips-be"));
+                break;
+            }
+#endif
             case EM_ARM:
                 if (byteOrder_ == ByteOrder::LittleEndian) {
                     image_->platform().setArchitecture(QLatin1String("arm-le"));

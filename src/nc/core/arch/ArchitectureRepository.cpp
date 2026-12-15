@@ -10,6 +10,9 @@
 
 #include <nc/arch/x86/X86Architecture.h>
 #include <nc/arch/arm/ArmArchitecture.h>
+#ifdef NC_ENABLE_MIPS
+#include <nc/arch/mips/MipsArchitecture.h>
+#endif
 
 #include "Architecture.h"
 
@@ -27,6 +30,10 @@ ArchitectureRepository *createInstance() {
     result.registerArchitecture(std::make_unique<X86Architecture>(X86Architecture::REAL_MODE));
     result.registerArchitecture(std::make_unique<X86Architecture>(X86Architecture::PROTECTED_MODE));
     result.registerArchitecture(std::make_unique<X86Architecture>(X86Architecture::LONG_MODE));
+#ifdef NC_ENABLE_MIPS
+    result.registerArchitecture(std::make_unique<nc::arch::mips::MipsArchitecture>(ByteOrder::LittleEndian));
+    result.registerArchitecture(std::make_unique<nc::arch::mips::MipsArchitecture>(ByteOrder::BigEndian));
+#endif
     return &result;
 }
 
