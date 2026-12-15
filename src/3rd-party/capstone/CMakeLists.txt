@@ -48,6 +48,10 @@ if(${MSVC})
     add_definitions(/wd4244)
 endif()
 
+# The bundled Capstone predates CMake 4's minimum policy version.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0 AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+endif()
 add_subdirectory(capstone)
 
 # vim:set et sts=4 sw=4 nospell:

@@ -1,7 +1,8 @@
-cmake_minimum_required(VERSION 3.7)
+cmake_minimum_required(VERSION 3.7...3.16)
 project(Decompiler C CXX)
 
-enable_testing()
+include(CTest)
+option(NC_BUILD_GUI "Build the standalone GUI and GUI library" ON)
 
 # Show what's going on when running make.
 #set(CMAKE_VERBOSE_MAKEFILE ON)
@@ -111,8 +112,17 @@ endif()
 # Add source dir to includes.
 include_directories(${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/3rd-party)
 
-# Find Boost.
-find_package(Boost 1.46.0 REQUIRED)
+# Prefer the upstream package. Older Boost distributions need FindBoost.
+if(POLICY CMP0144)
+    cmake_policy(SET CMP0144 NEW)
+endif()
+find_package(Boost 1.46.0 CONFIG QUIET)
+if(NOT Boost_FOUND)
+    if(POLICY CMP0167)
+        cmake_policy(SET CMP0167 OLD)
+    endif()
+    find_package(Boost 1.46.0 REQUIRED)
+endif()
 include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
 
 # Choose which Qt version to look for.
@@ -131,7 +141,9 @@ endif()
 if(${NC_QT5})
     # Find Qt5.
     find_package(Qt5Core REQUIRED)
-    find_package(Qt5Widgets REQUIRED)
+    if(NC_BUILD_GUI)
+        find_package(Qt5Widgets REQUIRED)
+    endif()
 
     set(CMAKE_AUTOMOC ON)
 
@@ -158,10 +170,15 @@ if(QT_NAMESPACE)
 endif()
 
 # Find IDA SDK.
-find_package(IDA)
+if(NC_BUILD_GUI)
+    find_package(IDA)
+endif()
 
 # Option for building IDA plug-in.
-set(IDA_PLUGIN_ENABLED ${IDA_SDK_DIR} CACHE BOOL "Build IDA plug-in.")
+option(IDA_PLUGIN_ENABLED "Build IDA plug-in" "${IDA_SDK_DIR}")
+if(IDA_PLUGIN_ENABLED AND NOT NC_BUILD_GUI)
+    message(FATAL_ERROR "The IDA plug-in requires NC_BUILD_GUI=ON")
+endif()
 
 # Position-independent code is necessary for the IDA plug-in.
 if(${IDA_PLUGIN_ENABLED})
@@ -184,7 +201,9 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
 add_subdirectory(nc)
 add_subdirectory(nocode)
-add_subdirectory(snowman)
+if(NC_BUILD_GUI)
+    add_subdirectory(snowman)
+endif()
 if(${IDA_PLUGIN_ENABLED})
     add_subdirectory(ida-plugin)
 endif()

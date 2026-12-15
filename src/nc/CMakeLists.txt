@@ -311,13 +311,14 @@ set(SOURCES
 
 # Find out current revision.
 include(GetGitRevisionDescription)
-get_git_head_revision(GIT_REFSPEC GIT_SHA1)
-git_describe(GIT_DESCRIPTION)
+if(EXISTS "${CMAKE_SOURCE_DIR}/../.git")
+    git_describe(GIT_DESCRIPTION --always --match "v[0-9]*")
+endif()
 
 if(GIT_DESCRIPTION)
     set(NC_VERSION "${GIT_DESCRIPTION}")
 else()
-    string(SUBSTRING ${GIT_SHA1} 1 7 NC_VERSION)
+    set(NC_VERSION "recovered-source")
 endif()
 
 set(NC_REPORT_BUGS_TO "https://github.com/yegord/snowman/issues" CACHE STRING "Address for reporting bugs.")
@@ -332,6 +333,8 @@ qt4_wrap_cpp(SOURCES ${MOC_HEADERS} OPTIONS -DQ_MOC_RUN)
 add_library(nc ${SOURCES})
 target_link_libraries(nc capstone-static udis86 iberty undname ${Boost_LIBRARIES} ${NC_QT_CORE})
 
-add_subdirectory(gui)
+if(NC_BUILD_GUI)
+    add_subdirectory(gui)
+endif()
 
 # vim:set et sts=4 sw=4 nospell:
