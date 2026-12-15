@@ -1058,6 +1058,46 @@ public:
 
                 break;
             }
+            case UD_Irol: case UD_Iror: {
+                const auto &amount = ud_obj_.operand[1];
+                if (amount.type != UD_OP_IMM && amount.type != UD_OP_CONST) {
+                    _(std::make_unique<core::ir::InlineAssembly>());
+                    break;
+                }
+                const auto width = operand(0).size();
+                const int count = amount.lval.ubyte & (width == 64 ? 63 : 31);
+                if (count == 0) {
+                    break;
+                }
+                const bool left = ud_obj_.mnemonic == UD_Irol;
+                const int shift = count % width;
+                if (shift) {
+                    const int leftCount = left ? shift : width - shift;
+                    _[operand(0) ^= (operand(0) << constant(leftCount)) |
+                                     (unsigned_(operand(0)) >> constant(width - leftCount))];
+                }
+                // Rotate preserves SF and ZF. CF comes from the wrapped bit.
+                if (left) {
+                    _[cf ^= truncate(operand(0))];
+                } else {
+                    _[cf ^= signed_(operand(0)) < constant(0)];
+                }
+                if (count == 1) {
+                    if (left) {
+                        _[of ^= cf ^ (signed_(operand(0)) < constant(0))];
+                    } else {
+                        _[of ^= cf ^ truncate(unsigned_(operand(0)) >> constant(width - 2), 1)];
+                    }
+                } else {
+                    _[of ^= undefined()];
+                }
+                _[
+                    less ^= ~(sf == of),
+                    less_or_equal ^= less | zf,
+                    below_or_equal ^= cf | zf
+                ];
+                break;
+            }
             case UD_Ishl: {
                 if (hasOperand(1)) {
                     _[operand(0) ^= operand(0) << operand(1)];

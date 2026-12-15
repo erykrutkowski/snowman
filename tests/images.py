@@ -84,6 +84,13 @@ def check(binary, directory):
         assert "fun_2000(" in result and "return 42;" in result, result
 
     for raw, expected in [
+        ("b8 01 00 00 00 d1 c0 c3", 2),  # rol eax, 1
+        ("b8 01 00 00 00 d1 c8 c3", "0x80000000"),  # ror eax, 1
+        ("b8 01 00 00 00 c1 c0 05 c3", 32),
+        ("b8 01 00 00 00 c1 c8 02 c3", "0x40000000"),
+        ("b8 01 00 00 00 c1 c0 20 c3", 1),  # count masked to zero
+        ("b8 01 00 00 00 d1 c8 0f 92 c0 0f b6 c0 c3", 1),  # ror / setc
+        ("b8 81 00 00 00 c0 c0 08 0f 92 c0 0f b6 c0 c3", 1),  # rol al, 8 / setc
         ("66 0f ef c0 66 0f 7e c0 c3", 0),  # pxor, movd
         ("0f 57 c0 66 48 0f 7e c0 c3", 0),  # xorps, 64-bit transfer
         ("b8 2a 00 00 00 66 0f 6e c8 31 c0 0f 28 c1 66 0f 7e c0 c3", 42),
