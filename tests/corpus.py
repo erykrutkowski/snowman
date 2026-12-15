@@ -1,0 +1,66 @@
+"""Compile the repository's fixed examples and compare selected functions with their originals.
+
+Only these local, trusted sources are used to produce code for execution.
+"""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from images import run
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def command(*args):
+    subprocess.run(args, check=True, timeout=60)
+
+
+def corpus(nocode, cc, cxx, out, optimization):
+    out.mkdir(parents=True, exist_ok=True)
+    flags = [optimization, "-fno-stack-protector", "-fcf-protection=branch"]
+    for source, entry in (("folding.c", "masked"), ("lanes.S", "read_high"),
+                          ("control.c", "accumulate"), ("classes.cpp", "invoke")):
+        name = Path(source).stem
+        compiler = [cxx, "-fno-rtti"] if source.endswith(".cpp") else [cc]
+        executable = out / (name + ".elf")
+        command(*compiler, *flags, "-nostdlib", "-no-pie", "-Wl,-e," + entry,
+                FIXTURES / source, "-o", executable)
+        output = {}
+        for option, suffix in (("cxx", "cpp"), ("ranges", "ranges"),
+                               ("instructions", "asm"), ("symbols", "sym")):
+            result = run(nocode, "--print-" + option, *(["--demangle"] if option == "symbols" else []), executable)
+            assert result, (name, option)
+            (out / (name + "." + suffix)).write_text(result, encoding="utf-8")
+            output[option] = result
+        text = output["cxx"]
+        assert entry + "(" in text, text
+        if name == "classes":
+            for symbol in ("sample::Counter::add(unsigned int) const",
+                           "sample::Counter::add(unsigned int, unsigned int) const",
+                           "vtable for sample::Counter", "sample::smaller<unsigned int>"):
+                assert symbol in output["symbols"], output["symbols"]
+        elif name == "control":
+            for piece in ("dispatch(", "twice(", "add_pair(", r'quote \" slash \\ tab\tend'):
+                assert piece in text, text
+            if optimization == "-O0":
+                assert re.search(r"add_pair\((\w+), \1\)", text), text
+        else:
+            assert "__asm__" not in text, text
+
+    # Compile the actual emitted source unchanged. The other two examples are for
+    # structural checks only, since the decompiler does not recover full C++ types.
+    objects = []
+    for source, functions in (("folding.c", ("masked", "bounded", "rotate_fields", "combine")),
+                              ("lanes.S", ("read_high", "vector_roundtrip"))):
+        obj = out / (source + ".o")
+        command(cc, *flags, *["-D" + f + "=ref_" + f for f in functions],
+                "-c", FIXTURES / source, "-o", obj)
+        objects.append(obj)
+    command(cxx, "-std=c++11", "-I", out, FIXTURES / "compare.cpp", *objects, "-o", out / "compare")
+    command(out / "compare")
+
+
+if __name__ == "__main__":
+    for level in ("-O0", "-O2"):
+        corpus(*sys.argv[1:4], Path(sys.argv[4]).resolve() / level[1:], level)
