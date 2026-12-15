@@ -89,7 +89,7 @@ std::unique_ptr<LabelDeclaration> Simplifier::simplify(std::unique_ptr<LabelDecl
 
 std::unique_ptr<VariableDeclaration> Simplifier::simplify(std::unique_ptr<VariableDeclaration> node) {
     if (node->initialValue()) {
-        node->initialValue() = std::move(node->initialValue());
+        node->initialValue() = simplify(std::move(node->initialValue()));
     }
     return node;
 }
@@ -410,7 +410,7 @@ std::unique_ptr<CallOperator> Simplifier::simplify(std::unique_ptr<CallOperator>
 }
 
 std::unique_ptr<MemberAccessOperator> Simplifier::simplify(std::unique_ptr<MemberAccessOperator> node) {
-    node->compound() = std::move(node->compound());
+    node->compound() = simplify(std::move(node->compound()));
     return node;
 }
 

@@ -26,12 +26,19 @@
 #include <nc/config.h>
 
 #include <cassert>
+#include <functional>
 
 #include "Type.h"
 
 namespace nc {
 namespace core {
 namespace likec {
+
+/**
+ * Print a C++ declaration, optionally inserting a name at the correct depth.
+ * The callback lets the tree printer preserve identifier source ranges.
+ */
+void printDeclarator(QTextStream &out, const Type *type, const std::function<void()> &name = {});
 
 /**
  * Erroneous type.
@@ -116,7 +123,7 @@ class FloatType: public Type {
  * Pointer type.
  */
 class PointerType: public Type {
-    NC_BASE_CLASS(Type, pointerKind)
+    NC_BASE_CLASS(PointerType, pointerKind)
 
     const Type *pointeeType_; ///< Type this one points to.
 
@@ -207,7 +214,7 @@ class ArrayType: public PointerType {
      */
     void setLength(std::size_t length) { length_ = length; }
 
-    virtual BitSize sizeOf() const override { return elementType()->size() * length(); }
+    virtual BitSize sizeOf() const override { return elementType()->sizeOf() * length(); }
 
     virtual bool isScalar() const override { return false; }
 

@@ -35,6 +35,7 @@
 #include "StructTypeDeclaration.h"
 #include "Switch.h"
 #include "Typecast.h"
+#include "Types.h"
 #include "UnaryOperator.h"
 #include "UndeclaredIdentifier.h"
 #include "VariableDeclaration.h"
@@ -250,33 +251,34 @@ void TreePrinter::doPrint(const FunctionDefinition *node) {
 }
 
 void TreePrinter::printSignature(const FunctionDeclaration *node) {
-    out_ << *node->type()->returnType() << ' ';
-    print(node->functionIdentifier());
-    out_ << '(';
+    printDeclarator(out_, node->type()->returnType(), [&] {
+        print(node->functionIdentifier());
+        out_ << '(';
 
-    bool comma = false;
-    foreach (const auto &argument, node->arguments()) {
-        if (comma) {
-            out_ << ", ";
-        } else {
-            comma = true;
+        bool comma = false;
+        foreach (const auto &argument, node->arguments()) {
+            if (comma) {
+                out_ << ", ";
+            } else {
+                comma = true;
+            }
+            printDeclarator(out_, argument->type(), [&] { print(argument->variableIdentifier()); });
         }
-        out_ << *argument->type() << ' ';
-        print(argument->variableIdentifier());
-    }
 
-    if (node->type()->variadic()) {
-        if (comma) {
-            out_ << ", ";
+        if (node->type()->variadic()) {
+            if (comma) {
+                out_ << ", ";
+            }
+            out_ << "...";
         }
-        out_ << "...";
-    }
 
-    out_ << ')';
+        out_ << ')';
+    });
 }
 
 void TreePrinter::doPrint(const MemberDeclaration *node) {
-    out_ << *node->type() << ' ' << node->identifier() << ';';
+    printDeclarator(out_, node->type(), [&] { out_ << node->identifier(); });
+    out_ << ';';
 }
 
 void TreePrinter::doPrint(const StructTypeDeclaration *node) {
@@ -294,8 +296,7 @@ void TreePrinter::doPrint(const StructTypeDeclaration *node) {
 void TreePrinter::doPrint(const VariableDeclaration *node) {
     printComment(node);
 
-    out_ << *node->type() << ' ';
-    print(node->variableIdentifier());
+    printDeclarator(out_, node->type(), [&] { print(node->variableIdentifier()); });
     if (node->initialValue()) {
         out_ << " = ";
         print(node->initialValue());
@@ -763,7 +764,7 @@ void TreePrinter::doPrint(const While *node) {
 }
 
 void TreePrinter::doPrint(const InlineAssembly *node) {
-    out_ << "__asm__(\"" << node->code() << "\");";
+    out_ << "__asm__(\"" << escapeCString(node->code()) << "\");";
 }
 
 void TreePrinter::doPrint(const Switch *node) {
@@ -800,7 +801,9 @@ void TreePrinter::printComment(const Commentable *node) {
         return;
     }
 
-    QStringList lines = node->comment().split('\n');
+    QString comment = node->comment();
+    comment.replace("*/", "* /");
+    QStringList lines = comment.split('\n');
 
     if (lines.size() == 1) {
         out_ << "/* " << lines.first() << " */" << '\n';

@@ -1,0 +1,45 @@
+/* The file is part of Snowman decompiler. */
+/* See doc/licenses.asciidoc for the licensing information. */
+
+#include <nc/common/make_unique.h>
+#include <nc/core/likec/CallOperator.h>
+#include <nc/core/likec/FunctionDeclaration.h>
+#include <nc/core/likec/InlineAssembly.h>
+#include <nc/core/likec/IntegerConstant.h>
+#include <nc/core/likec/MemberDeclaration.h>
+#include <nc/core/likec/Tree.h>
+#include <nc/core/likec/Types.h>
+
+#include <cassert>
+
+using namespace nc::core::likec;
+
+int main() {
+    Tree tree;
+    const auto *number = tree.makeIntegerType(32, false);
+    const auto *row = tree.makeArrayType(number, 3);
+    const auto *matrix = tree.makeArrayType(row, 2);
+    const auto *rows = tree.makePointerType(row);
+    assert(matrix->sizeOf() == 6 * 32);
+    assert(MemberDeclaration("m", matrix).toString() == "int32_t m[2][3];");
+    assert(VariableDeclaration("p", rows).toString() == "int32_t (*p)[3];");
+    assert(rows->toString() == "int32_t (*)[3]");
+    const auto *pointers = tree.makeArrayType(tree.makePointerType(number), 4);
+    assert(VariableDeclaration("table", pointers).toString() == "int32_t *table[4];");
+
+    FunctionPointerType callback(64, number, true);
+    callback.addArgumentType(rows);
+    assert(MemberDeclaration("cb", &callback).toString() == "int32_t (*cb)(int32_t (*)[3], ...);");
+    FunctionDeclaration function(tree, "get", rows);
+    function.addArgument(std::make_unique<ArgumentDeclaration>("key", row));
+    assert(function.toString() == "int32_t (*get(int32_t key[3]))[3];");
+
+    // Repeated argument values do not imply redundant arguments.
+    CallOperator call(std::make_unique<FunctionIdentifier>(&function));
+    call.addArgument(std::make_unique<IntegerConstant>(7, number));
+    call.addArgument(std::make_unique<IntegerConstant>(7, number));
+    assert(call.toString() == "get(7, 7)");
+    function.setComment("a*/b");
+    assert(function.toString().startsWith("/* a* /b */"));
+    assert(InlineAssembly("a\"b").toString() == "__asm__(\"a\\\"b\");");
+}

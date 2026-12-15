@@ -24,26 +24,14 @@
 
 #include "FunctionPointerType.h"
 
-#include <nc/common/Foreach.h>
+#include "Types.h"
 
 namespace nc {
 namespace core {
 namespace likec {
 
 void FunctionPointerType::print(QTextStream &out) const {
-    out << *returnType() << "(*)(";
-
-    bool comma = false;
-    foreach (const Type *type, argumentTypes_) {
-        if (comma) {
-            out << ", ";
-        } else {
-            comma = true;
-        }
-        out << *type;
-    }
-    
-    out << ")";
+    printDeclarator(out, this);
 }
 
 } // namespace likec

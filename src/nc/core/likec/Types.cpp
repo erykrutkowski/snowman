@@ -26,11 +26,63 @@
 
 #include <QTextStream>
 
+#include "FunctionPointerType.h"
 #include "StructTypeDeclaration.h"
 
 namespace nc {
 namespace core {
 namespace likec {
+
+void printDeclarator(QTextStream &out, const Type *type, const std::function<void()> &name) {
+    if (const auto *pointer = type->as<PointerType>()) {
+        if (const auto *array = pointer->as<ArrayType>()) {
+            printDeclarator(out, array->elementType(), [&] {
+                if (name) {
+                    name();
+                }
+                out << '[' << array->length() << ']';
+            });
+        } else {
+            const auto *pointee = pointer->pointeeType()->as<PointerType>();
+            const bool group = pointee && pointee->is<ArrayType>();
+            printDeclarator(out, pointer->pointeeType(), [&] {
+                out << (group ? "(*" : "*");
+                if (name) {
+                    name();
+                }
+                if (group) {
+                    out << ')';
+                }
+            });
+        }
+    } else if (const auto *function = type->as<FunctionPointerType>()) {
+        printDeclarator(out, function->returnType(), [&] {
+            out << "(*";
+            if (name) {
+                name();
+            }
+            out << ")(";
+            bool comma = false;
+            for (const auto *argument : function->argumentTypes()) {
+                if (comma) {
+                    out << ", ";
+                }
+                printDeclarator(out, argument);
+                comma = true;
+            }
+            if (function->variadic()) {
+                out << (comma ? ", ..." : "...");
+            }
+            out << ')';
+        });
+    } else {
+        out << *type;
+        if (name) {
+            out << ' ';
+            name();
+        }
+    }
+}
 
 void ErroneousType::print(QTextStream &out) const {
     out << "<erroneous type>";
@@ -61,11 +113,11 @@ void FloatType::print(QTextStream &out) const {
 }
 
 void PointerType::print(QTextStream &out) const {
-    out << *pointeeType_ << '*';
+    printDeclarator(out, this);
 }
 
 void ArrayType::print(QTextStream &out) const {
-    out << *elementType() << '[' << length() << ']';
+    printDeclarator(out, this);
 }
 
 void StructType::print(QTextStream &out) const {
