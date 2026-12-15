@@ -75,6 +75,13 @@ def check(binary, directory):
     zero = run(binary, "--print-instructions", "--from=0", "--to=6", path)
     assert zero.startswith("0:") and "ret" in zero and "nop" not in zero, zero
 
+    # ByteAddr is signed. Exercise both limits without crossing either one.
+    for address in (0x7ffffffffffffff9, 0x8000000000000000, 0xfffffffffffffff0):
+        path.write_bytes(elf(code[:6], address=address))
+        window = f"--range={address:x}:{address + 6:x}"
+        assert "return 42;" in run(binary, window, path)
+        assert f"0x{address + 5:016x}" in run(binary, "--print-ranges", window, path)
+
     for bits, machine, last in [(64, 62, "fa"), (32, 3, "fb")]:
         marker = bytes.fromhex("f3 0f 1e " + last)
         path.write_bytes(elf(marker + code[:6], bits=bits, machine=machine, address=0x2000))

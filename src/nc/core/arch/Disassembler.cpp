@@ -30,16 +30,19 @@ void Disassembler::disassemble(const image::Image *image, const image::ByteSourc
     auto bufferEnd = begin;
 
     for (ByteAddr pc = begin; pc < end; canceled.poll()) {
-        if (pc + maxInstructionSize > bufferEnd && bufferEnd < end) {
+        if (bufferEnd - pc < maxInstructionSize && bufferEnd < end) {
             bufferBegin = pc;
             bufferEnd = bufferBegin + source->readBytes(pc, buffer.get(), std::min(bufferSize, end - pc));
+            if (bufferEnd <= pc) {
+                break;
+            }
         }
 
         const image::Relocation* reloc = image->getRelocation(pc);
         // If a relocation starts at a particular address it does make sense for there to be an instruction
         // there as well so skip over it
-        if (reloc) {
-            pc += reloc->size();
+        if (reloc && reloc->size() > 0) {
+            pc += std::min(reloc->size(), end - pc);
             continue;
         }
 

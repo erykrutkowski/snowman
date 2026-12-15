@@ -26,6 +26,7 @@
 
 #include <algorithm> /* std::find_if */
 #include <cassert>
+#include <limits>
 
 #include <QTextStream>
 
@@ -63,6 +64,9 @@ BasicBlock *Program::getBasicBlockStartingAt(ByteAddr address) const {
 }
 
 BasicBlock *Program::getBasicBlockCovering(ByteAddr address) const {
+    if (address == std::numeric_limits<ByteAddr>::max()) {
+        return nullptr; // No half-open block can end past this address.
+    }
     return nc::find(range2basicBlock_, AddrRange(address, address + 1));
 }
 
@@ -99,7 +103,9 @@ BasicBlock *Program::getBasicBlockForInstruction(const arch::Instruction *instru
 
     if (!result) {
         /* Maybe this instruction stands next to an existing basic block? */
-        result = getBasicBlockCovering(instruction->addr() - 1);
+        if (instruction->addr() != std::numeric_limits<ByteAddr>::min()) {
+            result = getBasicBlockCovering(instruction->addr() - 1);
+        }
 
         /* No? Create a new block. */
         if (!result) {

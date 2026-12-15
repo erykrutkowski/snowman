@@ -6,6 +6,10 @@ add_executable(test-printer printer.cpp)
 target_link_libraries(test-printer nc ${NC_QT_CORE})
 add_test(NAME printer COMMAND test-printer)
 
+add_executable(test-instructions instructions.cpp)
+target_link_libraries(test-instructions nc ${NC_QT_CORE})
+add_test(NAME instructions COMMAND test-instructions)
+
 if(CMAKE_VERSION VERSION_LESS 3.12)
     find_package(PythonInterp 3.8 QUIET)
     set(Python3_EXECUTABLE "${PYTHON_EXECUTABLE}")
