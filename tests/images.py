@@ -75,6 +75,27 @@ def check(binary, directory):
     zero = run(binary, "--print-instructions", "--from=0", "--to=6", path)
     assert zero.startswith("0:") and "ret" in zero and "nop" not in zero, zero
 
+    for bits, machine, last in [(64, 62, "fa"), (32, 3, "fb")]:
+        marker = bytes.fromhex("f3 0f 1e " + last)
+        path.write_bytes(elf(marker + code[:6], bits=bits, machine=machine, address=0x2000))
+        listing = run(binary, "--print-instructions", path)
+        assert f"2000:\tendbr{bits}" in listing and "2004:\tmov" in listing, listing
+        result = run(binary, path)
+        assert "fun_2000(" in result and "return 42;" in result, result
+
+    for raw, expected in [
+        ("66 0f ef c0 66 0f 7e c0 c3", 0),  # pxor, movd
+        ("0f 57 c0 66 48 0f 7e c0 c3", 0),  # xorps, 64-bit transfer
+        ("b8 2a 00 00 00 66 0f 6e c8 31 c0 0f 28 c1 66 0f 7e c0 c3", 42),
+        ("b8 2a 00 00 00 66 0f 6e c8 0f 57 c0 0f 56 c1 66 0f 7e c0 c3", 42),
+    ]:
+        path.write_bytes(elf(bytes.fromhex(raw)))
+        result = run(binary, path)
+        assert f"return {expected};" in result and "__asm__" not in result, result
+    path.write_bytes(elf(bytes.fromhex("cc cd 03 66 0f ef 07 c3")))
+    result = run(binary, path)
+    assert "int3" in result and "int 0x3" in result and "pxor xmm0, [rdi]" in result, result
+
     for order in ("<", ">"):
         arm = struct.pack(order + "II", 0xE3A0002A, 0xE12FFF1E)  # mov r0, #42 / bx lr
         path.write_bytes(elf(arm, bits=32, machine=40, address=0x8000, endian=order))

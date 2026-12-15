@@ -75,6 +75,14 @@ public:
      */
     const uint8_t *bytes() const { return &bytes_[0]; }
 
+    /** udis86 predates the four-byte ENDBR encodings used at function entries. */
+    static bool isEndbr(const void *buffer, ByteSize size) {
+        const auto *p = static_cast<const uint8_t *>(buffer);
+        return size >= 4 && p[0] == 0xf3 && p[1] == 0x0f && p[2] == 0x1e && (p[3] == 0xfa || p[3] == 0xfb);
+    }
+
+    bool isEndbr() const { return isEndbr(bytes(), size()); }
+
     virtual void print(QTextStream &out) const override;
 };
 

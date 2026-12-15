@@ -77,8 +77,8 @@ void FunctionsGenerator::makeFunctions(const Program &program, Functions &functi
 
         /*
          * If the function's entry starts with some no-ops, move the function's
-         * entry's address to the first meaningful instruction, unless somebody
-         * calls it using current address.
+         * entry's address to the first meaningful instruction, unless the
+         * current address is a known function entry.
          */
         if (function->entry() && function->entry()->address() &&
             function->entry()->statements().front() &&
@@ -86,7 +86,7 @@ void FunctionsGenerator::makeFunctions(const Program &program, Functions &functi
             *function->entry()->address() != function->entry()->statements().front()->instruction()->addr())
         {
             assert(*function->entry()->address() < function->entry()->statements().front()->instruction()->addr());
-            if (!program.isCalledAddress(*function->entry()->address())) {
+            if (!program.isFunctionEntry(*function->entry()->address())) {
                 function->entry()->setAddress(function->entry()->statements().front()->instruction()->addr());
             }
         }
@@ -94,9 +94,9 @@ void FunctionsGenerator::makeFunctions(const Program &program, Functions &functi
         functions.addFunction(std::move(function));
     };
 
-    /* Generate all functions being called. */
+    /* Generate functions with known entry points first. */
     foreach (const BasicBlock *basicBlock, program.basicBlocks()) {
-        if (basicBlock->address() && program.isCalledAddress(*basicBlock->address())) {
+        if (basicBlock->address() && program.isFunctionEntry(*basicBlock->address())) {
             boost::unordered_set<const BasicBlock *> visited;
             std::vector<const BasicBlock *> trace;
 

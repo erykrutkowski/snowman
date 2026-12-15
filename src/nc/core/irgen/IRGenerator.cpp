@@ -81,6 +81,24 @@ void IRGenerator::generate() {
     }
 #endif
 
+    // Keep symbol names even if the entry instruction has no dataflow effect.
+    // Respect partial disassembly by requiring an actual instruction here.
+    auto declareEntry = [&](ByteAddr addr) {
+        if (instructions_->get(addr)) {
+            program_->createBasicBlock(addr);
+            program_->addDeclaredEntry(addr);
+        }
+    };
+    if (image_->entrypoint()) {
+        declareEntry(*image_->entrypoint());
+    }
+    for (const auto *symbol : image_->symbols()) {
+        if (symbol->type() == image::SymbolType::FUNCTION && symbol->value() &&
+            symbol->section() && symbol->section()->isCode()) {
+            declareEntry(*symbol->value());
+        }
+    }
+
     /* Compute jump targets. */
     foreach (auto basicBlock, program_->basicBlocks()) {
         computeJumpTargets(basicBlock);

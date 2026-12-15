@@ -33,6 +33,10 @@ namespace arch {
 namespace x86 {
 
 void X86Instruction::print(QTextStream &out) const {
+    if (isEndbr()) {
+        out << (bytes()[3] == 0xfa ? "endbr64" : "endbr32");
+        return;
+    }
     ud_t ud_obj;
 
     ud_init(&ud_obj);

@@ -109,6 +109,11 @@ public:
         assert(instr != nullptr);
         assert(program != nullptr);
 
+        if (instr->isEndbr()) {
+            // Keep the entry address even when no dataflow statement is needed.
+            program->getBasicBlockForInstruction(instr);
+            return;
+        }
         currentInstruction_ = instr;
 
         ud_set_pc(&ud_obj_, instr->addr());
@@ -556,19 +561,9 @@ public:
                 ];
                 break;
             }
-            case UD_Iint: {
-                auto term = createTermForOperand(0);
-                if (auto constant = term->asConstant()) {
-                    if (constant->value().value() == 3) {
-                        /* int 3 is debug break, remove it. */
-                        break;
-                    }
-                }
-                _(std::make_unique<core::ir::InlineAssembly>());
-                break;
-            }
+            case UD_Iint:
             case UD_Iint3: {
-                /* int 3 is a debug break, remove it. */
+                _(std::make_unique<core::ir::InlineAssembly>());
                 break;
             }
             case UD_Iimul: case UD_Imul: {
@@ -825,6 +820,68 @@ public:
                         break;
                     default:
                         unreachable();
+                }
+                break;
+            }
+            case UD_Imovd:
+            case UD_Imovq: {
+                // Legacy transfers between an XMM register and a scalar operand.
+                if (isXmm(0) && isXmm(1)) {
+                    _[xmmPart(0, 0, 64) ^= xmmPart(1, 0, 64)];
+                    _[xmmPart(0, 64, 64) ^= constant(0)];
+                } else if (isXmm(0) || isXmm(1)) {
+                    const auto scalar = isXmm(0) ? 1 : 0;
+                    const auto width = operand(scalar).size();
+                    if (width != 32 && width != 64) {
+                        _(std::make_unique<core::ir::InlineAssembly>());
+                    } else if (isXmm(0)) {
+                        _[xmmPart(0, 0, width) ^= operand(1)];
+                        if (width == 32) {
+                            _[xmmPart(0, 32, 32) ^= constant(0)];
+                        }
+                        _[xmmPart(0, 64, 64) ^= constant(0)];
+                    } else {
+                        _[operand(0) ^= xmmPart(1, 0, width)];
+                    }
+                } else {
+                    _(std::make_unique<core::ir::InlineAssembly>());
+                }
+                break;
+            }
+            case UD_Imovaps: case UD_Imovapd: case UD_Imovups: case UD_Imovupd:
+            case UD_Imovdqa: case UD_Imovdqu:
+            case UD_Ipxor: case UD_Ixorps: case UD_Ixorpd:
+            case UD_Ipand: case UD_Iandps: case UD_Iandpd:
+            case UD_Ipandn: case UD_Iandnps: case UD_Iandnpd:
+            case UD_Ipor: case UD_Iorps: case UD_Iorpd: {
+                if (!isXmm(0) || !isXmm(1)) {
+                    _(std::make_unique<core::ir::InlineAssembly>());
+                    break;
+                }
+                // Independent halves fit the 64-bit abstract value domain.
+                for (int offset = 0; offset < 128; offset += 64) {
+                    const auto dst = xmmPart(0, offset, 64);
+                    const auto src = xmmPart(1, offset, 64);
+                    switch (ud_obj_.mnemonic) {
+                        case UD_Ipxor: case UD_Ixorps: case UD_Ixorpd:
+                            if (operandsAreTheSame(0, 1)) {
+                                _[dst ^= constant(0)];
+                            } else {
+                                _[dst ^= dst ^ src];
+                            }
+                            break;
+                        case UD_Ipand: case UD_Iandps: case UD_Iandpd:
+                            _[dst ^= dst & src];
+                            break;
+                        case UD_Ipandn: case UD_Iandnps: case UD_Iandnpd:
+                            _[dst ^= ~dst & src];
+                            break;
+                        case UD_Ipor: case UD_Iorps: case UD_Iorpd:
+                            _[dst ^= dst | src];
+                            break;
+                        default:
+                            _[dst ^= src];
+                    }
                 }
                 break;
             }
@@ -1222,6 +1279,17 @@ public:
     }
 
 private:
+    bool isXmm(std::size_t index) const {
+        const auto &op = ud_obj_.operand[index];
+        return op.type == UD_OP_REG && op.base >= UD_R_XMM0 && op.base <= UD_R_XMM15;
+    }
+
+    core::irgen::expressions::MemoryLocationExpression xmmPart(std::size_t index, int offset, int width) const {
+        assert(isXmm(index));
+        const auto reg = createRegisterAccess(ud_obj_.operand[index].base);
+        return reg->asMemoryLocationAccess()->memoryLocation().shifted(offset).resized(width);
+    }
+
     bool hasOperand(std::size_t index) const {
         assert(index < boost::size(ud_obj_.operand));
         return ud_obj_.operand[index].type != UD_NONE;

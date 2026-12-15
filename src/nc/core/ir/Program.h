@@ -64,6 +64,7 @@ private:
     BasicBlocks basicBlocks_; ///< Basic blocks.
     std::map<AddrRange, BasicBlock *, ToTheLeft> range2basicBlock_; ///< Mapping of a range of addresses to the basic block covering the range.
     boost::unordered_map<ByteAddr, BasicBlock *> start2basicBlock_; ///< Mapping of an address to the basic block at this address.
+    boost::unordered_set<ByteAddr> declaredEntries_; ///< Entry point and defined function symbols.
     boost::unordered_set<ByteAddr> calledAddresses_; ///< Addresses having calls to them.
 
 public:
@@ -148,6 +149,12 @@ public:
      * \return True if the address has a call to it.
      */
     bool isCalledAddress(ByteAddr addr) const { return nc::contains(calledAddresses_, addr); }
+
+    void addDeclaredEntry(ByteAddr addr) { declaredEntries_.insert(addr); }
+
+    bool isFunctionEntry(ByteAddr addr) const {
+        return isCalledAddress(addr) || nc::contains(declaredEntries_, addr);
+    }
 
     /**
      * Prints the graph into a stream in DOT format.
