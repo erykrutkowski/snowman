@@ -7,6 +7,17 @@ or uploading the ZIP alone gives no fork relationship. See
 [GitHub's fork instructions](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/fork-a-repo)
 and [how fork networks work](https://docs.github.com/en/pull-requests/reference/forks).
 
+## Published recovery
+
+[erykrutkowski/snowman](https://github.com/erykrutkowski/snowman) is a direct
+fork of [yegord/snowman](https://github.com/yegord/snowman) in the SmartDec
+network. Its default branch, `master`, publishes the same source tree as
+`recovered` at publication time. A merge joins the recovered history to the
+inherited empty commit `8c26cb1`, also saved at `archive/yegord/master`.
+The original source is tagged `recovered-20221208171505`. Use `recovered`
+to follow development from that snapshot. To publish a separate fork,
+the instructions below use GitHub's default branch setting.
+
 ## 1. Choose the parent on GitHub
 
 * If you want yegord as the immediate parent, check whether GitHub offers

@@ -10,6 +10,7 @@ SmartDec authors' work. The original source archive matched all 1,032 files
 at commit `6fed71c`. The branch `recovered` continues its 730-commit history.
 The tag `recovered-20221208171505` marks the unmodified snapshot.
 
+* link:AUTHORS.md[Original authors and contributors]
 * link:doc/recovery.md[Archive evidence and branch inventory]
 * link:doc/engineering.md[Improvements, research and author credits]
 * link:doc/github-fork.md[Publish a GitHub fork with the complete history]
@@ -33,9 +34,25 @@ build/snowman/snowman
 ----
 
 For a Qt Core-only command-line build, add `-DNC_BUILD_GUI=OFF` at
-configuration time. For experimental MIPS32 ELF support add
-`-DNC_ENABLE_MIPS=ON`. See link:doc/build.asciidoc[build options] and
+configuration time. The experimental ARM64 and MIPS backends are independent.
+Use `-DNC_ENABLE_ARM64=ON` for AArch64 and `-DNC_ENABLE_MIPS=ON` for
+MIPS32 ELF. See link:doc/build.asciidoc[build options] and
 link:doc/tests.asciidoc[test data and reproducible comparisons].
+
+=== Enable ARM64
+
+[source,sh]
+----
+cmake -S src -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DNC_QT5=ON -DNC_ENABLE_ARM64=ON
+cmake --build build-arm64 --parallel 4
+ctest --test-dir build-arm64 --output-on-failure
+build-arm64/nocode/nocode --help
+----
+
+The architecture list should include `aarch64`. This experimental backend
+reads little-endian ELF64, Mach-O 64 and PE32+ ARM64 images. It supports
+common integer operations, control flow and stack accesses. See
+link:doc/arm64.md[ARM64 coverage and validation] for its limits.
 
 == Try the command line
 
@@ -104,7 +121,7 @@ for row in Path("build/control.ranges").read_text().splitlines():
 
 The main targets are x86, x86-64 and 32-bit ARM. The parsers cover ELF,
 Mach-O, PE and LE. Architecture and format combinations vary. Use `--help`
-to see the current build. The optional MIPS backend covers a subset of
+to see the current build. ARM64 is opt-in. The optional MIPS backend covers a subset of
 32-bit O32 ELF and ordinary delay slots. The link:src/ida-plugin[IDA plugin]
 is legacy source. The x64dbg integration is preserved separately on
 `archive/x64dbg/x64dbg-module`.

@@ -1,0 +1,84 @@
+# ARM64 support and validation
+
+## Scope of the recovery
+
+The 2022 ZIP and the preserved fork tips contain a bundled AArch64 decoder.
+They have no corresponding architecture registration, instruction analyzer
+or integer calling convention in Snowman's core. The history includes
+Yegor Derevenets's initial ARM disassembler (`d92ba5a`), a change disabling
+the ARM64 Capstone build (`37fe803`) and a subsequent Capstone update
+(`f53c949`). Enabling only the decoder would leave Snowman unable to lift
+the instructions to its intermediate representation.
+
+The experimental implementation in `a0f0d68` follows the architecture
+interfaces used by Yegor's ARM work and the MIPS work of Markus Gothe and
+hlide. The new [instruction analyzer](../src/nc/arch/arm64/Arm64InstructionAnalyzer.cpp)
+interprets fixed fields after Capstone decoding so aliases such as CMP
+and SUBS can share semantics. The bundled Capstone code and its original
+copyright notices are retained. The sanitizer fixes in `7e94176` address
+instruction assembly and logical-immediate decoding.
+
+## What is modeled
+
+* Little-endian A64 instructions in ELF64, 64-bit Mach-O and PE32+.
+  See the [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst),
+  [Apple CPU type definitions](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/machine.h)
+  and [Microsoft PE machine codes](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#machine-types).
+* X and W register views, upper-half clearing on W writes, and distinct
+  stack pointer and zero-register behavior for encoding 31. See
+  [Arm's instruction set guide](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Armv8-A%20Instruction%20Set%20Architecture.pdf).
+* The common integer subset of [AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst).
+  X0 through X7 carry arguments, X0 carries a scalar result, X30 holds
+  the link address and SP identifies stack arguments. Platform-specific
+  calling conventions can differ.
+* MOVZ/MOVN/MOVK, ADR/ADRP, common arithmetic and logical operations,
+  condition flags, selected shifts and bit-field operations, integer
+  multiply-add/subtract, common loads and stores including indexed pairs,
+  direct and register branches and calls, CBZ/CBNZ, TBZ/TBNZ, conditional
+  branches, CSET and ordinary returns.
+* Unmodeled instructions retain their assembly text. An undecodable
+  aligned word is displayed as `.inst` with its raw value. A short
+  trailing fragment is skipped.
+
+This is a partial backend. It does not reconstruct floating-point,
+NEON/SVE, pointer authentication, general atomics, exception handling,
+complex aggregate arguments, all address modes or all conditional selects.
+Big-endian and ILP32 AArch64 ELF files are rejected. The loader does not
+provide full platform relocation or dynamic linking semantics. Inline
+assembly can affect registers and memory in ways the analysis cannot
+propagate. Inspect affected functions alongside the instruction listing.
+
+## Reproduce the tests
+
+From the checkout, configure the optional backend and the path to Clang
+and LLD. Leave out `NC_TEST_LLVM_DIR` to run the hand-encoded tests alone.
+
+```sh
+cmake -S src -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DNC_QT5=ON -DNC_ENABLE_ARM64=ON -DNC_TEST_LLVM_DIR=/path/to/llvm/bin
+cmake --build build-arm64 --parallel 4
+ctest --test-dir build-arm64 --output-on-failure -R 'arm64|targets'
+build-arm64/nocode/nocode --print-instructions build-arm64/tests/arm64/O2/arm64.elf
+build-arm64/nocode/nocode build-arm64/tests/arm64/O2/arm64.elf
+```
+
+[Hand-encoded fixtures](../tests/arm64.py) check high addresses, stack
+pairs, upper-bit clearing, rotations, signed and unsigned comparisons,
+branches, unknown words, alignment and invalid image classes.
+[Cross-format tests](../tests/targets.py) use Clang and LLD to build three
+AArch64 files with a known return value of 42.
+
+The [differential test](../tests/arm64_corpus.py) cross-compiles
+[seven C functions](../tests/fixtures/arm64.c) to AArch64 ELF at `-O0`
+and `-O2`. It recompiles unedited pseudocode on the build host and
+[compares it](../tests/fixtures/compare_arm64.cpp) with the original C
+on that same host. Six functions are checked across 81 boundary pairs
+and 4,096 deterministic input pairs at each optimization level. One
+constant function is checked separately. For example, the original
+expression `(x >> 8) & 255` became a single UBFX instruction at `-O2`,
+then decompiled to `return x0 >> 8 & 0xff;` with Clang 21 input.
+
+The test checks returned values on a finite sample. It cannot verify
+all control flow, volatile side effects or ABI details. No AArch64
+hardware or emulator is required, and the foreign binaries are never
+executed. The build host used for this recovery was x86-64 Linux.

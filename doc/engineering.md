@@ -6,6 +6,10 @@ inspect a change with its original authorship, and `git log --follow -- <path>`
 to trace a specific file. The reconstruction commits are adaptations and new
 work. The original objects remain reachable under `archive/`.
 
+The [author index](../AUTHORS.md) lists all 29 author names exactly as
+recorded across the collected histories. The recovery verifier checks
+the per-name counts against the pinned source objects.
+
 ## What came from each repository
 
 ### SmartDec and Snowman
@@ -236,3 +240,20 @@ at `-O0` and `-O2`. Clang 21 and LLD generated the cross-format inputs.
 The default build from an exported source tree has no dependency on Git.
 The GUI was compiled and linked. Interactive UI behavior and native
 Windows, macOS, Qt 4, IDA and debugger plugin builds remain unverified.
+
+
+## ARM64 follow-up
+
+The archived tips had no A64 instruction analyzer. The opt-in backend
+in `a0f0d68` follows Snowman's existing architecture interfaces, with an
+independent integer implementation and common 64-bit executable formats.
+The [ARM64 notes](arm64.md) cover the audit, sources, tests and limitations.
+The new tests in `18c5d77` exposed signed shifts in the bundled decoder
+and an unnecessary one-bit cast in comparisons. Changes `7e94176` and
+`cd4a427` address these issues. The latter also names the callee lookup
+key explicitly to avoid a GCC lifetime warning. The lookup already
+returned a map value or a static default.
+
+With both optional architectures, the historical inputs and LLVM tools
+enabled, the expanded Linux configuration registers ten CTest suites.
+The baseline configuration remains independent of the additional decoders.

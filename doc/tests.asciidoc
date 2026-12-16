@@ -21,9 +21,11 @@ ctest --test-dir build --output-on-failure -R 'images|corpus'
 |`printer` |C++ |Nested arrays, pointers, callbacks, repeated arguments, comment and assembly escaping, and demangling.
 |`instructions` |C++ |Lookup at starts, interiors, gaps, boundaries and after removal.
 |`images` |Python |Deterministic ELF and PE images, x86 and both ARM byte orders, bounds, range mapping, PE padding, COFF names and relocations.
+|`arm64` |Python, `NC_ENABLE_ARM64=ON` |W and X registers, flags, stack pairs, branches, alignment, unsupported words and image classes.
+|`arm64-corpus` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang C++ on Unix |Cross-compile C to AArch64 ELF, recompile the resulting pseudocode and compare it with reference functions on the host.
 |`mips` |Python, `NC_ENABLE_MIPS=ON` |Return values, pre-slot branch inputs, slot execution order, invalid transfers and unsupported ABI flags in both byte orders.
 |`corpus` |Python, native Linux x86-64 LP64, GCC or Clang |Compile included C, C++ and assembly at two optimization levels. Inspect symbols, source and spans. Recompile selected output and compare behavior.
-|`targets` |Python, `NC_TEST_LLVM_DIR` |Build four small foreign images from one C function. Check generated output without executing those images.
+|`targets` |Python, `NC_TEST_LLVM_DIR` |Build four foreign images, plus three more when ARM64 is enabled, from one C function. Check generated output without executing those images.
 |`historical` |Python, Git, `NC_TEST_HISTORY=ON` |Read 45 earlier examples directly from the original history, check completion and selected output properties.
 |===
 
@@ -75,8 +77,8 @@ python3 tests/corpus.py build/nocode/nocode clang clang++ build/tests/clang
 == Optional cross-format inputs
 
 Point `NC_TEST_LLVM_DIR` to a directory containing `clang`, `ld.lld`,
-`ld64.lld` and `lld-link`, built with the ARM and x86 targets.
-No system headers, target runtime or external SDK is used. The four images
+`ld64.lld` and `lld-link`, built with the ARM and x86 targets. Include the AArch64 target for ARM64 tests.
+No system headers, target runtime or external SDK is used. The generated images
 and their disassembly and pseudocode stay under `build/tests/targets/`.
 
 [source,sh]
@@ -84,6 +86,10 @@ and their disassembly and pseudocode stay under `build/tests/targets/`.
 cmake -S src -B build -DNC_TEST_LLVM_DIR=/path/to/llvm/bin
 ctest --test-dir build -R targets -V
 ----
+
+With `NC_ENABLE_ARM64=ON`, the target test also emits ELF64, Mach-O and
+PE32+ ARM64 inputs. See link:arm64.md[ARM64 testing] for the independent
+comparison of the generated arithmetic and stack code with C functions.
 
 == Original test data
 
@@ -120,7 +126,7 @@ examples run much more slowly with instrumentation.
 [source,sh]
 ----
 cmake -S src -B build-sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-  -DNC_BUILD_GUI=OFF -DNC_QT5=ON -DNC_ENABLE_MIPS=ON \
+  -DNC_BUILD_GUI=OFF -DNC_QT5=ON -DNC_ENABLE_MIPS=ON -DNC_ENABLE_ARM64=ON \
   -DNC_TEST_HISTORY=ON -DENABLE_SANITIZER=ON
 cmake --build build-sanitize --parallel 4
 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-sanitize --output-on-failure

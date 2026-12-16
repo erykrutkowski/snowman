@@ -38,6 +38,7 @@ the installation prefixes of Qt and Boost if discovery fails.
 |CMake variable |Default |Effect
 |`NC_BUILD_GUI` |ON |Build the desktop application and GUI library. OFF allows a Qt 5 Core-only build.
 |`NC_QT5` |Detected |Prefer Qt 5. The Qt 4 fallback is legacy.
+|`NC_ENABLE_ARM64` |OFF |Enable experimental link:arm64.md[AArch64 integer decompilation].
 |`NC_ENABLE_MIPS` |OFF |Enable the experimental O32 MIPS32 ELF backend.
 |`BUILD_TESTING` |ON |Build the C++ tests and register CTest checks.
 |`NC_TEST_HISTORY` |OFF |Run the 45 historical inputs in a full Git checkout.
@@ -47,12 +48,12 @@ the installation prefixes of Qt and Boost if discovery fails.
 |`IDA_PLUGIN_ENABLED` |SDK-dependent |Requires the GUI library and a compatible external IDA SDK.
 |===
 
-For the CLI, including experimental MIPS support, use a separate directory.
+For the CLI, including experimental ARM64 and MIPS support, use a separate directory.
 
 [source,sh]
 ----
 cmake -S src -B build-cli -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DNC_QT5=ON -DNC_BUILD_GUI=OFF -DNC_ENABLE_MIPS=ON
+  -DNC_QT5=ON -DNC_BUILD_GUI=OFF -DNC_ENABLE_MIPS=ON -DNC_ENABLE_ARM64=ON
 cmake --build build-cli --parallel 4
 ctest --test-dir build-cli --output-on-failure
 ----

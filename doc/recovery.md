@@ -80,6 +80,16 @@ No merges with unrelated roots were added to the working branch. This policy
 preserves the other authors' commits even for changes excluded from the build.
 See [integration decisions and research](engineering.md).
 
+## Verifying attribution
+
+The [author index](../AUTHORS.md) uses the recorded names from the
+730-commit base and the 975-commit archive. On the follow-up audit,
+the eight upstream repositories still advertised the exact 19 heads
+and 13 tags listed here. The recheck compared the complete set of
+historical commit IDs against the separate collection repository.
+Git commit IDs cover the author, committer, parent IDs, tree and message.
+The original object IDs and license files remain unchanged.
+
 ## Repeat the checks
 
 In a full checkout of `recovered`, run the following. Omit the ZIP argument
