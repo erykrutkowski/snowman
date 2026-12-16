@@ -3,9 +3,11 @@
 This runs offline, never extracts a ZIP, and does not change the working tree or refs.
 """
 import argparse
+from collections import Counter
 import csv
 import hashlib
 from pathlib import Path
+import re
 import subprocess
 import sys
 import zipfile
@@ -34,6 +36,20 @@ def refs(repo):
     return result
 
 
+def check_authors(objects):
+    def authors(*commits):
+        return Counter(git("log", "--format=%an", *commits).decode().splitlines())
+
+    snapshot = authors(BASE)
+    complete = authors(*objects)
+    document = (ROOT / "AUTHORS.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| ([^|]+) \| (\d+) \| (\d+) \|$", document, re.M)
+    expected = {name: (snapshot[name], count) for name, count in complete.items()}
+    actual = {name: (int(base), int(total)) for name, base, total in rows}
+    require(len(rows) == len(expected) and actual == expected, "AUTHORS.md differs from the original commit records")
+    print(f"Matched {len(complete)} historical author names and commit counts in AUTHORS.md.")
+
+
 def check_history(remote, sources):
     available = refs(ROOT)
     require(available.get("refs/tags/" + TAG) == BASE, "missing or changed recovery tag")
@@ -60,6 +76,7 @@ def check_history(remote, sources):
     objects = [oid for group in selected.values() for oid in group.values()]
     require(len(objects) == 33, "incomplete manifest")
     require(int(git("rev-list", "--count", *objects)) == 975, "archive history mismatch")
+    check_authors(objects)
     if sources:
         for owner, expected in selected.items():
             if owner == "PhoenixDigitalFX":
