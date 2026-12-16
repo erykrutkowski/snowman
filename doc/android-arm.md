@@ -12,6 +12,7 @@ ARMv7. A single ARM32 library can contain both ARM and Thumb code.
 |---|---|---|
 | ARM32 ELF | Local `$a`, `$t` and `$d` mapping symbols, including suffixed names | Switch between A32 and T32 and skip a marked literal pool. |
 | Stripped ARM32 ELF | Remaining function symbols, including dynamic exports, and the entry point | Use bit zero as a Thumb hint and display the aligned instruction address. |
+| Stripped A32 exports | Function size, straight-line code, PC-relative loads and a return | Skip a fully referenced trailing pool of literal words. |
 | Thumb-2 | Instruction width and the preceding IT block | Keep predicated assignments conditional and allow a wide instruction at address 2 modulo 4. |
 | AArch64 ELF | `$x` and `$d` transitions and the A64 instruction fields | Distinguish integer literal loads from the bytes they read. |
 | Named ARM JNI function | A defined `Java_…_…` function in executable code and a read of the first explicit integer argument | Keep the two preceding register positions when the optimizer removed their uses. |
@@ -43,6 +44,10 @@ scaling it. See [A64 coverage](arm64.md).
 Both backends can emit `std::countl_zero` from C++20's `<bit>`, including
 the zero-input case. The simplifier recognizes the equality idiom using
 the leading-zero count of a difference shifted by five or six bits.
+They also recognize bit reversal followed by a leading-zero count as
+a trailing-zero count when the operations compose directly. See the
+[scalar ARM guide](arm-numerics.md) for floating-point arguments,
+conversions, comparisons and additional integer operations.
 
 ## Reproduce the comparisons
 
@@ -57,7 +62,7 @@ libraries, a connected device or an emulator.
 cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNC_QT5=ON \
   -DNC_ENABLE_ARM64=ON -DNC_ENABLE_MIPS=ON -DNC_TEST_LLVM_DIR="${LLVM_BIN:?set LLVM_BIN}"
 cmake --build build --parallel 4
-ctest --test-dir build -R '^android-arm$' -V
+ctest --test-dir build -R '^(android-arm|arm-numeric)$' -V
 samples=build/tests/android-arm
 build/nocode/nocode --print-instructions "$samples/mixed/normal.so"
 build/nocode/nocode "$samples/thumb/O2/stripped.so"
@@ -94,11 +99,11 @@ after stripping. These checks cover symbol and signature recovery only.
 ## Limits
 
 * Stripping can remove every indication of a local mode change or data pool.
-  In the ARM32 `-O0` sample, the word `0x1234abcd` following a return can
-  appear as another function. The suite inspects the full stripped file and
-  uses the matching unstripped instruction ranges for this one behavioral
-  comparison. Compare `stripped.cpp` with `stripped-ranges.cpp`. If you have
-  reliable boundaries, pass each as `--range=START:END` in hexadecimal,
+  In the ARM32 `-O0` sample, the word `0x1234abcd` following a return
+  previously appeared as another function. The test now compares the entire
+  stripped listing and output without providing reference boundaries.
+  The fallback only recognizes a limited A32 pattern. For other cases
+  with reliable boundaries, pass each as `--range=START:END` in hexadecimal,
   with an exclusive end. Preserve the matching unstripped build if available.
 * The [JNI calling convention](https://docs.oracle.com/en/java/javase/26/docs/specs/jni/design.html)
   supplies an environment and receiver or class for ordinary native methods.

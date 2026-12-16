@@ -305,3 +305,29 @@ the flags and used extra basic blocks for conditional moves.
   and makes it part of Linux package verification. The linked notes credit
   the specification, research and tool authors and explain the limits of
   the comparisons. The historical archive and published RC1 stay unchanged.
+
+## Scalar ARM arithmetic and stripped executables
+
+These are original changes on the recovered branch. The
+[ARM numeric guide](arm-numerics.md) links the Arm specifications, Android
+ABI documentation, Ghidra p-code reference and evaluation work behind them.
+
+* `18779f9` extends the SmartDec and Snowman intermediate representation,
+  dataflow, type analysis, LikeC generator and Qt inspector. Floating
+  arithmetic, fused products and register bit transfers carry different
+  semantics. Wide-product extraction keeps enough precision for the shift.
+* `bc10f03` extends Yegor Derevenets's ARM analyzer and the ELF loader.
+  It models scalar VFP, register pairs, bit and arithmetic operations,
+  selects AAPCS-VFP from explicit ELF metadata, and identifies a limited
+  trailing literal-pool pattern in stripped exports. Keeping a distinct
+  default convention matters for Android libraries that use VFP hardware.
+* `343c31e` builds on the recovered AArch64 implementation and the bundled
+  Capstone decoder. It tracks overlapping S/D views, scalar memory,
+  argument and result registers, explicit bit transfers and unordered
+  comparisons. It adds high-half multiplication, reversals and CTZ.
+  Packed vector operations stay visible as assembly.
+* `095910b` adds the numeric comparison suite, positive and negative pool
+  cases and a release verification requirement. Separate host comparisons
+  cover signed zero, NaNs, fused rounding, width changes, integer boundaries
+  and division exceptions. Only the repository's controlled examples are
+  recompiled. The tests never execute a foreign binary.

@@ -79,9 +79,9 @@ ctest --test-dir "$work/build" --output-on-failure | tee "$work/release.log"
 "$work/build/nocode/nocode" --help
 ```
 
-Review compiler diagnostics. The full development configuration has thirteen
+Review compiler diagnostics. The full development configuration has fourteen
 suites, including `historical`, `targets`, `architectures`, `arm64-corpus`,
-`android-arm` and `gui`. Check the listed names as well as the exit code.
+`android-arm`, `arm-numeric` and `gui`. Check the listed names as well as the exit code.
 A missing tool can silently omit an optional suite. Keep Python assertions
 enabled. Use a separate Debug build for the instrumented CLI.
 
@@ -93,10 +93,13 @@ env -u LD_PRELOAD UBSAN_OPTIONS=halt_on_error=1 \
   ctest --test-dir "$work/san" --output-on-failure | tee "$work/san.log"
 ```
 
-The instrumented CLI has twelve suites. The historical test checks 44
-usable inputs and one expected rejection. Both ARM comparison suites
+The instrumented CLI has thirteen suites. The historical test checks 44
+usable inputs and one expected rejection. All three ARM comparison suites
 recompile the generated pseudocode with UBSan. Confirm all nine entries
-in the [Android matrix](android-arm.md) pass. Only the controlled, in-tree source
+in the [Android matrix](android-arm.md) and all eighteen entries in the
+[numeric matrix](arm-numerics.md) pass. For changes to the ARM backends,
+repeat the extended numeric comparison in that guide and replay any reported
+startup or decompilation failures. Only the controlled, in-tree source
 fixtures are eligible for recompilation. See [test details](tests.asciidoc).
 
 ## 3. Verify what users will download
@@ -114,7 +117,7 @@ ctest --test-dir "$work/export" --output-on-failure | tee "$work/export.log"
 ```
 
 The source archive has no Git history, so omit only the historical suite
-and expect twelve suites.
+and expect thirteen suites.
 Check that the exported version matches the tag. The verifier compares
 the source archive with Git, checks installed executable paths and notices,
 and substitutes the extracted programs into the integration tests. Each
@@ -122,7 +125,7 @@ of `8086`, `i386`, `x86-64`, `arm-le`, `arm-be`, `aarch64`, `mips-le` and
 `mips-be` must produce `return 42;` on its matching sample.
 
 The [GUI check](../tests/gui.py) opens the real application empty and
-with x86-64, Thumb-2 and AArch64 fixtures in an isolated offscreen profile. It
+with x86-64, Thumb-2 and AArch64 integer and floating-point fixtures in an isolated offscreen profile. It
 expects the event loop to stay alive until a controlled stop. A separate
 [Qt harness](../tests/gui.cpp) waits for the correct displayed source
 and closes the window normally. On a desktop, also start the extracted

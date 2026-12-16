@@ -1,0 +1,142 @@
+# Recovering arithmetic from ARM binaries
+
+These features are on the development branch after v0.2.0-rc.1. Open a
+native library or executable in the desktop application or run `nocode`
+on the host. An Android device is unnecessary.
+
+## What changed in the output
+
+Clang compiled the fixture's `fused_f` into an AArch64 `fmadd` followed by
+`ret`. At `2ac1578` Snowman printed a function returning `void` with an
+assembly statement. The same optimized library now produces
+
+```cpp
+float fused_f(float s0, float s1, float s2) {
+    return std::fma(s0, s1, s2);
+}
+```
+
+In the Thumb example, the compiler counts trailing zero bits by reversing
+a word and counting leading zero bits. Previously the first operation
+remained inline assembly and the C expression counted the wrong end.
+
+```cpp
+uint32_t trailing(uint32_t r0) {
+    return static_cast<uint32_t>(std::countr_zero(r0));
+}
+```
+
+This simplification requires a direct composition. If the reversed value
+is used elsewhere or goes through a wider temporary, both operations can
+remain visible. Register names are inferred from machine locations.
+
+## How Snowman decides which arguments to show
+
+| Input | Evidence | Recovery |
+|---|---|---|
+| Android `armeabi-v7a` | [NDK ABI guide](https://developer.android.com/ndk/guides/abis) and [AAPCS32](https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst) | Base calling convention. A single can pass through R0–R3. A little-endian VMOV of an aligned core pair can identify a double. |
+| ARM32 hard-float ELF | Linked ELF32, EABI version 5 or later, hard-float flag set and soft-float flag clear, per [AAELF32](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst) | S0–S15 form a separate group. D0–D7 overlap pairs of consecutive S registers. A result can arrive in S0 or D0. |
+| Android `arm64-v8a` and ordinary little-endian AArch64 | [AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) | S0 and D0 share the low portion of V0. V0–V7 and X0–X7 form independent argument groups. A scalar result can arrive in V0. |
+
+Using VFP arithmetic alone never selects the ARM32 hard-float convention.
+For unmarked binaries, mixed argument classes, unused parameters or
+competing candidate return values, inspect call sites as well. ABI
+registers do not always reveal the source declaration or parameter order.
+
+## Operations and boundaries
+
+* **Scalar arithmetic.** A32/T32 VFP and A64 support selected binary32
+  and binary64 moves, loads and stores, addition, subtraction, multiplication,
+  division, negation, absolute value, square root, precision changes and
+  conversions from signed and unsigned integers. AArch64 also covers common
+  indexed, pair and [PC-relative literal loads](https://www.scs.stanford.edu/~zyedidia/arm64/ldr_lit_fpsimd.html).
+  Finite literals use round-trip precision. Signed zero is preserved.
+  Non-finite literals use their IEEE bits.
+* **Bits and rounding.** The IR distinguishes numeric conversion,
+  [general-register FMOV](https://www.scs.stanford.edu/~zyedidia/arm64/fmov_float_gen.html)
+  and fused arithmetic. The four A64 multiply-add sign combinations use
+  `std::fma`. In particular [FMSUB](https://www.scs.stanford.edu/~zyedidia/arm64/fmsub_float.html)
+  subtracts the product from the accumulator. VFP VMLA and VMLS remain
+  separate arithmetic, while VFMA and VFMS use a fused result. An S write
+  in A64 invalidates stale high bits of the previous D value.
+* **Comparisons.** A64 FCMP/FCMPE and FCSEL can recover a scalar choice.
+  ARM32 VCMP/VCMPE first set FPSCR flags, then VMRS transfers them to APSR.
+  Unordered comparisons require their own case. Rewriting `!(x < y)` as
+  `x >= y` would change the result for a NaN. See [Arm's VFP flag table](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/condition-codes-4-floating-point-comparisons-using-vfp).
+* **Integers.** Both backends model RBIT, REV and REV16. A32/T32 also
+  cover REVSH, UXTB16, BFI/BFC, SMULL/UMULL and A-profile SDIV/UDIV.
+  Widening products read both sources before updating either destination.
+  The generated divisions guard zero and signed overflow. See [Arm's
+  division notes](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/divide-and-conquer).
+  A64 adds REV32 on X registers, [SMULH](https://www.scs.stanford.edu/~zyedidia/arm64/smulh.html),
+  [UMULH](https://www.scs.stanford.edu/~zyedidia/arm64/umulh.html) and an
+  exact [FEAT_CSSC CTZ](https://www.scs.stanford.edu/~zyedidia/arm64/ctz.html)
+  decoder for the bundled Capstone revision. High products occur in
+  optimized division by constants.
+* **Stripped literal pools.** A linked ARM32 ELF with only dynamic
+  symbols may still give an exported function's size. For an aligned
+  A32 function up to 4 KiB, Snowman checks a limited straight-line pattern.
+  Each trailing word after BX LR or a POP return must be targeted by
+  a forward [PC-relative LDR](https://mikhailarkhipov.github.io/ARM-doc/A32/ldr_l.html).
+  A conflicting mode boundary, an intervening function, a conditional
+  branch or an unreferenced suffix word prevents this inference. The
+  [pool fixtures](../tests/fixtures/arm_pools.S) include instructions
+  whose bytes could also be data. Retain the matching unstripped file.
+
+The implementation builds on Yegor Derevenets's ARM work, the recovered
+A64 backend and the bundled Capstone authors' decoder. Ghidra's
+[p-code operations](https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/Framework/SoftwareModeling/src/main/java/ghidra/program/model/pcode/PcodeOp.java)
+illustrate why floating-point and integer operators need distinct
+semantics. The [DecBench evaluation](https://decbench.com/data/) motivated
+checking types, compilability and behavior separately. These fixtures
+were written for Snowman. No third-party decompiler code was imported.
+
+## Repeat the checks
+
+Use the [Android build instructions](android-arm.md) with a recent
+Clang and LLD including ARM, Thumb and AArch64. The host comparison needs
+C++20 and, for the high-product tests, a compiler with 128-bit integer
+support. The tests were developed with NDK Clang 21 and host GCC 13 on
+x86-64 Linux. The ARM32 numeric fixture selects `-march=armv7ve` to
+exercise hardware division. The separate `android-arm` suite keeps the
+ordinary ARMv7-A target.
+
+```sh
+ctest --test-dir build -R '^(architectures|arm64|android-arm|arm-numeric|gui)$' -V
+build/nocode/nocode build/tests/arm-numeric/aarch64-android/O2/stripped.so
+build/nocode/nocode --print-instructions build/tests/arm-numeric/thumb-linux-hf/O2/program.elf
+python3 tests/arm_numeric.py build/nocode/nocode "$LLVM_BIN" "$(command -v c++)" \
+  build/tests/extended-numeric --extended --ubsan
+```
+
+The [driver](../tests/arm_numeric.py) builds six configurations. They
+cover A32, Thumb-2 and AArch64 on Android and Linux. At `-O0`, `-O2`
+and `-Os`, it creates 36 shared libraries, half stripped, plus six
+position-independent executables at `-O2`. Extended mode adds `-O1`,
+`-O3` and `-Oz` and links an executable at every level for 108 images.
+All six configurations run when AArch64 is enabled. Disabling it retains
+the four ARM32 configurations.
+
+The [C source](../tests/fixtures/arm_numeric.c) has 30 common functions
+and 19 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
+compares unedited generated functions with the known source or explicit
+machine results. Identical outputs in a configuration reuse the comparison.
+Each run covers 289 integer boundary pairs, 2,744 floating-point boundary
+triples, a cancellation case and 4,096 deterministic generated inputs.
+Floating-point arithmetic is checked bitwise except that two NaN results
+match regardless of payload. Bit transfers must preserve all bits. The host
+build disables implicit contraction. It supplies headers, one-bit aliases,
+128-bit aliases and a fallback for [Clang's bit-reversal builtins](https://clang.llvm.org/docs/LanguageExtensions.html#builtin-bitreverse).
+Only use these fixed, trusted examples for recompilation. No target code
+is executed.
+
+## Remaining limits
+
+Packed NEON, SVE, FP16, complex aggregates, variadic hard-float arguments,
+full vector-lane aliasing, arbitrary FP control state and exception flags
+remain outside these checks. ARM32 double transfers through arbitrary or
+big-endian core pairs need additional modeling. Optimized bit manipulations
+can obscure original floating-point types. A stripped library can contain
+unmarked data outside the narrow pattern above. Host comparisons exercise
+specific functions under ordinary IEEE arithmetic. They cannot establish
+correctness for an entire application or rank decompilers.

@@ -58,7 +58,7 @@ build/nocode/nocode --help
 
 The architecture list should include `aarch64`. This experimental backend
 reads little-endian ELF64, Mach-O 64 and PE32+ ARM64 images. It supports
-common integer operations, control flow and stack accesses. See
+common integer operations, scalar floating point, control flow and stack accesses. See
 link:doc/arm64.md[ARM64 coverage and validation] for its limits.
 
 === Decompile Android native libraries
@@ -78,6 +78,13 @@ build/nocode/nocode --print-cxx=build/example.cpp lib/arm64-v8a/libexample.so
 Keep the matching unstripped library when possible. Its symbols help separate
 literal pools from code. See link:doc/android-arm.md[Android ARM analysis,
 sample libraries and limitations] for a reproducible example.
+
+On supported scalar code, Snowman recovers expressions such as
+`std::fma(s0, s1, s2)` and `std::countr_zero(r0)`. It distinguishes the
+Android ARM32 calling convention from explicitly marked Linux hard-float
+ELF files. The link:doc/arm-numerics.md[ARM arithmetic guide] covers the
+supported operations, remaining gaps, and how to reproduce comparisons
+on programs and shared libraries.
 
 == Try the command line
 

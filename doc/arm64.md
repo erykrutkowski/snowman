@@ -27,24 +27,29 @@ instruction assembly and logical-immediate decoding.
 * X and W register views, upper-half clearing on W writes, and distinct
   stack pointer and zero-register behavior for encoding 31. See
   [Arm's instruction set guide](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Armv8-A%20Instruction%20Set%20Architecture.pdf).
-* The common integer subset of [AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst).
+* Common scalar cases of [AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst).
   X0 through X7 carry arguments, X0 carries a scalar result, X30 holds
-  the link address and SP identifies stack arguments. Platform-specific
-  calling conventions can differ.
+  the link address and SP identifies stack arguments. S/D views of V0
+  through V7 provide a separate argument group, with V0 used for a scalar
+  floating-point result. Platform-specific calling conventions can differ.
 * MOVZ/MOVN/MOVK, ADR/ADRP, common arithmetic and logical operations,
   condition flags, variable shifts, rotates, EXTR, signed and unsigned
   bit-field operations, extended register arithmetic, integer
-  multiply-add/subtract including widening products, CLZ, SDIV/UDIV,
+  multiply-add/subtract including widening products, SMULH/UMULH,
+  RBIT, REV, REV16, REV32, CLZ, CTZ and SDIV/UDIV,
   conditional compares (CCMP and CCMN), common loads and stores including
   extended register offsets, PC-relative integer literals and LDPSW,
   direct and register branches and calls, CBZ/CBNZ, TBZ/TBNZ, conditional
   branches, CSEL, CSINC, CSINV, CSNEG, their aliases and ordinary returns.
+* Scalar single and double precision, including fused multiply-add,
+  comparisons, selects, bit transfers, indexed loads, pairs and literals.
+  See [the numeric examples and test matrix](arm-numerics.md).
 * Unmodeled instructions retain their assembly text. An undecodable
   aligned word is displayed as `.inst` with its raw value. A short
   trailing fragment is skipped.
 
-This is a partial backend. It does not reconstruct floating-point,
-NEON/SVE, pointer authentication, general atomics, exception handling,
+This is a partial backend. It does not reconstruct general packed NEON/SVE,
+all floating-point operations, pointer authentication, general atomics, exception handling,
 complex aggregate arguments or all address modes.
 Big-endian and ILP32 AArch64 ELF files are rejected. The loader does not
 provide full platform relocation or dynamic linking semantics. Inline
@@ -60,7 +65,7 @@ and LLD. Leave out `NC_TEST_LLVM_DIR` to run the hand-encoded tests alone.
 cmake -S src -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DNC_QT5=ON -DNC_ENABLE_ARM64=ON -DNC_TEST_LLVM_DIR=/path/to/llvm/bin
 cmake --build build-arm64 --parallel 4
-ctest --test-dir build-arm64 --output-on-failure -R 'arm64|targets|android-arm'
+ctest --test-dir build-arm64 --output-on-failure -R 'arm64|targets|android-arm|arm-numeric'
 build-arm64/nocode/nocode --print-instructions build-arm64/tests/arm64/O2/arm64.elf
 build-arm64/nocode/nocode build-arm64/tests/arm64/O2/arm64.elf
 ```
