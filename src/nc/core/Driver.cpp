@@ -70,7 +70,7 @@ void Driver::disassemble(Context &context, const image::Section *section) {
 
     context.logToken().info(tr("Disassemble section %1...").arg(section->name()));
 
-    disassemble(context, section, section->addr(), section->endAddr());
+    disassemble(context, section, section->addr(), section->addr() + section->initializedSize());
 }
 
 void Driver::disassemble(Context &context, const image::ByteSource *source, ByteAddr begin, ByteAddr end) {

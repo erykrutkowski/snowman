@@ -1,4 +1,4 @@
-"""Generate small, deterministic, sectionless ELF images and test nocode without executing them."""
+"""Generate small, deterministic, ELF and PE images and test nocode without executing them."""
 
 import re
 import struct
@@ -24,6 +24,39 @@ def elf(code, *, bits=64, machine=62, address=0x100001000, endian="<", tail=0, f
     else:
         segment = struct.pack(endian + "IIIIIIII", 1, offset, address, address, size, memory, flags, 1)
     return ident + header + segment + code
+
+
+def pe(*, bits=64, padding=True, reloc=False):
+    """PE image with a file-aligned code section and zero-filled data."""
+    data = bytearray(1536 if reloc else 1024)
+    wide = bits == 64
+    base = 0x140000000 if wide else 0x400000
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 128)
+    size = 240 if wide else 224
+    struct.pack_into("<4sHHIIIHH", data, 128, b"PE\0\0", 0x8664 if wide else 0x14c,
+                     3 if reloc else 2, 0, 0, 0, size, 2)
+    header = 152
+    skip = bits // 8 if reloc else 0
+    struct.pack_into("<H", data, header, 0x20b if wide else 0x10b)
+    struct.pack_into("<II", data, header + 16, 0x1000 + skip, 0x1000)
+    struct.pack_into("<Q" if wide else "<I", data, header + (24 if wide else 28), base)
+    struct.pack_into("<II", data, header + 32, 4096, 512)
+    struct.pack_into("<II", data, header + 56, 16384 if reloc else 12288, 512)
+    directories = header + size - 128
+    struct.pack_into("<I", data, directories - 4, 16)
+    section = header + size
+    fmt = "<8sIIII12xI"
+    struct.pack_into(fmt, data, section, b".text", skip + 6 if padding else 1024,
+                     0x1000, 512, 512, 0x60000020)
+    struct.pack_into(fmt, data, section + 40, b".bss", 64, 0x2000, 0, 0, 0xc0000080)
+    if reloc:
+        struct.pack_into("<II", data, directories + 5 * 8, 0x3000, 12)
+        struct.pack_into(fmt, data, section + 80, b".reloc", 12, 0x3000, 512, 1024, 0x42000040)
+        struct.pack_into("<Q" if wide else "<I", data, 512, base + 0x2000)
+        struct.pack_into("<IIHH", data, 1024, 0x1000, 12, 0xa000 if wide else 0x3000, 0)
+    data[512 + skip:1024] = bytes.fromhex("b8 2a 00 00 00 c3").ljust(512 - skip, b"\xcc")
+    return data
 
 
 def run(binary, *args, error=False):
@@ -124,6 +157,23 @@ def check(binary, directory):
                     elf(code, address=0x7ffffffffffffffc), b"short file"):
         path.write_bytes(invalid)
         run(binary, "--print-sections", path, error=True)
+
+    path = directory / "fixture.exe"
+    for bits, start in ((32, 0x401000), (64, 0x140001000)):
+        for reloc in (False, True):
+            path.write_bytes(pe(bits=bits, reloc=reloc))
+            entry = start + (bits // 8 if reloc else 0)
+            sections = run(binary, "--print-sections", path)
+            assert f"entry point = 0x{entry:x}" in sections and "size = 0x40, flags = rw,bss" in sections, sections
+            listing = run(binary, "--print-instructions", path)
+            assert re.findall(r"^([0-9a-f]+):", listing, re.M) == [f"{entry:x}", f"{entry + 5:x}"], listing
+            result = run(binary, path)
+            assert "return 42;" in result and "__asm__" not in result, result
+    path.write_bytes(pe(padding=False))
+    assert "size = 0x400" in run(binary, "--print-sections", path)
+    assert len(run(binary, "--print-instructions", path).splitlines()) == 508
+    path.write_bytes(pe()[:515])
+    run(binary, "--print-sections", path, error=True)
 
 
 if __name__ == "__main__":

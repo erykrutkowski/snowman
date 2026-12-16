@@ -212,6 +212,11 @@ public:
      */
     void setContent(QByteArray content) { content_ = std::move(content); }
 
+    /** Size of the initialized prefix, excluding implicit zero fill. */
+    ByteSize initializedSize() const {
+        return externalByteSource() || size_ <= content_.size() ? size_ : content_.size();
+    }
+
     /**
      * Sets the external byte source with the content of the section.
      *

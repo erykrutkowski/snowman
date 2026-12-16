@@ -24,6 +24,9 @@
 
 #include "PeParser.h"
 
+#include <algorithm>
+#include <limits>
+
 #include <QCoreApplication> /* For Q_DECLARE_TR_FUNCTIONS. */
 #include <QIODevice>
 
@@ -147,6 +150,7 @@ private:
         peByteOrder.convertFrom(fileHeader_.PointerToSymbolTable);
         peByteOrder.convertFrom(fileHeader_.NumberOfSymbols);
         peByteOrder.convertFrom(fileHeader_.NumberOfSections);
+        peByteOrder.convertFrom(fileHeader_.SizeOfOptionalHeader);
     }
 
     void parseOptionalHeader() {
@@ -181,13 +185,21 @@ private:
             }
 
             peByteOrder.convertFrom(sectionHeader.VirtualAddress);
+            peByteOrder.convertFrom(sectionHeader.Misc.VirtualSize);
             peByteOrder.convertFrom(sectionHeader.SizeOfRawData);
             peByteOrder.convertFrom(sectionHeader.Characteristics);
             peByteOrder.convertFrom(sectionHeader.PointerToRawData);
 
-            auto section = std::make_unique<core::image::Section>(
-                getAsciizString(sectionHeader.Name), sectionHeader.VirtualAddress + optionalHeader_.ImageBase,
-                sectionHeader.SizeOfRawData);
+            // File alignment can append hundreds of bytes of padding to a small function.
+            const auto mapped = sectionHeader.Misc.VirtualSize ? sectionHeader.Misc.VirtualSize : sectionHeader.SizeOfRawData;
+            const auto initialized = std::min(mapped, sectionHeader.SizeOfRawData);
+            const quint64 base = optionalHeader_.ImageBase;
+            const quint64 address = base + sectionHeader.VirtualAddress;
+            const auto limit = static_cast<quint64>(std::numeric_limits<ByteAddr>::max());
+            if (address < base || address + mapped < address || (address <= limit && mapped > limit - address)) {
+                throw ParseError(tr("Invalid PE section address range."));
+            }
+            auto section = std::make_unique<core::image::Section>(getAsciizString(sectionHeader.Name), address, mapped);
 
             section->setAllocated((sectionHeader.Characteristics & IMAGE_SCN_MEM_DISCARDABLE) == 0);
             section->setReadable(sectionHeader.Characteristics & IMAGE_SCN_MEM_READ);
@@ -198,26 +210,18 @@ private:
             section->setData(sectionHeader.Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA);
             section->setBss(sectionHeader.Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA);
 
-            if (sectionHeader.SizeOfRawData == 0) {
+            if (initialized == 0) {
                 log_.debug(tr("Section %1 has no raw data.").arg(section->name()));
             } else {
-                log_.debug(tr("Reading contents of section %1 (size of raw data = 0x%2).").arg(section->name()).arg(sectionHeader.SizeOfRawData));
-
-                QByteArray bytes;
-
-                auto pos = source_->pos();
-                if (source_->seek(sectionHeader.PointerToRawData)) {
-                    bytes = source_->read(sectionHeader.SizeOfRawData);
-                } else {
-                    log_.warning(tr("Could not seek to the data of section %1.").arg(section->name()));
+                const auto pos = source_->pos();
+                if (initialized >= std::numeric_limits<int>::max() ||
+                    source_->size() - sectionHeader.PointerToRawData < initialized ||
+                    !source_->seek(sectionHeader.PointerToRawData)) {
+                    throw ParseError(tr("Invalid data range for PE section %1.").arg(section->name()));
                 }
-                source_->seek(pos);
-
-                if (static_cast<DWORD>(bytes.size()) != sectionHeader.SizeOfRawData) {
-                    log_.warning(tr("Could read only 0x%1 bytes of section %2, although its raw size is 0x%3.")
-                                     .arg(bytes.size(), 0, 16)
-                                     .arg(section->name())
-                                     .arg(sectionHeader.SizeOfRawData));
+                auto bytes = source_->read(initialized);
+                if (!source_->seek(pos) || static_cast<DWORD>(bytes.size()) != initialized) {
+                    throw ParseError(tr("Cannot read PE section %1.").arg(section->name()));
                 }
 
                 section->setContent(std::move(bytes));
@@ -461,7 +465,11 @@ private:
             peByteOrder.convertFrom(header.PageRVA);
             peByteOrder.convertFrom(header.Size);
 
-            int num = (header.Size - 8) / 2;
+            if (header.Size < sizeof(header) || header.Size % 2 || header.Size > end - headerAddress) {
+                log_.warning(tr("Invalid PE base relocation block size."));
+                return;
+            }
+            int num = (header.Size - sizeof(header)) / 2;
             for (int i = 0; i < num; i++ ) {
                 WORD reloc;
                 if (section->readBytes(headerAddress + 8 + i * sizeof(reloc),
@@ -472,7 +480,7 @@ private:
                 peByteOrder.convertFrom(reloc);
                 WORD type = reloc >> 12;
                 WORD offset = reloc & ((1<<12) - 1);
-                DWORD address = header.PageRVA + offset + optionalHeader_.ImageBase;
+                ByteAddr address = optionalHeader_.ImageBase + static_cast<quint64>(header.PageRVA) + offset;
                 ByteSize addend;
                 int size;
 
@@ -486,6 +494,7 @@ private:
                                 log_.warning(tr("Cannot read reloc at %1.").arg(address));
                                 continue;
                             }
+                            peByteOrder.convertFrom(currentValue);
                             addend = currentValue - optionalHeader_.ImageBase;
                             break;
                         }
@@ -498,6 +507,7 @@ private:
                                 log_.warning(tr("Cannot read reloc at %1.").arg(address));
                                 continue;
                             }
+                            peByteOrder.convertFrom(currentValue);
                             addend = currentValue - optionalHeader_.ImageBase;
                             break;
                         }
