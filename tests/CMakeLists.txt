@@ -45,6 +45,12 @@ set(NC_TEST_LLVM_DIR "" CACHE PATH "Directory with clang, ld.lld, ld64.lld and l
 if(NC_TEST_LLVM_DIR AND Python3_EXECUTABLE)
     add_test(NAME targets COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/targets.py"
         $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/targets")
+    if(NOT CMAKE_CROSSCOMPILING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND UNIX
+            AND "cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+        add_test(NAME android-arm COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/android_arm.py"
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/android-arm"
+            $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+    endif()
 endif()
 
 option(NC_TEST_HISTORY "Read historical examples from a full Git checkout" OFF)
