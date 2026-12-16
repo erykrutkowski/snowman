@@ -35,6 +35,17 @@ def mapping(nocode, tools, root, a64):
         for function, value in (("arm_before", 17), ("thumb_middle", 42), ("arm_after", 23)):
             assert re.search(rf"\b{function}\(\) \{{\s+return {value};", text), text
 
+    path = root / "pools"
+    build(tools, ["--target=armv7a-linux-androideabi24"], "arm_pools.S", path)
+    for kind in ("normal", "stripped"):
+        image = path / (kind + ".so")
+        listing = run(nocode, "--print-instructions", image)
+        addresses = [int(x, 16) for x in re.findall(r"^([0-9a-f]+):", listing, re.M)]
+        # A branch, a second function or even one unreferenced word in
+        # the suffix defeats the stripped literal heuristic.
+        assert [x - addresses[0] for x in addresses] == [i for i in range(0, 56, 4) if i != 8], listing
+        assert not run(nocode, "--print-instructions", f"--range={addresses[0]+8:x}:{addresses[0]+12:x}", image)
+
     if a64:
         path = root / "literals"
         build(tools, ["--target=aarch64-linux-android24"], "arm64_literals.S", path)
@@ -42,8 +53,9 @@ def mapping(nocode, tools, root, a64):
         text = run(nocode, image)
         listing = run(nocode, "--print-instructions", image)
         addresses = [int(x, 16) for x in re.findall(r"^([0-9a-f]+):", listing, re.M)]
-        assert [x - addresses[0] for x in addresses] == [0, 4, 12, 16], listing
+        assert [x - addresses[0] for x in addresses] == [0, 4, 12, 16, 20, 24, 32, 36], listing
         assert "-23" in text and "return 42;" in text and "__asm__" not in text, text
+        assert "(-0.0f)" in text and "std::bit_cast<double>(uint64_t{0x7ff8000000000035})" in text, text
 
 
 def symbols(nocode, tools, directory, mode, flags):
@@ -91,15 +103,14 @@ def check(nocode, tools, cxx, root, mode, flags, opt):
         assert "read_word(" in text and "std::countl_zero(" in text, text
         if mode == "aarch64":
             assert "signed_div(" in text and "read_wide(" in text, text
-        # Without $d, the A32 -O0 literal in pattern() may look like a
-        # separate function after the return. Check the full listing above,
-        # then compare the stripped code with known ranges for this case.
+        # Check the whole stripped library independently of any known
+        # ranges, including the literal after the return in pattern().
         if name == "stripped" and mode == "arm" and opt == "-O0":
             reference = (directory / "normal.asm").read_text(encoding="utf-8")
+            assert listing == reference, listing
             ranges = arm_ranges(reference)
             assert run(nocode, "--print-instructions", *ranges, image) == reference
-            text = run(nocode, *ranges, image)
-            (directory / "stripped-ranges.cpp").write_text(text, encoding="utf-8")
+            assert run(nocode, *ranges, image) == text
         assert "__asm__" not in text, (mode, opt, text)
         if name == "stripped" and text == (directory / "normal.cpp").read_text(encoding="utf-8"):
             continue
@@ -109,7 +120,7 @@ def check(nocode, tools, cxx, root, mode, flags, opt):
             options += ["-fsanitize=undefined", "-fno-sanitize-recover=all"]
         # Both the original and the generated functions run on the build host.
         # Never pass the shared object to a loader or run target machine code.
-        command(cxx, "-std=c++20", "-O1", *options, "-I", directory, FIXTURES / "compare_android.cpp",
+        command(cxx, "-std=c++20", "-O1", *options, "-iquote", directory, FIXTURES / "compare_android.cpp",
                 "-o", directory / "compare")
         command(directory / "compare")
     print(mode, opt, "passed host comparison and stripped image checks", flush=True)

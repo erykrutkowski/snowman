@@ -50,6 +50,9 @@ if(NC_TEST_LLVM_DIR AND Python3_EXECUTABLE)
         add_test(NAME android-arm COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/android_arm.py"
             $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/android-arm"
             $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+        add_test(NAME arm-numeric COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm_numeric.py"
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-numeric"
+            $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
     endif()
 endif()
 

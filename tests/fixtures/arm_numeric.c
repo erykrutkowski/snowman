@@ -1,0 +1,57 @@
+/* Freestanding functions. The host comparison also includes this file. */
+typedef unsigned U;
+typedef unsigned long long W;
+
+U swap_bytes(U x) { return __builtin_bswap32(x); }
+U swap_short(U x) { return __builtin_bswap16(x); }
+int swap_signed(U x) { return (short)__builtin_bswap16(x); }
+U swap_pairs(U x) { return ((x & 0x00ff00ff) << 8) | ((x & 0xff00ff00) >> 8); }
+U trailing(U x) { return x ? __builtin_ctz(x) : 32; }
+U reverse_bits(U x) { return __builtin_bitreverse32(x); }
+U insert_field(U x, U y) { return (x & ~0x3f00u) | ((y << 8) & 0x3f00); }
+U clear_field(U x) { return x & ~0x7fff0u; }
+U tenth(U x) { return x / 10; }
+U quotient(U x, U y) { return x / y; }
+int signed_quotient(int x, int y) { return x / y; }
+U umod(U x, U y) { return x % y; }
+
+float add_f(float x, float y) { return x + y; }
+float sub_f(float x, float y) { return x - y; }
+float mul_f(float x, float y) { return x * y; }
+float div_f(float x, float y) { return x / y; }
+float root_f(float x) { return __builtin_sqrtf(x); }
+float scale_f(float x) { return x * 2.5f; }
+float offset_f(float x) { return x + 1.25f; }
+float affine_f(float x, float y, float z) { return x * y + z; }
+float from_signed(int x) { return (float)x; }
+float from_unsigned(U x) { return (float)x; }
+int below_f(float x, float y) { return x < y; }
+int above_f(float x, float y) { return x > y; }
+int le_f(float x, float y) { return x <= y; }
+int equal_zero(float x) { return x == 0; }
+double add_d(double x, double y) { return x + y; }
+double diff_d(double x, double y, double z) { return x * y - z; }
+double widen(float x) { return (double)x; }
+float narrow(double x) { return (float)x; }
+
+#if defined(__aarch64__) || defined(TEST_A64)
+W swap_wide(W x) { return __builtin_bswap64(x); }
+W trailing_wide(W x) { return x ? __builtin_ctzll(x) : 64; }
+W reverse_wide(W x) { return __builtin_bitreverse64(x); }
+W tenth_wide(W x) { return x / 10; }
+W swap_pairs_wide(W x) { return ((x & 0x00ff00ff00ff00ffULL) << 8) | ((x & 0xff00ff00ff00ff00ULL) >> 8); }
+W high_unsigned(W x, W y) { return (W)(((__uint128_t)x * y) >> 64); }
+long long high_signed(long long x, long long y) { return (long long)(((__int128_t)x * y) >> 64); }
+float negate_f(float x) { return -x; }
+float abs_f(float x) { return __builtin_fabsf(x); }
+float index_f(const float *p, int i) { return p[i]; }
+float choose_f(float x, float y) { return x < y ? x : y; }
+float word_as_float(U x) { return __builtin_bit_cast(float, x); }
+U float_as_word(float x) { return __builtin_bit_cast(U, x); }
+double wide_as_double(W x) { return __builtin_bit_cast(double, x); }
+W double_as_wide(double x) { return __builtin_bit_cast(W, x); }
+float fused_f(float x, float y, float z) { return __builtin_fmaf(x, y, z); }
+double fused_sub(double x, double y, double z) { return __builtin_fma(-x, y, z); }
+double fused_neg(double x, double y, double z) { return __builtin_fma(-x, y, -z); }
+double fused_diff(double x, double y, double z) { return __builtin_fma(x, y, -z); }
+#endif
