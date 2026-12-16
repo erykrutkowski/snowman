@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.7...3.16)
 project(Decompiler C CXX)
 
 include(CTest)
+option(NC_ENABLE_ARM64 "Build experimental little-endian AArch64 support" OFF)
 option(NC_ENABLE_MIPS "Build experimental MIPS32 ELF support" OFF)
 option(NC_BUILD_GUI "Build the standalone GUI and GUI library" ON)
 

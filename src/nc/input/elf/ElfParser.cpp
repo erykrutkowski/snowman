@@ -206,6 +206,14 @@ private:
                 break;
             }
 #endif
+#ifdef NC_ENABLE_ARM64
+            case EM_AARCH64:
+                if (Elf::elfclass != ELFCLASS64 || ehdr_.e_ident[EI_DATA] != ELFDATA2LSB) {
+                    throw ParseError(tr("AArch64 requires a little-endian ELF64 image."));
+                }
+                image_->platform().setArchitecture(QLatin1String("aarch64"));
+                break;
+#endif
             case EM_ARM:
                 if (byteOrder_ == ByteOrder::LittleEndian) {
                     image_->platform().setArchitecture(QLatin1String("arm-le"));

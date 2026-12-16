@@ -158,6 +158,7 @@ typedef struct {
 #define	EM_FR20		37	/* Fujitsu FR20. */
 #define	EM_RH32		38	/* TRW RH-32. */
 #define	EM_RCE		39	/* Motorola RCE. */
+#define EM_AARCH64 183
 #define	EM_ARM		40	/* ARM. */
 #define	EM_SH		42	/* Hitachi SH. */
 #define	EM_SPARCV9	43	/* SPARC v9 64-bit. */

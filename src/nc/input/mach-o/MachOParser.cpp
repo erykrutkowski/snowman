@@ -120,6 +120,14 @@ public:
             case CPU_TYPE_X86_64:
                 image_->platform().setArchitecture(QLatin1String("x86-64"));
                 break;
+#ifdef NC_ENABLE_ARM64
+            case CPU_TYPE_ARM64:
+                if (Mach::magic != MH_MAGIC_64 || byteOrder_ != ByteOrder::LittleEndian) {
+                    throw ParseError(tr("AArch64 requires a little-endian 64-bit Mach-O image."));
+                }
+                image_->platform().setArchitecture(QLatin1String("aarch64"));
+                break;
+#endif
             case CPU_TYPE_ARM:
                 image_->platform().setArchitecture(QLatin1String(byteOrder_ == ByteOrder::LittleEndian ? "arm-le" : "arm-be"));
                 break;

@@ -331,6 +331,12 @@ list(APPEND SOURCES "${CMAKE_CURRENT_BINARY_DIR}/common/Version.cpp")
 qt4_wrap_cpp(SOURCES ${MOC_HEADERS} OPTIONS -DQ_MOC_RUN)
 
 add_library(nc ${SOURCES})
+if(NC_ENABLE_ARM64)
+    target_compile_definitions(nc PRIVATE NC_ENABLE_ARM64)
+    target_sources(nc PRIVATE
+        arch/arm64/Arm64Architecture.cpp
+        arch/arm64/Arm64InstructionAnalyzer.cpp)
+endif()
 if(NC_ENABLE_MIPS)
     target_compile_definitions(nc PRIVATE NC_ENABLE_MIPS)
     target_sources(nc PRIVATE

@@ -10,6 +10,9 @@
 
 #include <nc/arch/x86/X86Architecture.h>
 #include <nc/arch/arm/ArmArchitecture.h>
+#ifdef NC_ENABLE_ARM64
+#include <nc/arch/arm64/Arm64Architecture.h>
+#endif
 #ifdef NC_ENABLE_MIPS
 #include <nc/arch/mips/MipsArchitecture.h>
 #endif
@@ -25,6 +28,9 @@ ArchitectureRepository *createInstance() {
     using nc::arch::x86::X86Architecture;
 
     static ArchitectureRepository result;
+#ifdef NC_ENABLE_ARM64
+    result.registerArchitecture(std::make_unique<nc::arch::arm64::Arm64Architecture>());
+#endif
     result.registerArchitecture(std::make_unique<ArmArchitecture>(ByteOrder::LittleEndian));
     result.registerArchitecture(std::make_unique<ArmArchitecture>(ByteOrder::BigEndian));
     result.registerArchitecture(std::make_unique<X86Architecture>(X86Architecture::REAL_MODE));

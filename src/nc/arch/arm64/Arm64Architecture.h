@@ -1,0 +1,52 @@
+/* The file is part of Snowman decompiler. */
+/* See doc/licenses.asciidoc for the licensing information. */
+
+#pragma once
+
+#include <nc/core/arch/Architecture.h>
+#include <nc/core/arch/Capstone.h>
+#include <nc/core/arch/CapstoneInstruction.h>
+#include <nc/core/arch/Registers.h>
+#include <nc/core/irgen/InstructionAnalyzer.h>
+
+namespace nc { namespace arch { namespace arm64 {
+
+class Arm64Architecture final: public core::arch::Architecture {
+public:
+    Arm64Architecture();
+    ~Arm64Architecture() override;
+    ByteOrder getByteOrder(core::ir::Domain) const override { return ByteOrder::LittleEndian; }
+    std::unique_ptr<core::arch::Disassembler> createDisassembler() const override;
+    std::unique_ptr<core::irgen::InstructionAnalyzer> createInstructionAnalyzer() const override;
+};
+
+class Instruction final: public core::arch::CapstoneInstruction<CS_ARCH_ARM64, 4> {
+    bool decoded_;
+
+public:
+    Instruction(ByteAddr pc, const void *bytes, bool decoded):
+        CapstoneInstruction(CS_MODE_LITTLE_ENDIAN, pc, 4, bytes), decoded_(decoded) {}
+
+    bool decoded() const { return decoded_; }
+    uint32_t encoding() const;
+    void print(QTextStream &out) const override;
+};
+
+class Registers final: public core::arch::StaticRegisters<Registers> {
+public:
+    Registers();
+#define REGISTER_TABLE <nc/arch/arm64/Arm64RegisterTable.i>
+#include <nc/core/arch/Registers.i>
+};
+
+class Analyzer final: public core::irgen::InstructionAnalyzer {
+    const Arm64Architecture *architecture_;
+
+public:
+    explicit Analyzer(const Arm64Architecture *architecture): architecture_(architecture) {}
+
+private:
+    void doCreateStatements(const core::arch::Instruction *instruction, core::ir::Program *program) override;
+};
+
+}}} // namespace nc::arch::arm64

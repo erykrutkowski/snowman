@@ -35,6 +35,7 @@ static const uint32_t MH_MAGIC_64 = 0xfeedfacf;
 static const cpu_type_t CPU_TYPE_I386 = 7;
 static const cpu_type_t CPU_TYPE_X86_64 = CPU_TYPE_I386 | 0x1000000;
 static const cpu_type_t CPU_TYPE_ARM = 12;
+static const cpu_type_t CPU_TYPE_ARM64 = CPU_TYPE_ARM | 0x1000000;
 static const cpu_type_t CPU_TYPE_MIPS = 8;
 
 struct load_command {

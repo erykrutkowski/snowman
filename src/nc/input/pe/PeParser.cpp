@@ -571,6 +571,11 @@ void PeParser::doParse(QIODevice *source, core::image::Image *image, const LogTo
         case IMAGE_FILE_MACHINE_AMD64:
             image->platform().setArchitecture(QLatin1String("x86-64"));
             break;
+#ifdef NC_ENABLE_ARM64
+        case IMAGE_FILE_MACHINE_ARM64:
+            image->platform().setArchitecture(QLatin1String("aarch64"));
+            break;
+#endif
         case IMAGE_FILE_MACHINE_ARM: /* FALLTHROUGH */
         case IMAGE_FILE_MACHINE_THUMB:
             image->platform().setArchitecture(QLatin1String("arm-le"));
@@ -588,6 +593,11 @@ void PeParser::doParse(QIODevice *source, core::image::Image *image, const LogTo
     }
 
     peByteOrder.convertFrom(optionalHeaderMagic);
+#ifdef NC_ENABLE_ARM64
+    if (fileHeader.Machine == IMAGE_FILE_MACHINE_ARM64 && optionalHeaderMagic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        throw ParseError(tr("AArch64 requires a PE32+ image."));
+    }
+#endif
     switch (optionalHeaderMagic) {
         case IMAGE_NT_OPTIONAL_HDR32_MAGIC:
             log.debug(tr("Parsing as a PE32 file."));
