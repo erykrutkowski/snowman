@@ -180,6 +180,21 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
         }
     };
 
+    // sortArguments stops at a gap. Fill only a known implicit prefix, and
+    // only if the function itself reads the first explicit argument.
+    if (calleeId.entryAddress() && !implicitArgumentCounts_.empty() && !convention->argumentGroups().empty()) {
+        const auto count = nc::find(implicitArgumentCounts_, *calleeId.entryAddress());
+        const auto &group = convention->argumentGroups().front();
+        if (count && count < group.size() && nc::find(placements, group[count]).inFunctions) {
+            for (std::size_t i = 0; i < count; ++i) {
+                auto &slot = placements[group[i]];
+                if (!getArgumentLocation(slot)) {
+                    slot.inFunctions = group[i];
+                }
+            }
+        }
+    }
+
     std::vector<MemoryLocation> arguments;
     boost::unordered_map<const Call *, std::vector<MemoryLocation>> extraArguments;
 
