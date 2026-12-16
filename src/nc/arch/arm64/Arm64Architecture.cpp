@@ -20,6 +20,12 @@ uint32_t Instruction::encoding() const {
 void Instruction::print(QTextStream &out) const {
     if (decoded_) {
         CapstoneInstruction::print(out);
+    } else if (isCtz()) {
+        auto name = [&](unsigned index) -> QString {
+            return QString(encoding() >> 31 ? "x" : "w") +
+                   (index == 31 ? QString("zr") : QString::number(index));
+        };
+        out << "ctz " << name(encoding() & 31) << ", " << name((encoding() >> 5) & 31);
     } else {
         out << QString(".inst 0x%1").arg(encoding(), 8, 16, QChar('0'));
     }
@@ -50,10 +56,10 @@ public:
     }
 };
 
-// The common integer subset of AAPCS64. No FP/SIMD or aggregate classification.
-class IntegerConvention final: public core::ir::calling::Convention {
+// AAPCS64 allocates scalar floating-point and integer arguments independently.
+class ScalarConvention final: public core::ir::calling::Convention {
 public:
-    IntegerConvention(): Convention(QLatin1String("Default")) {
+    ScalarConvention(): Convention(QLatin1String("Default")) {
         setStackPointer(Registers::sp()->memoryLocation());
         setFirstArgumentOffset(0);
         setArgumentAlignment(64);
@@ -62,7 +68,13 @@ public:
             args.push_back(Registers::getRegister(Registers::X0 + i)->memoryLocation());
         }
         addArgumentGroup(std::move(args));
+        std::vector<core::ir::MemoryLocation> floats;
+        for (int i = 0; i < 8; ++i) {
+            floats.push_back(Registers::getRegister(Registers::D0 + i)->memoryLocation());
+        }
+        addArgumentGroup(std::move(floats));
         addReturnValueLocation(Registers::x0()->memoryLocation());
+        addReturnValueLocation(Registers::d0()->memoryLocation());
         addEnterStatement(std::make_unique<core::ir::Assignment>(
             std::make_unique<core::ir::MemoryLocationAccess>(Registers::x30()->memoryLocation()),
             std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::RETURN_ADDRESS, 64)));
@@ -78,7 +90,7 @@ Arm64Architecture::Arm64Architecture() {
     setRegisters(Registers::instance());
     static core::MasterAnalyzer analyzer;
     setMasterAnalyzer(&analyzer);
-    addCallingConvention(std::make_unique<IntegerConvention>());
+    addCallingConvention(std::make_unique<ScalarConvention>());
 }
 
 Arm64Architecture::~Arm64Architecture() = default;

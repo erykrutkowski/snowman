@@ -24,6 +24,10 @@ def check(nocode, path):
     for words, result in [
         ((MOV42, RET), "42"),
         ((MOV42, 0x5ac01000, RET), "26"),  # CLZ W0, W0
+        ((MOV42, 0x5ac00000, 0x5ac01000, RET), "1"),  # CLZ after RBIT
+        ((MOV42, 0x5ac01800, RET), "1"),  # FEAT_CSSC CTZ W0, W0
+        ((0xdac01be0, RET), "64"),  # CTZ X0, XZR
+        ((MOV42, 0xdac00800, RET), "0x2a000000"),  # REV32 preserves word order
         ((0xdac013e0, RET), "64"),  # CLZ X0, XZR
         ((MOV7, 0x52800041, 0x9b210000, RET), "21"),  # SMADDL with Rd == Ra
         ((MOV7, 0x52800041, 0x9ba18000, RET), "-7"),  # UMSUBL with Rd == Ra
@@ -65,11 +69,23 @@ def check(nocode, path):
     write(0xf100141f, 0x54000062, MOV42, RET, MOV7, RET)  # CMP, B.HS
     output = run(nocode, path)
     assert "x0 >= 5" in output and "return 7;" in output and "return 42;" in output, output
-    write(0x1e212800, RET)  # FP arithmetic is outside the integer subset.
-    assert "fadd s0, s0, s1" in run(nocode, path)
-    write(0xf8a16800, 0xfc627820, RET)  # PRFM and vector memory are not integer loads.
+    write(0x1e212800, RET)  # FADD S0, S0, S1
     output = run(nocode, path)
-    assert "prfm " in output and "ldr d0," in output, output
+    assert "(float s0, float s1)" in output and "return s0 + s1;" in output, output
+    write(0x1e601000, 0x1e2c1000, RET)  # S0 overwrites the low half and clears stale D0 data.
+    output = run(nocode, path)
+    assert "float " in output and "return 0.5f;" in output, output
+    write(0x9e6703e0, RET)  # FMOV D0, XZR
+    assert "return 0.0;" in run(nocode, path)
+    write(0xdac01800, RET)
+    assert "ctz x0, x0" in run(nocode, "--print-instructions", path)
+    assert "std::countr_zero(x0)" in run(nocode, path)
+    write(0xfc627800, RET)  # LDR D0, [X0, X2, LSL #3]
+    output = run(nocode, path)
+    assert "double " in output and "__asm__" not in output, output
+    write(0xf8a16800, 0x3dc00020, 0x4e21d400, RET)  # PRFM, LDR Q and packed FADD stay opaque.
+    output = run(nocode, path)
+    assert "prfm " in output and "ldr q0," in output and "fadd v0.4s," in output, output
     write(0xffffffff, RET)
     assert ".inst 0xffffffff" in run(nocode, path)
     write(MOV42, RET)

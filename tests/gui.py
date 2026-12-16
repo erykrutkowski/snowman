@@ -35,11 +35,13 @@ def check(nocode, app, harness, home):
     cases = {"x86-64": elf(bytes.fromhex("b8 2a 00 00 00 c3")), "thumb": thumb_elf()}
     if "aarch64" in run(nocode, "--help"):
         cases["aarch64"] = elf(bytes.fromhex("40 05 80 d2 c0 03 5f d6"), machine=183)
+        cases["aarch64-float"] = elf(bytes.fromhex("00 28 21 1e c0 03 5f d6"), machine=183)
     for name, image in cases.items():
         path = home / (name + ".elf")
         path.write_bytes(image)
         text = run(nocode, path)
-        assert "return 42;" in text, text
+        result = "return s0 + s1;" if name == "aarch64-float" else "return 42;"
+        assert result in text, text
         expected = home / (name + ".cpp")
         expected.write_text(text, encoding="utf-8")
         startup(app, [path], home)
