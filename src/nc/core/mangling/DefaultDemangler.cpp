@@ -26,6 +26,11 @@ struct FreeDeleter {
 };
 
 QString doDemangle(const char *symbol) {
+    // ELF section symbols may have no name. libiberty sizes its scratch
+    // arrays from strlen(symbol), which must be nonzero.
+    if (!*symbol) {
+        return QString();
+    }
     int status;
     if (auto output = std::unique_ptr<char[], FreeDeleter>(__cxa_demangle(symbol, nullptr, nullptr, &status))) {
         return QLatin1String(output.get());

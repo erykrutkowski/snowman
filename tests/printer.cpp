@@ -9,12 +9,17 @@
 #include <nc/core/likec/MemberDeclaration.h>
 #include <nc/core/likec/Tree.h>
 #include <nc/core/likec/Types.h>
+#include <nc/core/mangling/DefaultDemangler.h>
 
 #include <cassert>
 
 using namespace nc::core::likec;
 
 int main() {
+    nc::core::mangling::DefaultDemangler demangler;
+    assert(demangler.demangle("").isEmpty());
+    assert(demangler.demangle("_Z3fooi") == "foo(int)");
+
     Tree tree;
     const auto *number = tree.makeIntegerType(32, false);
     const auto *row = tree.makeArrayType(number, 3);
