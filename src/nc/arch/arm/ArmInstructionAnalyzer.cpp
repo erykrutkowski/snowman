@@ -3,6 +3,9 @@
 
 #include "ArmInstructionAnalyzer.h"
 
+#include <cstdint>
+#include <cstring>
+
 #include <QCoreApplication>
 
 #include <boost/range/size.hpp>
@@ -15,6 +18,7 @@
 #include <nc/core/arch/Capstone.h>
 #include <nc/core/ir/Program.h>
 #include <nc/core/irgen/Expressions.h>
+#include <nc/core/irgen/Numeric.h>
 #include <nc/core/irgen/InvalidInstructionException.h>
 
 #include "ArmArchitecture.h"
@@ -216,6 +220,162 @@ private:
         }
     }
 
+    void divide(const ArmExpressionFactoryCallback &out, bool isSigned) {
+        using namespace core::irgen::expressions;
+        const auto dividend = operand(1);
+        const auto divisor = operand(2);
+        const auto zero = constant(0, 32);
+        // A-profile SDIV/UDIV define both division by zero and signed
+        // overflow. Keep the guards before any write to an aliased source.
+        auto *next = program_->createBasicBlock(instruction_->endAddr());
+        ArmExpressionFactoryCallback byZero(factory_, program_->createBasicBlock(), instruction_);
+        ArmExpressionFactoryCallback normal(factory_, program_->createBasicBlock(), instruction_);
+        byZero[operand(0) ^= zero, jump(next)];
+        if (isSigned) {
+            const auto minimum = constant(0x80000000u, 32);
+            ArmExpressionFactoryCallback nonzero(factory_, program_->createBasicBlock(), instruction_);
+            ArmExpressionFactoryCallback overflow(factory_, program_->createBasicBlock(), instruction_);
+            out[jump(divisor == zero, byZero.basicBlock(), nonzero.basicBlock())];
+            nonzero[jump((dividend == minimum) & (divisor == constant(0xffffffffu, 32)),
+                         overflow.basicBlock(), normal.basicBlock())];
+            overflow[operand(0) ^= minimum, jump(next)];
+            normal[operand(0) ^= signed_(dividend) / divisor];
+        } else {
+            out[jump(divisor == zero, byZero.basicBlock(), normal.basicBlock())];
+            normal[operand(0) ^= unsigned_(dividend) / divisor];
+        }
+        normal[jump(next)];
+    }
+
+    bool scalarFloat(const ArmExpressionFactoryCallback &out) {
+        using U = core::ir::UnaryOperator;
+        using B = core::ir::BinaryOperator;
+        const auto count = detail_->op_count;
+        if (count < 2) return false;
+        auto scalarWidth = [&](unsigned i) {
+            const auto reg = getOperandRegister(i);
+            if (reg >= ARM_REG_S0 && reg <= ARM_REG_S31) return 32;
+            if (reg >= ARM_REG_D0 && reg <= ARM_REG_D31) return 64;
+            return 0;
+        };
+        const auto coreReg = [&](unsigned i) {
+            const auto reg = getOperandRegister(i);
+            return reg >= ARM_REG_R0 && reg <= ARM_REG_R12;
+        };
+        using namespace core::irgen::expressions;
+        const auto size = scalarWidth(0);
+        const auto other = scalarWidth(1);
+        const auto op = instr_->id;
+        const auto data = detail_->vector_data;
+        // VFP comparisons write FPSCR. Only a later VMRS transfers NZCV.
+        auto flag = [](int bit) {
+            return MemoryLocationExpression(core::ir::MemoryLocation(
+                ArmRegisters::fpscr()->memoryLocation().domain(), bit, 1));
+        };
+        if (op == ARM_INS_VMRS && getOperandRegister(0) == ARM_REG_APSR_NZCV &&
+            getOperandRegister(1) == ARM_REG_FPSCR) {
+            out[n ^= flag(31), z ^= flag(30), c ^= flag(29), v ^= flag(28),
+                less ^= n ^ v, less_or_equal ^= less | z, below_or_equal ^= ~c | z];
+            return true;
+        }
+        if (op == ARM_INS_VMOV && count == 3 && !(instruction_->csMode() & CS_MODE_BIG_ENDIAN)) {
+            // Base AAPCS32 doubles can travel in a single adjacent core pair.
+            const auto first = size == 64 ? 1 : 0;
+            if (scalarWidth(first ? 0 : 2) != 64 || !coreReg(first) || !coreReg(first + 1) ||
+                getOperandRegister(first + 1) != getOperandRegister(first) + 1) return false;
+            out[operand(0, 64) ^= operand(first ? 1 : 2, 64)];
+            return true;
+        }
+        if (op == ARM_INS_VMOV && count == 2) {
+            // A base-PCS single may arrive in a core register. Preserve its
+            // bits and let its consumers decide between integer and float.
+            if ((size == 32 && coreReg(1)) || (other == 32 && coreReg(0))) {
+                out[operand(0) ^= operand(1)];
+                return true;
+            }
+            if (size && size == other && data == (size == 32 ? ARM_VECTORDATA_F32 : ARM_VECTORDATA_F64)) {
+                out[operand(0, size) ^= unary(U::FLOAT_VALUE, operand(1, size))];
+                return true;
+            }
+            if (size && detail_->operands[1].type == ARM_OP_FP) {
+                const double value = detail_->operands[1].fp;
+                std::uint64_t raw;
+                if (size == 32) {
+                    const float single = static_cast<float>(value);
+                    std::uint32_t bits;
+                    std::memcpy(&bits, &single, sizeof(bits));
+                    raw = bits;
+                } else {
+                    std::memcpy(&raw, &value, sizeof(raw));
+                }
+                auto immediate = term(std::make_unique<core::ir::Constant>(SizedValue(size, raw)));
+                out[operand(0, size) ^= unary(U::FLOAT_VALUE, std::move(immediate))];
+                return true;
+            }
+        }
+        if (!size) return false;
+        if ((op == ARM_INS_VLDR || op == ARM_INS_VSTR) && count == 2 &&
+            detail_->operands[1].type == ARM_OP_MEM && !detail_->writeback) {
+            if (op == ARM_INS_VLDR) out[operand(0, size) ^= unary(U::FLOAT_VALUE, operand(1, size))];
+            else out[operand(1, size) ^= unary(U::FLOAT_VALUE, operand(0, size))];
+            return true;
+        }
+        if (op == ARM_INS_VCVT && count == 2 && other) {
+            if ((size == 32 && other == 64 && data == ARM_VECTORDATA_F32F64) ||
+                (size == 64 && other == 32 && data == ARM_VECTORDATA_F64F32)) {
+                out[operand(0, size) ^= unary(U::FLOAT_CONVERT, operand(1, other), size)];
+                return true;
+            }
+            if (other == 32 && (data == ARM_VECTORDATA_F32S32 || data == ARM_VECTORDATA_F32U32 ||
+                                data == ARM_VECTORDATA_F64S32 || data == ARM_VECTORDATA_F64U32)) {
+                const bool uns = data == ARM_VECTORDATA_F32U32 || data == ARM_VECTORDATA_F64U32;
+                out[operand(0, size) ^= unary(uns ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, operand(1), size)];
+                return true;
+            }
+        }
+        // NEON uses D and Q registers for packed single-precision arithmetic.
+        // Require the element and register widths to match for scalar VFP.
+        if (data != (size == 32 ? ARM_VECTORDATA_F32 : ARM_VECTORDATA_F64)) return false;
+        if (op == ARM_INS_VCMP || op == ARM_INS_VCMPE) {
+            if (other != size && !(detail_->operands[1].type == ARM_OP_IMM && !detail_->operands[1].imm)) return false;
+            auto a = operand(0, size);
+            auto b = operand(1, size);
+            auto lt = binary(B::FLOAT_LESS, a, b, 1);
+            out[flag(31) ^= lt, flag(30) ^= binary(B::FLOAT_EQUAL, a, b, 1),
+                flag(29) ^= ~lt, flag(28) ^= binary(B::FLOAT_UNORDERED, a, b, 1)];
+            return true;
+        }
+        if (other != size) return false;
+        if (op == ARM_INS_VNEG || op == ARM_INS_VABS || op == ARM_INS_VSQRT) {
+            auto kind = op == ARM_INS_VNEG ? U::FLOAT_NEGATE : op == ARM_INS_VABS ? U::FLOAT_ABS : U::FLOAT_SQRT;
+            out[operand(0, size) ^= unary(kind, operand(1, size))];
+            return true;
+        }
+        if (count != 3 || scalarWidth(2) != size) return false;
+        auto a = operand(1, size);
+        auto b = operand(2, size);
+        switch (op) {
+            case ARM_INS_VADD: out[operand(0, size) ^= binary(B::FLOAT_ADD, a, b)]; break;
+            case ARM_INS_VSUB: out[operand(0, size) ^= binary(B::FLOAT_SUB, a, b)]; break;
+            case ARM_INS_VMUL: out[operand(0, size) ^= binary(B::FLOAT_MUL, a, b)]; break;
+            case ARM_INS_VDIV: out[operand(0, size) ^= binary(B::FLOAT_DIV, a, b)]; break;
+            case ARM_INS_VMLA: case ARM_INS_VMLS:
+                out[operand(0, size) ^= binary(op == ARM_INS_VMLA ? B::FLOAT_ADD : B::FLOAT_SUB,
+                    operand(0, size), binary(B::FLOAT_MUL, a, b))];
+                break;
+            case ARM_INS_VNMLS: case ARM_INS_VNMLA:
+                out[operand(0, size) ^= binary(op == ARM_INS_VNMLS ? B::FLOAT_ADD : B::FLOAT_SUB,
+                    unary(U::FLOAT_NEGATE, operand(0, size)), binary(B::FLOAT_MUL, a, b))];
+                break;
+            case ARM_INS_VFMA: case ARM_INS_VFMS:
+                if (op == ARM_INS_VFMS) a = unary(U::FLOAT_NEGATE, std::move(a));
+                out[operand(0, size) ^= binary(B::FLOAT_FMA, binary(B::FLOAT_MUL, a, b), operand(0, size))];
+                break;
+            default: return false;
+        }
+        return true;
+    }
+
     void createBody(core::ir::BasicBlock *bodyBasicBlock) {
         using namespace core::irgen::expressions;
 
@@ -364,6 +524,41 @@ private:
         case ARM_INS_CLZ:
             _[operand(0) ^= count_leading_zeros(operand(1))];
             break;
+        case ARM_INS_RBIT:
+            _[operand(0) ^= unary(core::ir::UnaryOperator::BIT_REVERSE, operand(1))];
+            break;
+        case ARM_INS_REV:
+            _[operand(0) ^= unary(core::ir::UnaryOperator::BYTE_SWAP, operand(1))];
+            break;
+        case ARM_INS_REVSH:
+            _[operand(0) ^= sign_extend(unary(core::ir::UnaryOperator::BYTE_SWAP, operand(1, 16)), 32)];
+            break;
+        case ARM_INS_REV16: {
+            const auto mask = constant(0x00ff00ff, 32);
+            _[operand(0) ^= ((operand(1) & mask) << constant(8, 32)) |
+                            ((unsigned_(operand(1)) >> constant(8, 32)) & mask)];
+            break;
+        }
+        case ARM_INS_BFI:
+        case ARM_INS_BFC: {
+            const unsigned pos = instr_->id == ARM_INS_BFI ? 2 : 1;
+            if (detail_->op_count != pos + 2 || detail_->operands[pos].type != ARM_OP_IMM ||
+                detail_->operands[pos + 1].type != ARM_OP_IMM) {
+                _(std::make_unique<core::ir::InlineAssembly>());
+                break;
+            }
+            const unsigned lsb = detail_->operands[pos].imm;
+            const unsigned bits = detail_->operands[pos + 1].imm;
+            if (!bits || lsb >= 32 || bits > 32 - lsb) {
+                _(std::make_unique<core::ir::InlineAssembly>());
+                break;
+            }
+            const std::uint32_t mask = (0xffffffffu >> (32 - bits)) << lsb;
+            auto cleared = operand(0) & constant(~mask, 32);
+            if (instr_->id == ARM_INS_BFC) _[operand(0) ^= cleared];
+            else _[operand(0) ^= cleared | ((operand(1) << constant(lsb, 32)) & constant(mask, 32))];
+            break;
+        }
         case ARM_INS_LSL:
         case ARM_INS_LSR:
         case ARM_INS_ASR:
@@ -414,6 +609,29 @@ private:
         case ARM_INS_MOVW:
             _[operand(0) ^= operand(1)];
             break;
+        case ARM_INS_SDIV:
+        case ARM_INS_UDIV:
+            divide(_, instr_->id == ARM_INS_SDIV);
+            break;
+        case ARM_INS_UMULL:
+        case ARM_INS_SMULL: {
+            // Both result halves must use the original inputs, even when
+            // RdLo or RdHi is also a source register.
+            const auto product = MemoryLocationExpression(
+                core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 64, 64));
+            if (instr_->id == ARM_INS_UMULL) {
+                _[product ^= zero_extend(operand(2), 64) * zero_extend(operand(3), 64)];
+            } else {
+                _[product ^= sign_extend(operand(2), 64) * sign_extend(operand(3), 64)];
+            }
+            _[operand(0) ^= truncate(product, 32),
+              operand(1) ^= truncate(unsigned_(product) >> constant(32, 64), 32)];
+            if (detail_->update_flags) {
+                _[n ^= signed_(product) < constant(0), z ^= product == constant(0),
+                  less ^= n ^ v, less_or_equal ^= less | z, below_or_equal ^= ~c | z];
+            }
+            break;
+        }
         case ARM_INS_MUL: {
             _[operand(0) ^= operand(detail_->op_count == 2 ? 0 : 1) * operand(detail_->op_count == 2 ? 1 : 2)];
             if (detail_->update_flags) {
@@ -544,6 +762,9 @@ private:
             _[operand(0) ^= zero_extend(operand(1, 8))];
             break;
         }
+        case ARM_INS_UXTB16:
+            _[operand(0) ^= operand(1) & constant(0x00ff00ff, 32)];
+            break;
         case ARM_INS_UXTAH: {
             _[operand(0) ^= zero_extend(operand(1, 16)) + operand(2)];
             break;
@@ -553,7 +774,7 @@ private:
             break;
         }
         default: {
-            _(std::make_unique<core::ir::InlineAssembly>());
+            if (!scalarFloat(_)) _(std::make_unique<core::ir::InlineAssembly>());
             break;
         }
         } /* switch */

@@ -1,10 +1,11 @@
 """Verify that each configured architecture decompiles a flat function returning 42."""
 from pathlib import Path
 import re
+import struct
 import sys
 import tempfile
 
-from images import run
+from images import elf, run
 
 
 SAMPLES = {
@@ -55,6 +56,19 @@ def check(nocode, expected, path):
         path.write_bytes(bytes.fromhex(code))
         text = run(nocode, "--raw=" + mode, "--base=1000", path)
         assert f"return {expected};" in text and "__asm__" not in text, text
+    for endian in ("<", ">"):
+        def arm32(*words, flags=0):
+            body = b"".join(struct.pack(endian + "I", w) for w in (*words, 0xe12fff1e))
+            path.write_bytes(elf(body, bits=32, machine=40, address=0x1000, endian=endian, machine_flags=flags))
+            return run(nocode, path)
+
+        assert "return 0xffff8000;" in arm32(0xe3a00080, 0xe6ff0fb0)  # REVSH sign extends
+        assert "return 7;" in arm32(0xe3a00080, 0xe6ff0f30, 0xe16f0f10)  # RBIT, CLZ
+        assert "return -1;" in arm32(0xe3e00000, 0xe3a01002, 0xe0c10190, 0xe1a00001)  # SMULL overlap
+        assert "return s0 + s1;" in arm32(0xee300a20, flags=0x05000400)
+        assert "vadd.f32 d0, d0, d1" in arm32(0xf2000d01, flags=0x05000400)  # packed NEON
+        for flags in (0, 0x04000400, 0x05000200, 0x05000600):
+            assert "float s0" not in arm32(0xee300a20, flags=flags)
     path.write_bytes(bytes.fromhex("0028 8cbf 2a20 1620 7047"))
     listing = run(nocode, *thumb, "--print-instructions", path)
     assert "ite hi" in listing and "movhi" in listing and "movls" in listing, listing

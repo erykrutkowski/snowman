@@ -8,6 +8,7 @@
 #include <nc/core/arch/Registers.h>
 #include <nc/core/image/Image.h>
 #include <nc/core/image/Relocation.h>
+#include <nc/core/image/Section.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/MemoryLocation.h>
@@ -87,6 +88,14 @@ NameAndComment NameGenerator::getGlobalVariableName(ByteAddr addr) const {
         }
     }
     if (auto symbol = image_.getSymbol(addr)) {
+        // ARM ELF $d markers identify literal pools. Multiple pools often
+        // have the same marker, so use the address for the variable name.
+        ByteAddr end = addr;
+        if (symbol->type() == image::SymbolType::NOTYPE && symbol->section() &&
+            (symbol->name() == QLatin1String("$d") || symbol->name().startsWith(QLatin1String("$d."))) &&
+            symbol->section()->codeMode(addr, end) == image::CodeMode::Data) {
+            return tr("g%1").arg(addr, 0, 16);
+        }
         if (auto result = getGlobalVariableName(symbol)) {
             return result;
         }

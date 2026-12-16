@@ -102,7 +102,9 @@ void MasterAnalyzer::detectCallingConventions(Context &) const {
 }
 
 void MasterAnalyzer::detectCallingConvention(Context &context, const ir::calling::CalleeId &calleeId) const {
-    if (!context.image()->platform().architecture()->conventions().empty()) {
+    if (auto convention = context.image()->platform().callingConvention()) {
+        context.conventions()->setConvention(calleeId, convention);
+    } else if (!context.image()->platform().architecture()->conventions().empty()) {
         context.conventions()->setConvention(calleeId, context.image()->platform().architecture()->conventions().front());
     }
 }

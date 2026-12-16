@@ -34,6 +34,7 @@ ArmArchitecture::ArmArchitecture(ByteOrder byteOrder):
     setMasterAnalyzer(&masterAnalyzer);
 
     addCallingConvention(std::make_unique<DefaultCallingConvention>());
+    addCallingConvention(std::make_unique<DefaultCallingConvention>(true));
 }
 
 ArmArchitecture::~ArmArchitecture() {}

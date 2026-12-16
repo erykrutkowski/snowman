@@ -28,6 +28,7 @@
 #include <QIODevice>
 
 #include <limits>
+#include <set>
 
 #include <nc/common/Foreach.h>
 #include <nc/common/LogToken.h>
@@ -120,6 +121,13 @@ class ElfParserImpl {
     std::vector<std::unique_ptr<core::image::Section>> sections_;
     boost::unordered_map<std::size_t, std::vector<std::unique_ptr<core::image::Symbol>>> symbolTables_;
     boost::unordered_map<std::size_t, std::vector<std::unique_ptr<core::image::Relocation>>> relocationTables_;
+
+    struct ArmFunction {
+        core::image::Section *section;
+        ByteAddr start;
+        ByteSize size;
+    };
+    std::vector<ArmFunction> armFunctions_;
 
 public:
     ElfParserImpl(QIODevice *source, core::image::Image *image, const LogToken &log):
@@ -225,6 +233,14 @@ private:
                     image_->platform().setArchitecture(QLatin1String("arm-le"));
                 } else {
                     image_->platform().setArchitecture(QLatin1String("arm-be"));
+                }
+                // AAELF32 reserves these flags for linked EABI5+ images.
+                // VFP instructions alone do not imply a hard-float ABI.
+                byteOrder_.convertFrom(ehdr_.e_type);
+                byteOrder_.convertFrom(ehdr_.e_flags);
+                if (Elf::elfclass == ELFCLASS32 && (ehdr_.e_type == ET_EXEC || ehdr_.e_type == ET_DYN) &&
+                    (ehdr_.e_flags >> 24) >= 5 && (ehdr_.e_flags & 0x600) == 0x400) {
+                    image_->platform().setCallingConvention(QLatin1String("AAPCS-VFP"));
                 }
                 break;
             default:
@@ -379,11 +395,54 @@ private:
         }
     }
 
+    // Stripping can remove every $d marker while preserving the size of
+    // exported A32 functions. Recognize only a straight-line function
+    // whose entire suffix after the return is referenced as literal data.
+    void recoverArmLiterals(const ArmFunction &function) {
+        using core::image::CodeMode;
+        auto section = function.section;
+        const auto start = function.start;
+        const auto end = start + function.size;
+        const auto entry = static_cast<ByteAddr>(ehdr_.e_entry);
+        if (!section->containsAddress(start) || end > section->endAddr() ||
+            (entry >= start + 4 && entry < end)) return;
+        auto boundary = end;
+        if (section->codeMode(start, boundary) != CodeMode::Default || boundary != end) return;
+
+        std::set<ByteAddr> literals;
+        for (auto pc = start; pc < end - 4; pc += 4) {
+            quint32 word;
+            if (section->readBytes(pc, &word, 4) != 4) return;
+            byteOrder_.convertFrom(word);
+            if (word == 0xe12fff1e || (word & 0xffffc000) == 0xe8bd8000) { // BX LR or POP {...,PC}
+                if (literals.empty() || *literals.begin() != pc + 4 ||
+                    static_cast<ByteSize>(literals.size()) * 4 != end - (pc + 4)) return;
+                section->setCodeMode(pc + 4, CodeMode::Data, true);
+                section->setCodeMode(end, CodeMode::Default, true);
+                return;
+            }
+            // Exclude predicates, branches, PC destinations and special
+            // instructions. The usual PUSH prologue does not change PC.
+            if ((word & 0xffffc000) == 0xe92d4000) continue;
+            if ((word >> 28) != 14 || (word & 0x08000000) || (word & 0xf000) == 0xf000) return;
+            if ((word & 0xffff0000) == 0xe59f0000) {
+                const auto address = pc + 8 + (word & 0xfff);
+                if (address % 4 || address >= end) return;
+                literals.insert(address);
+            }
+        }
+    }
+
     void parseSymbols() {
+        bool stripped = true;
         for (std::size_t i = 0; i < ehdr_.e_shnum; ++i) {
             if (shdrs_[i].sh_type == SHT_SYMTAB || shdrs_[i].sh_type == SHT_DYNSYM) {
+                if (shdrs_[i].sh_type == SHT_SYMTAB) stripped = false;
                 parseSymbols(i);
             }
+        }
+        if (stripped) {
+            for (const auto &function: armFunctions_) recoverArmLiterals(function);
         }
     }
 
@@ -451,6 +510,15 @@ private:
                     const bool thumb = sym.st_value & 1;
                     if (thumb) --sym.st_value;
                     section->setCodeMode(sym.st_value, thumb ? CodeMode::Thumb : CodeMode::Default, true);
+                    if (!thumb && Elf::elfclass == ELFCLASS32 && shdrs_[symtabIndex].sh_type == SHT_DYNSYM &&
+                        (ehdr_.e_type == ET_DYN || ehdr_.e_type == ET_EXEC) && !(ehdr_.e_flags & 0x00800000)) {
+                        byteOrder_.convertFrom(sym.st_size);
+                        // Bound the scan to one forward LDR literal window.
+                        if (!(sym.st_value % 4) && !(sym.st_size % 4) && sym.st_size >= 12 && sym.st_size <= 4096) {
+                            armFunctions_.push_back({section, static_cast<ByteAddr>(sym.st_value),
+                                                     static_cast<ByteSize>(sym.st_size)});
+                        }
+                    }
                 } else if (sym.st_info == STT_NOTYPE && name.startsWith('$') &&
                            (name.size() == 2 || (name.size() > 3 && name.at(2) == '.'))) {
                     const auto kind = name.at(1);

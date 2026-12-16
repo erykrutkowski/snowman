@@ -15,7 +15,7 @@ class ArmArchitecture;
 
 class DefaultCallingConvention: public core::ir::calling::Convention {
 public:
-    DefaultCallingConvention();
+    explicit DefaultCallingConvention(bool useVfp = false);
 };
 
 }}} // namespace nc::arch::arm
