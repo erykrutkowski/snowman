@@ -34,7 +34,9 @@ instruction assembly and logical-immediate decoding.
 * MOVZ/MOVN/MOVK, ADR/ADRP, common arithmetic and logical operations,
   condition flags, variable shifts, rotates, EXTR, signed and unsigned
   bit-field operations, extended register arithmetic, integer
-  multiply-add/subtract, common loads and stores including indexed pairs,
+  multiply-add/subtract including widening products, CLZ, SDIV/UDIV,
+  conditional compares (CCMP and CCMN), common loads and stores including
+  extended register offsets, PC-relative integer literals and LDPSW,
   direct and register branches and calls, CBZ/CBNZ, TBZ/TBNZ, conditional
   branches, CSEL, CSINC, CSINV, CSNEG, their aliases and ordinary returns.
 * Unmodeled instructions retain their assembly text. An undecodable
@@ -43,7 +45,7 @@ instruction assembly and logical-immediate decoding.
 
 This is a partial backend. It does not reconstruct floating-point,
 NEON/SVE, pointer authentication, general atomics, exception handling,
-complex aggregate arguments, all address modes or conditional compares.
+complex aggregate arguments or all address modes.
 Big-endian and ILP32 AArch64 ELF files are rejected. The loader does not
 provide full platform relocation or dynamic linking semantics. Inline
 assembly can affect registers and memory in ways the analysis cannot
@@ -58,7 +60,7 @@ and LLD. Leave out `NC_TEST_LLVM_DIR` to run the hand-encoded tests alone.
 cmake -S src -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DNC_QT5=ON -DNC_ENABLE_ARM64=ON -DNC_TEST_LLVM_DIR=/path/to/llvm/bin
 cmake --build build-arm64 --parallel 4
-ctest --test-dir build-arm64 --output-on-failure -R 'arm64|targets'
+ctest --test-dir build-arm64 --output-on-failure -R 'arm64|targets|android-arm'
 build-arm64/nocode/nocode --print-instructions build-arm64/tests/arm64/O2/arm64.elf
 build-arm64/nocode/nocode build-arm64/tests/arm64/O2/arm64.elf
 ```
@@ -83,3 +85,7 @@ The test checks returned values on a finite sample. It cannot verify
 all control flow, volatile side effects or ABI details. No AArch64
 hardware or emulator is required, and the foreign binaries are never
 executed. The build host used for this recovery was x86-64 Linux.
+
+The [Android ARM tests](android-arm.md) add AArch64 ELF shared libraries,
+including stripped builds, signed indices, short-circuit conditions and
+division edge cases. They also exercise the independent ARM32 backend.

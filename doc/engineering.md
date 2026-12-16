@@ -288,3 +288,20 @@ the flags and used extra basic blocks for conditional moves.
   independent verifier for the compressed release files. The full Linux
   build runs twelve CTest suites with the LLVM and historical inputs enabled.
   The CLI sanitizer build runs eleven. See the [release runbook](releasing.md).
+
+## Android ARM input improvements after v0.2.0-rc.1
+
+* `06cfbe6` builds on Yegor Derevenets's ARM support and the bundled
+  Capstone decoder. It follows ELF code and data markers, keeps Thumb IT
+  predicates, handles two-operand instructions, fixes carry and index scaling,
+  and adds a count-leading-zeros operation to the shared IR.
+* `c3fcff7` extends the recovered AArch64 implementation with conditional
+  comparisons, integer division, widening arithmetic and additional loads
+  and stores. An optimized two-input test previously lost its second input
+  at a CCMP. Both flag-setting paths now reach the following condition.
+* `4da5d17` restores unused leading argument registers for conventional
+  named ARM JNI methods when the body reads the first explicit argument.
+* `da82c5a` adds a reproducible [Android comparison suite](android-arm.md)
+  and makes it part of Linux package verification. The linked notes credit
+  the specification, research and tool authors and explain the limits of
+  the comparisons. The historical archive and published RC1 stay unchanged.
