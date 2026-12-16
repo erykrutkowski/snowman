@@ -31,3 +31,9 @@ if(Python3_EXECUTABLE AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSS
     add_test(NAME corpus COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/corpus.py"
         $<TARGET_FILE:nocode> "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/corpus")
 endif()
+
+set(NC_TEST_LLVM_DIR "" CACHE PATH "Directory with clang, ld.lld, ld64.lld and lld-link for optional image tests")
+if(NC_TEST_LLVM_DIR AND Python3_EXECUTABLE)
+    add_test(NAME targets COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/targets.py"
+        $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/targets")
+endif()
