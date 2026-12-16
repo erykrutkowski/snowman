@@ -22,6 +22,7 @@ ctest --test-dir build --output-on-failure -R 'images|corpus'
 |`printer` |C++ |Nested arrays, pointers, callbacks, repeated arguments, comment and assembly escaping, and demangling.
 |`instructions` |C++ |Lookup at starts, interiors, gaps, boundaries and after removal.
 |`architectures` |Python |Compare the registered targets with the build configuration. Decompile a flat function returning 42 for each target, then check invalid inputs and address bounds.
+|`gui` |Native Linux, Python, Qt 5 Widgets and the offscreen plugin |Start the desktop application empty and with generated fixtures. Check the displayed source against CLI output and close the test window.
 |`images` |Python |Deterministic ELF and PE images, x86 and both ARM byte orders, bounds, range mapping, PE padding, COFF names and relocations.
 |`arm64` |Python, `NC_ENABLE_ARM64=ON` |W and X registers, flags, stack pairs, branches, alignment, unsupported words and image classes.
 |`arm64-corpus` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang C++ on Unix |Cross-compile C to AArch64 ELF, recompile the resulting pseudocode and compare it with reference functions on the host.

@@ -19,6 +19,7 @@ See the link:doc/release.md[release notes and runtime requirements].
 * link:doc/recovery.md[Archive evidence and branch inventory]
 * link:doc/engineering.md[Improvements, research and author credits]
 * link:doc/github-fork.md[Publish a GitHub fork with the complete history]
+* link:doc/releasing.md[Build, test and publish a release]
 * link:doc/licenses.asciidoc[License and third-party notices]
 
 toc::[]

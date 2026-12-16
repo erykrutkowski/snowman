@@ -283,5 +283,8 @@ the flags and used extra basic blocks for conditional moves.
 * `8234541` enables all eight architectures in fresh builds. The raw loader
   makes them accessible from the CLI even without an executable container.
   The [architecture test](../tests/architectures.py) checks a known result
-  for each byte order and mode. With the LLVM and historical inputs enabled,
-  the complete Linux configuration now registers eleven CTest suites.
+  for each byte order and mode.
+* `92cc93f` adds desktop startup checks, a Qt text comparison and an
+  independent verifier for the compressed release files. The full Linux
+  build runs twelve CTest suites with the LLVM and historical inputs enabled.
+  The CLI sanitizer build runs eleven. See the [release runbook](releasing.md).

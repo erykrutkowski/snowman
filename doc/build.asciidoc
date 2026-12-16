@@ -81,6 +81,9 @@ ctest --test-dir build-package --output-on-failure
 python3 tools/package_linux.py build-package build-package/dist
 ----
 
+See the link:releasing.md[release runbook] for the complete validation,
+startup checks, tagged source rebuild and publication procedure.
+
 == Earlier platforms and plugins
 
 Windows, macOS, Qt 4 and the legacy IDA plugin were not built in the
