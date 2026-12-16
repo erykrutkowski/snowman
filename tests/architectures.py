@@ -37,6 +37,33 @@ def check(nocode, expected, path):
     for name in set(SAMPLES) - set(available):
         run(nocode, "--raw=" + name, path, error=True)
 
+    # Thumb is an encoding mode of ARM32. IT predicates must survive
+    # re-decoding for both display and analysis.
+    thumb = ["--raw=thumb-le", "--base=1000"]
+    path.write_bytes(bytes.fromhex("2320 0730 7047"))
+    assert "return 42;" in run(nocode, *thumb, path)
+    # Unlike C shifts, register shifts consume the low byte. Only
+    # rotation wraps at 32. Exercise counts beyond the compiler mask.
+    for mode, code, expected in (
+            ("thumb-le", "2a20 2021 8840 7047", 0),        # LSL 32
+            ("thumb-le", "2a20 2121 c840 7047", 0),        # LSR 33
+            ("thumb-le", "0120 4042 2121 0841 7047", -1),  # ASR 33
+            ("thumb-le", "2a20 2121 c841 7047", 21),       # ROR 33
+            ("thumb-le", "2a20 ff21 0131 8840 7047", 42),  # LSL 256
+            ("arm-le", "2a00a0e3 2010a0e3 1001a0e1 1eff2fe1", 0),
+            ("arm-be", "e3a0002a e3a01021 e1a00170 e12fff1e", 21)):
+        path.write_bytes(bytes.fromhex(code))
+        text = run(nocode, "--raw=" + mode, "--base=1000", path)
+        assert f"return {expected};" in text and "__asm__" not in text, text
+    path.write_bytes(bytes.fromhex("0028 8cbf 2a20 1620 7047"))
+    listing = run(nocode, *thumb, "--print-instructions", path)
+    assert "ite hi" in listing and "movhi" in listing and "movls" in listing, listing
+    text = run(nocode, *thumb, path)
+    assert "42" in text and "22" in text and "if (" in text and "__asm__" not in text, text
+    path.write_bytes(bytes.fromhex("08b1 0720 7047 2a20 7047"))
+    text = run(nocode, *thumb, path)
+    assert "return 7;" in text and "return 42;" in text and "if (" in text, text
+
     path.write_bytes(bytes.fromhex(SAMPLES["8086"]))
     assert "entry point = 0x0" in run(nocode, "--raw=8086", "--print-sections", path)
     assert "mov ax" in run(nocode, "--raw=8086", "--base=fffc", "--range=fffc:ffff",

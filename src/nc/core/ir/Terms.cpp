@@ -91,7 +91,7 @@ UnaryOperator::UnaryOperator(int operatorKind, std::unique_ptr<Term> operand, Sm
     assert(operand_ != nullptr);
 
     switch (operatorKind) {
-        case NOT: case NEGATION:
+        case NOT: case NEGATION: case COUNT_LEADING_ZEROS:
             assert(size == operand_->size());
             break;
         case SIGN_EXTEND: case ZERO_EXTEND:
@@ -127,6 +127,9 @@ void UnaryOperator::print(QTextStream &out) const {
             break;
         case TRUNCATE:
             out << "truncate ";
+            break;
+        case COUNT_LEADING_ZEROS:
+            out << "count_leading_zeros ";
             break;
         default:
             unreachable();

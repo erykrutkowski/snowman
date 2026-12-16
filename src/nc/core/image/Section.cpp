@@ -24,6 +24,9 @@
 
 #include "Section.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace nc {
 namespace core {
 namespace image {
@@ -34,6 +37,19 @@ Section::Section(const QString &name, ByteAddr addr, ByteSize size):
     isReadable_(false), isWritable_(false), isExecutable_(false),
     isCode_(false), isData_(false), isBss_(false)
 {}
+
+void Section::setCodeMode(ByteAddr addr, CodeMode mode, bool fallback) {
+    if (containsAddress(addr)) {
+        auto entry = codeModes_.emplace(addr, mode);
+        if (!fallback) entry.first->second = mode;
+    }
+}
+
+CodeMode Section::codeMode(ByteAddr addr, ByteAddr &end) const {
+    auto next = codeModes_.upper_bound(addr);
+    if (next != codeModes_.end()) end = std::min(end, next->first);
+    return next == codeModes_.begin() ? CodeMode::Default : std::prev(next)->second;
+}
 
 ByteSize Section::readBytes(ByteAddr addr, void *buf, ByteSize size) const {
     auto offset = addr - addr_;

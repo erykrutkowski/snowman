@@ -213,6 +213,12 @@ void TypeAnalyzer::analyze(const UnaryOperator *unary) {
     Type *operandType = types_.getType(unary->operand());
 
     switch (unary->operatorKind()) {
+        case UnaryOperator::COUNT_LEADING_ZEROS:
+            operandType->makeInteger();
+            operandType->makeUnsigned();
+            type->makeInteger();
+            type->makeUnsigned();
+            break;
         case UnaryOperator::NOT:
             operandType->makeInteger();
             type->makeInteger();

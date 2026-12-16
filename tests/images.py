@@ -29,6 +29,14 @@ def elf(code, *, bits=64, machine=62, address=0x100001000, endian="<", tail=0, f
     return ident + header + segment + code
 
 
+def thumb_elf():
+    # Sectionless Thumb ELF with an odd entry point and two-operand ADDS.
+    # The wide ADD starts two bytes into a word.
+    image = bytearray(elf(bytes.fromhex("2020 00f10700 0330 7047"), bits=32, machine=40, address=0x1000))
+    struct.pack_into("<I", image, 24, 0x1001)
+    return image
+
+
 def pe(*, bits=64, padding=True, reloc=False):
     """PE image with a file-aligned code section and zero-filled data."""
     data = bytearray(1536 if reloc else 1024)
@@ -74,6 +82,12 @@ def check(binary, directory):
     version = run(binary, "--version").strip()
     assert version.startswith("nocode ") and "Version: " + version[7:] + "\n" in run(binary, "--help"), version
     path = directory / "fixture.elf"
+    path.write_bytes(thumb_elf())
+    assert "entry point = 0x1000" in run(binary, "--print-sections", path)
+    assert "return 42;" in run(binary, path)
+    listing = run(binary, "--print-instructions", path)
+    assert re.findall(r"^([0-9a-f]+):", listing, re.M) == ["1000", "1002", "1006", "1008"], listing
+    assert not run(binary, "--range=1002:1004", "--print-instructions", path)
     # mov eax, 42 / ret, two unused bytes, mov eax, 7 / ret
     code = bytes.fromhex("b8 2a 00 00 00 c3 90 90 b8 07 00 00 00 c3")
     path.write_bytes(elf(code, tail=16))

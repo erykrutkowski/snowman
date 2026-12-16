@@ -184,6 +184,7 @@ public:
         SIGN_EXTEND, ///< Sign extend.
         ZERO_EXTEND, ///< Zero extend.
         TRUNCATE, ///< Truncate.
+        COUNT_LEADING_ZEROS, ///< Number of high zero bits, including the full width for zero.
     };
 
 private:

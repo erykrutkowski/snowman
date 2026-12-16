@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from images import elf, run
+from images import elf, run, thumb_elf
 
 
 def startup(app, args, home):
@@ -32,7 +32,7 @@ def check(nocode, app, harness, home):
     os.environ.update(QT_QPA_PLATFORM="offscreen", HOME=str(home), XDG_CONFIG_HOME=str(home),
                       XDG_CACHE_HOME=str(home / "cache"), XDG_RUNTIME_DIR=str(home))
     startup(app, [], home)
-    cases = {"x86-64": elf(bytes.fromhex("b8 2a 00 00 00 c3"))}
+    cases = {"x86-64": elf(bytes.fromhex("b8 2a 00 00 00 c3")), "thumb": thumb_elf()}
     if "aarch64" in run(nocode, "--help"):
         cases["aarch64"] = elf(bytes.fromhex("40 05 80 d2 c0 03 5f d6"), machine=183)
     for name, image in cases.items():

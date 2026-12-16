@@ -169,7 +169,9 @@ AddressRange checkedRange(nc::ByteAddr begin, nc::ByteAddr end) {
 // Raw code has no container metadata. Select its architecture explicitly
 // and use the same section and address model as the file format parsers.
 void loadRaw(nc::core::Context &context, const QString &filename, const QString &name, nc::ByteAddr base) {
-    const auto *architecture = nc::core::arch::ArchitectureRepository::instance()->getArchitecture(name);
+    const bool thumb = name == QLatin1String("thumb-le");
+    const auto *architecture = nc::core::arch::ArchitectureRepository::instance()->getArchitecture(
+        thumb ? QString::fromLatin1("arm-le") : name);
     if (!architecture) {
         throw nc::Exception(QString("unknown or disabled architecture '%1', see --help").arg(name));
     }
@@ -192,6 +194,7 @@ void loadRaw(nc::core::Context &context, const QString &filename, const QString 
     section->setReadable();
     section->setExecutable();
     section->setCode();
+    if (thumb) section->setCodeMode(base, nc::core::image::CodeMode::Thumb);
     section->setContent(std::move(content));
     auto image = context.image();
     image->platform().setArchitecture(architecture);
@@ -236,7 +239,7 @@ void help() {
          << "Options:" << '\n'
          << "  --help, -h                  Produce this help message and quit." << '\n'
          << "  --version                   Print the build version and quit." << '\n'
-         << "  --raw=ARCH                  Read one flat code file using a listed architecture." << '\n'
+         << "  --raw=ARCH                  Read flat code using a listed architecture or thumb-le." << '\n'
          << "  --base=ADDR                 Hexadecimal load address for --raw (default 0)." << '\n'
          << "  --verbose, -v               Print progress information to stderr." << '\n'
          << "  --print-sections[=FILE]     Print information about sections of the executable file." << '\n'

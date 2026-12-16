@@ -545,6 +545,16 @@ AbstractValue DataflowAnalyzer::apply(const UnaryOperator *unary, const Abstract
             return ~a;
         case UnaryOperator::NEGATION:
             return -a;
+        case UnaryOperator::COUNT_LEADING_ZEROS: {
+            if (!a.isConcrete()) return AbstractValue(unary->size(), -1, -1);
+            auto bits = a.asConcrete().value();
+            auto count = unary->size();
+            while (bits) {
+                bits >>= 1;
+                --count;
+            }
+            return SizedValue(unary->size(), count);
+        }
         case UnaryOperator::SIGN_EXTEND:
             return dflow::AbstractValue(a).signExtend(unary->size());
         case UnaryOperator::ZERO_EXTEND:

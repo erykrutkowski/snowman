@@ -135,6 +135,16 @@ public:
         parseSymbols();
         parseRelocations();
 
+        if (ehdr_.e_entry) {
+            if (ehdr_.e_machine == EM_ARM && (ehdr_.e_entry & 1)) {
+                --ehdr_.e_entry;
+                for (auto &section: sections_) {
+                    if (section->isCode()) section->setCodeMode(ehdr_.e_entry, core::image::CodeMode::Thumb, true);
+                }
+            }
+            image_->setEntryPoint(ehdr_.e_entry);
+        }
+
         foreach (auto &section, sections_) {
             image_->addSection(std::move(section));
         }
@@ -147,10 +157,6 @@ public:
             foreach (auto &relocation, indexAndTable.second) {
                 image_->addRelocation(std::move(relocation));
             }
-        }
-
-        if (ehdr_.e_entry) {
-            image_->setEntryPoint(ehdr_.e_entry);
         }
     }
 
@@ -427,7 +433,7 @@ private:
                     break;
             }
 
-            const core::image::Section *section = nullptr;
+            core::image::Section *section = nullptr;
             if (sym.st_shndx < sections_.size() && sym.st_shndx != SHN_UNDEF) {
                 section = sections_[sym.st_shndx].get();
             }
@@ -435,6 +441,27 @@ private:
             QString name;
             if (sym.st_name < strtab->size()) {
                 name = strtabReader.readAsciizString(strtab->addr() + sym.st_name, strtab->size() - sym.st_name);
+            }
+            // AAELF32/64 mapping symbols describe code and literal pools within
+            // one section. Stripped Android DSOs often retain only .dynsym.
+            if (section && section->isCode() && (ehdr_.e_machine == EM_ARM || ehdr_.e_machine == EM_AARCH64)) {
+                using core::image::CodeMode;
+                const bool arm32 = ehdr_.e_machine == EM_ARM;
+                if (arm32 && type == SymbolType::FUNCTION) {
+                    const bool thumb = sym.st_value & 1;
+                    if (thumb) --sym.st_value;
+                    section->setCodeMode(sym.st_value, thumb ? CodeMode::Thumb : CodeMode::Default, true);
+                } else if (sym.st_info == STT_NOTYPE && name.startsWith('$') &&
+                           (name.size() == 2 || (name.size() > 3 && name.at(2) == '.'))) {
+                    const auto kind = name.at(1);
+                    if (kind == 'd') {
+                        section->setCodeMode(sym.st_value, CodeMode::Data);
+                    } else if (arm32 && kind == 't') {
+                        section->setCodeMode(sym.st_value, CodeMode::Thumb);
+                    } else if (kind == (arm32 ? 'a' : 'x')) {
+                        section->setCodeMode(sym.st_value, CodeMode::Default);
+                    }
+                }
             }
             auto symbol = std::make_unique<Symbol>(type, std::move(name), sym.st_value, section);
 

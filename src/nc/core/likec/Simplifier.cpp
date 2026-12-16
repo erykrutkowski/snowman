@@ -25,6 +25,7 @@
 #include "Typecast.h"
 #include "Types.h"
 #include "UnaryOperator.h"
+#include "UndeclaredIdentifier.h"
 #include "Utils.h"
 #include "While.h"
 
@@ -194,6 +195,34 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
             if (typecast->type()->isInteger() &&
                 typecast->type()->size() == typeCalculator_.getType(typecast->operand().get())->size()) {
                 if (auto pointerType = typeCalculator_.getType(typecast->operand().get())->as<PointerType>()) {
+                    // A scaled register offset is already in bytes. Recover
+                    // the index only if scaling was done at pointer width
+                    // and matches exactly one element of the inferred type.
+                    auto offset = right;
+                    if (auto cast = offset->as<Typecast>()) {
+                        if (cast->type()->isInteger() && cast->type()->size() == pointerType->size() &&
+                            typeCalculator_.getType(cast->operand().get())->size() == pointerType->size()) {
+                            offset = cast->operand().get();
+                        }
+                    }
+                    auto shift = offset->as<BinaryOperator>();
+                    if (shift && shift->operatorKind() == BinaryOperator::SHL &&
+                        pointerType->pointeeType()->isInteger() &&
+                        typeCalculator_.getType(shift->left().get())->size() == pointerType->size()) {
+                        auto bits = shift->right()->as<IntegerConstant>();
+                        if (bits && bits->value().value() > 0 && bits->value().value() <= 3 &&
+                            pointerType->pointeeType()->size() == (CHAR_BIT << bits->value().value())) {
+                            auto index = std::move(shift->left());
+                            if (auto cast = index->as<Typecast>()) {
+                                auto original = typeCalculator_.getType(cast->operand().get());
+                                if (original->isInteger() && original->size() == pointerType->size()) {
+                                    index = std::move(cast->operand());
+                                }
+                            }
+                            return std::make_unique<BinaryOperator>(
+                                node->operatorKind(), std::move(typecast->operand()), std::move(index));
+                        }
+                    }
                     if (pointerType->pointeeType()->size() != 0 && pointerType->pointeeType()->size() % CHAR_BIT == 0) {
                         if (auto quotient = divide(right, pointerType->pointeeType()->size() / CHAR_BIT)) {
                             return std::make_unique<BinaryOperator>(
@@ -265,6 +294,37 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
         }
         case BinaryOperator::SHL:
         case BinaryOperator::SHR: {
+            // Thumb compilers often lower x == y to (clz(x - y) >> 5).
+            // Only a zero argument can have as many leading zeros as bits.
+            if (node->operatorKind() == BinaryOperator::SHR) {
+                auto amount = node->right()->as<IntegerConstant>();
+                auto cast = node->left()->as<Typecast>();
+                auto call = cast ? cast->operand()->as<CallOperator>() : nullptr;
+                auto name = call ? call->callee()->as<UndeclaredIdentifier>() : nullptr;
+                if (amount && name && name->name() == QLatin1String("std::countl_zero") &&
+                    call->arguments().size() == 1) {
+                    auto &argument = call->arguments()[0];
+                    auto word = typeCalculator_.getType(argument.get())->as<IntegerType>();
+                    if (word && word->isUnsigned() &&
+                        ((word->size() == 32 && amount->value().value() == 5) ||
+                         (word->size() == 64 && amount->value().value() == 6))) {
+                        auto value = argument.get();
+                        if (auto conversion = value->as<Typecast>()) {
+                            auto source = typeCalculator_.getType(conversion->operand().get());
+                            if (source->isInteger() && source->size() == word->size()) value = conversion->operand().get();
+                        }
+                        auto difference = value->as<BinaryOperator>();
+                        if (difference && difference->operatorKind() == BinaryOperator::SUB &&
+                            typeCalculator_.getType(difference->left().get())->size() == word->size() &&
+                            typeCalculator_.getType(difference->right().get())->size() == word->size()) {
+                            return std::make_unique<BinaryOperator>(BinaryOperator::EQ,
+                                std::move(difference->left()), std::move(difference->right()));
+                        }
+                        return std::make_unique<BinaryOperator>(BinaryOperator::EQ,
+                            std::move(argument), std::make_unique<IntegerConstant>(0, word));
+                    }
+                }
+            }
             if (isZero(node->right().get())) {
                 auto type = typeCalculator_.getType(node.get());
                 return simplify(std::make_unique<Typecast>(Typecast::STATIC_CAST, type, std::move(node->left())));
@@ -272,10 +332,15 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
             break;
         }
         case BinaryOperator::BITWISE_AND: {
+            auto mask = node->right()->as<IntegerConstant>();
+            auto result = typeCalculator_.getType(node.get())->as<IntegerType>();
+            if (mask && result && result->isUnsigned() && result == typeCalculator_.getType(node->left().get()) &&
+                mask->value().size() == result->size() && mask->value().signedValue() == -1) {
+                return std::move(node->left());
+            }
             // A compiler mask and a hardware shift-count mask can coincide.
             // Only drop an identical constant of the same type.
             auto inner = node->left()->as<BinaryOperator>();
-            auto mask = node->right()->as<IntegerConstant>();
             if (inner && mask && inner->operatorKind() == BinaryOperator::BITWISE_AND) {
                 auto previous = inner->right()->as<IntegerConstant>();
                 if (previous && previous->type() == mask->type() &&
@@ -432,6 +497,32 @@ std::unique_ptr<MemberAccessOperator> Simplifier::simplify(std::unique_ptr<Membe
 
 std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node) {
     node->operand() = simplify(std::move(node->operand()));
+
+    // Narrow a wider register to an unsigned word before doing word
+    // arithmetic. This also keeps negation of the sign bit well defined.
+    auto target = node->type()->as<IntegerType>();
+    if (target && target->isUnsigned() && target->size() >= typeCalculator_.tree().intSize()) {
+        auto narrowUnsigned = [&](std::unique_ptr<Expression> &operand) {
+            auto narrow = operand->as<Typecast>();
+            if (!narrow || !narrow->type()->isInteger() || narrow->type()->size() != target->size()) return;
+            auto original = typeCalculator_.getType(narrow->operand().get());
+            if (original->isInteger() && original->size() > target->size()) {
+                operand = std::make_unique<Typecast>(Typecast::STATIC_CAST, target, std::move(narrow->operand()));
+            }
+        };
+        if (auto binary = node->operand()->as<BinaryOperator>()) {
+            auto source = typeCalculator_.getType(binary)->as<IntegerType>();
+            auto right = typeCalculator_.getType(binary->right().get());
+            if (source && source->isSigned() && source->size() == target->size() &&
+                right->isInteger() && right->size() <= target->size() &&
+                (binary->operatorKind() == BinaryOperator::ADD || binary->operatorKind() == BinaryOperator::SUB ||
+                 binary->operatorKind() == BinaryOperator::MUL)) {
+                narrowUnsigned(binary->left());
+            }
+        } else if (auto unary = node->operand()->as<UnaryOperator>()) {
+            if (unary->operatorKind() == UnaryOperator::NEGATION) narrowUnsigned(unary->operand());
+        }
+    }
 
     /*
      * reinterpret_cast<int16_t>(*reinterpret_cast<uint16_t*>(&edi2))

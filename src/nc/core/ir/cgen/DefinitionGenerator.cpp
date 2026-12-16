@@ -877,6 +877,17 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
     std::unique_ptr<likec::Expression> operand(makeExpression(unary->operand()));
 
     switch (unary->operatorKind()) {
+        case UnaryOperator::COUNT_LEADING_ZEROS: {
+            // C++20 defines the zero case and selects the width from the
+            // unsigned input. The library function itself returns int.
+            auto word = tree().makeIntegerType(unary->size(), true);
+            auto call = std::make_unique<likec::CallOperator>(std::make_unique<likec::UndeclaredIdentifier>(
+                QLatin1String("std::countl_zero"),
+                std::make_unique<likec::FunctionPointerType>(tree().pointerSize(), tree().makeIntegerType(32, false))));
+            call->addArgument(std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                                                              word, std::move(operand)));
+            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, word, std::move(call));
+        }
         case UnaryOperator::NOT: {
             const types::Type *operandType = parent().types().getType(unary->operand());
             return std::make_unique<likec::UnaryOperator>(

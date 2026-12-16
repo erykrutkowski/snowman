@@ -554,6 +554,12 @@ operator-(E expression) {
 }
 
 template<class E>
+inline UnaryExpression<ir::UnaryOperator::COUNT_LEADING_ZEROS, E>
+count_leading_zeros(E expression) {
+    return UnaryExpression<ir::UnaryOperator::COUNT_LEADING_ZEROS, E>(std::move(expression));
+}
+
+template<class E>
 inline
 typename std::enable_if<
     IsExpression<E>::value,

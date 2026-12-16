@@ -72,11 +72,24 @@ public:
         program_ = program;
         instruction_ = instruction;
 
-        instr_ = disassemble(instruction);
-        assert(instr_ != nullptr);
-        detail_ = &instr_->detail->arm;
-
         auto instructionBasicBlock = program_->getBasicBlockForInstruction(instruction_);
+        if (instruction->isIT()) return; // The following instructions carry the predicates.
+        instr_ = disassemble(instruction);
+        if (!instr_ || !instr_->detail) {
+            throw core::irgen::InvalidInstructionException(tr("Cannot decode ARM instruction."));
+        }
+        auto &detail = instr_->detail->arm;
+        detail.cc = instruction->condition();
+        detail.update_flags = instruction->updatesFlags();
+        // Bundled Capstone attaches a T32 address shift to Rt instead of
+        // the memory operand. A load/store never shifts the data register.
+        if ((instruction->csMode() & CS_MODE_THUMB) && detail.op_count == 2 &&
+            detail.operands[1].type == ARM_OP_MEM && detail.operands[1].mem.index != ARM_REG_INVALID &&
+            detail.operands[1].shift.type == ARM_SFT_INVALID && detail.operands[0].shift.type == ARM_SFT_LSL) {
+            detail.operands[1].shift = detail.operands[0].shift;
+            detail.operands[0].shift.type = ARM_SFT_INVALID;
+        }
+        detail_ = &detail;
 
         if (detail_->cc == ARM_CC_AL) {
             createBody(instructionBasicBlock);
@@ -156,6 +169,53 @@ private:
         };
     }
 
+    void createShift(core::ir::BasicBlock *body, unsigned kind) {
+        using namespace core::irgen::expressions;
+        ArmExpressionFactoryCallback out(factory_, body, instruction_);
+        const bool compact = detail_->op_count == 2;
+        const auto value = operand(compact ? 0 : 1);
+        const auto amount = operand(compact ? 1 : 2);
+        // A32 and T32 register shifts use the low byte. Only ROR wraps
+        // modulo 32. Logical shifts by 32 or more produce zero, ASR fills
+        // the entire word with the sign bit. Keep every C++ shift below 32.
+        const auto count = amount & constant(255, 32);
+        const auto bits = amount & constant(31, 32);
+        const auto large = unsigned_(count) >= constant(32, 32);
+        if (detail_->update_flags) {
+            // A zero shift keeps C. For nonzero counts C is the last bit
+            // shifted out, even when the destination aliases the count.
+            const auto preserve = count == constant(0, 32);
+            const auto pos = (count - constant(1, 32)) & constant(31, 32);
+            const auto bit = ~(((unsigned_(value) >> pos) & constant(1, 32)) == constant(0, 32));
+            const auto beyond = unsigned_(count) > constant(32, 32);
+            if (kind == ARM_INS_LSL) {
+                const auto back = (constant(32, 32) - count) & constant(31, 32);
+                const auto carry = ~(((unsigned_(value) >> back) & constant(1, 32)) == constant(0, 32));
+                out[c ^= (preserve & c) | (~preserve & ~beyond & carry)];
+            } else if (kind == ARM_INS_LSR) {
+                out[c ^= (preserve & c) | (~preserve & ~beyond & bit)];
+            } else if (kind == ARM_INS_ASR) {
+                out[c ^= (preserve & c) | (~preserve & ~beyond & bit) | (beyond & (signed_(value) < constant(0)))];
+            } else {
+                out[c ^= (preserve & c) | (~preserve & bit)];
+            }
+        }
+        if (kind == ARM_INS_ROR) {
+            const auto back = (constant(32, 32) - bits) & constant(31, 32);
+            out[operand(0) ^= (unsigned_(value) >> bits) | (value << back)];
+        } else if (kind == ARM_INS_ASR) {
+            out[operand(0) ^= signed_(value) >> ((bits | -zero_extend(large, 32)) & constant(31, 32))];
+        } else if (kind == ARM_INS_LSR) {
+            out[operand(0) ^= (unsigned_(value) >> bits) & -zero_extend(~large, 32)];
+        } else {
+            out[operand(0) ^= (value << bits) & -zero_extend(~large, 32)];
+        }
+        if (!handleWriteToPC(body) && detail_->update_flags) {
+            out[n ^= signed_(operand(0)) < constant(0), z ^= operand(0) == constant(0),
+                less ^= n ^ v, less_or_equal ^= less | z, below_or_equal ^= ~c | z];
+        }
+    }
+
     void createBody(core::ir::BasicBlock *bodyBasicBlock) {
         using namespace core::irgen::expressions;
 
@@ -167,81 +227,77 @@ private:
          * Writing an address to PC causes a branch to that address.
          */
         _[
-            pc ^= constant(instruction_->addr() + 2 * instruction_->size())
+            pc ^= constant(instruction_->addr() + ((instruction_->csMode() & CS_MODE_THUMB) ? 4 : 8))
         ];
 
         switch (instr_->id) {
-        case ARM_INS_ADD: {
-            _[operand(0) ^= operand(1) + operand(2)];
-            if (!handleWriteToPC(bodyBasicBlock)) {
-                if (detail_->update_flags) {
-                    _[
-                        n ^= signed_(operand(0)) < constant(0),
-                        z ^= operand(0) == constant(0),
-                        c ^= intrinsic(),
-                        v ^= intrinsic(),
-                        less ^= ~(n == v),
-                        less_or_equal ^= less | z,
-                        below_or_equal ^= ~c | z
-                    ];
+        case ARM_INS_ADD:
+        case ARM_INS_ADDW:
+        case ARM_INS_SUB:
+        case ARM_INS_SUBW:
+        case ARM_INS_RSB:
+        case ARM_INS_CMP:
+        case ARM_INS_CMN: {
+            const bool compare = instr_->id == ARM_INS_CMP || instr_->id == ARM_INS_CMN;
+            const bool add = instr_->id == ARM_INS_ADD || instr_->id == ARM_INS_ADDW || instr_->id == ARM_INS_CMN;
+            auto left = operand(detail_->op_count == 2 ? 0 : 1);
+            auto right = operand(detail_->op_count == 2 ? 1 : 2);
+            if (instr_->id == ARM_INS_RSB) std::swap(left, right);
+            // Snapshot flag expressions before modifying a source register.
+            // Subtraction sets C on no borrow (unsigned higher or same).
+            if (compare || detail_->update_flags) {
+                if (add) {
+                    const auto sum = left + right;
+                    _[n ^= signed_(sum) < constant(0),
+                      z ^= sum == constant(0),
+                      c ^= unsigned_(sum) < left,
+                      v ^= signed_((left ^ sum) & (right ^ sum)) < constant(0),
+                      less ^= n ^ v,
+                      less_or_equal ^= less | z,
+                      below_or_equal ^= ~c | z];
+                } else {
+                    _[n ^= signed_(left - right) < constant(0),
+                      z ^= left == right,
+                      c ^= ~(unsigned_(left) < right),
+                      less ^= signed_(left) < right,
+                      v ^= less ^ n,
+                      less_or_equal ^= signed_(left) <= right,
+                      below_or_equal ^= unsigned_(left) <= right];
                 }
             }
-            break;
-        }
-        case ARM_INS_AND: {
-            _[operand(0) ^= operand(1) & operand(2)];
-            if (!handleWriteToPC(bodyBasicBlock)) {
-                if (detail_->update_flags) {
-                    _[
-                        n ^= signed_(operand(0)) < constant(0),
-                        z ^= operand(0) == constant(0),
-                        c ^= intrinsic(),
-                        less ^= ~(n == v),
-                        less_or_equal ^= less | z,
-                        below_or_equal ^= ~c | z
-                    ];
-                }
+            if (!compare) {
+                if (add) _[operand(0) ^= left + right];
+                else _[operand(0) ^= left - right];
+                handleWriteToPC(bodyBasicBlock);
             }
             break;
         }
         case ARM_INS_B:
-        case ARM_INS_BX: {
+        case ARM_INS_BX:
             _[jump(operand(0))];
             break;
-        }
-        case ARM_INS_BL: /* FALLTHROUGH */
-        case ARM_INS_BLX: {
+        case ARM_INS_BL:
+        case ARM_INS_BLX:
             _[call(operand(0))];
             break;
-        }
-        case ARM_INS_CMN: {
-            _[
-                n ^= intrinsic(),
-                c ^= unsigned_(operand(0)) < -operand(1),
-                z ^= operand(0) == -operand(1),
-                v ^= intrinsic(),
-
-                less             ^= signed_(operand(0)) < -operand(1),
-                less_or_equal    ^= signed_(operand(0)) <= -operand(1),
-                below_or_equal   ^= unsigned_(operand(0)) <= -operand(1)
-            ];
+        case ARM_INS_CBZ:
+        case ARM_INS_CBNZ: {
+            auto next = program_->createBasicBlock(instruction_->endAddr());
+            auto zero = operand(0) == constant(0);
+            if (instr_->id == ARM_INS_CBZ) _[jump(zero, operand(1), next)];
+            else _[jump(~zero, operand(1), next)];
             break;
         }
-        case ARM_INS_CMP: {
-            _[
-                n ^= intrinsic(),
-                c ^= unsigned_(operand(0)) < operand(1),
-                z ^= operand(0) == operand(1),
-                v ^= intrinsic(),
-
-                less             ^= signed_(operand(0)) < operand(1),
-                less_or_equal    ^= signed_(operand(0)) <= operand(1),
-                below_or_equal   ^= unsigned_(operand(0)) <= operand(1)
-            ];
-            break;
-        }
-        case ARM_INS_EOR: {
-            _[operand(0) ^= operand(1) ^ operand(2)];
+        case ARM_INS_AND:
+        case ARM_INS_EOR:
+        case ARM_INS_BIC:
+        case ARM_INS_ORR: {
+            auto left = operand(detail_->op_count == 2 ? 0 : 1);
+            auto right = operand(detail_->op_count == 2 ? 1 : 2);
+            if (instr_->id == ARM_INS_AND) _[operand(0) ^= left & right];
+            if (instr_->id == ARM_INS_EOR) _[operand(0) ^= left ^ right];
+            if (instr_->id == ARM_INS_BIC) _[operand(0) ^= left & ~right];
+            if (instr_->id == ARM_INS_ORR) _[operand(0) ^= left | right];
             if (!handleWriteToPC(bodyBasicBlock)) {
                 if (detail_->update_flags) {
                     _[
@@ -303,30 +359,63 @@ private:
             break;
         }
         // TODO case ARM_INS_LDRD:
+        case ARM_INS_NOP:
+            break;
+        case ARM_INS_CLZ:
+            _[operand(0) ^= count_leading_zeros(operand(1))];
+            break;
+        case ARM_INS_LSL:
+        case ARM_INS_LSR:
+        case ARM_INS_ASR:
+        case ARM_INS_ROR:
+            createShift(bodyBasicBlock, instr_->id);
+            break;
+        case ARM_INS_UBFX:
+        case ARM_INS_SBFX: {
+            const unsigned lsb = detail_->operands[2].imm;
+            const unsigned bits = detail_->operands[3].imm;
+            if (!bits || lsb >= 32 || bits > 32 - lsb) {
+                _(std::make_unique<core::ir::InlineAssembly>());
+            } else if (instr_->id == ARM_INS_UBFX) {
+                _[operand(0) ^= (unsigned_(operand(1)) >> constant(lsb)) & constant(0xffffffffu >> (32 - bits))];
+            } else {
+                _[operand(0) ^= signed_(operand(1) << constant(32 - bits - lsb)) >> constant(32 - bits)];
+            }
+            break;
+        }
+        case ARM_INS_SXTB:
+            _[operand(0) ^= sign_extend(operand(1, 8))];
+            break;
+        case ARM_INS_SXTH:
+            _[operand(0) ^= sign_extend(operand(1, 16))];
+            break;
         case ARM_INS_MOV: {
+            // This Capstone version reports A32 register-controlled shifts
+            // as three-operand MOV aliases. Bits 6:5 select the operation.
+            if (!(instruction_->csMode() & CS_MODE_THUMB) && detail_->op_count == 3 &&
+                detail_->operands[2].type == ARM_OP_REG) {
+                static const unsigned kinds[] = {ARM_INS_LSL, ARM_INS_LSR, ARM_INS_ASR, ARM_INS_ROR};
+                const unsigned low = instruction_->bytes()[(instruction_->csMode() & CS_MODE_BIG_ENDIAN) ? 3 : 0];
+                createShift(bodyBasicBlock, kinds[(low >> 5) & 3]);
+                break;
+            }
             _[operand(0) ^= operand(1)];
             if (!handleWriteToPC(bodyBasicBlock)) {
                 if (detail_->update_flags) {
-                    // TODO
+                    _[n ^= signed_(operand(0)) < constant(0), z ^= operand(0) == constant(0),
+                      less ^= n ^ v, less_or_equal ^= less | z, below_or_equal ^= ~c | z];
                 }
             }
             break;
         }
-        case ARM_INS_MOVT: {
-            auto reg = getRegister(getOperandRegister(0));
-            auto location = reg->memoryLocation().resized(16).shifted(16);
-            _[MemoryLocationExpression(location) ^= operand(1, 16)];
+        case ARM_INS_MOVT:
+            _[operand(0) ^= (operand(0) & constant(0xffff)) | (operand(1) << constant(16))];
             break;
-        }
-        case ARM_INS_MOVW: {
-            auto reg = getRegister(getOperandRegister(0));
-            auto location = reg->memoryLocation().resized(16);
-            _[MemoryLocationExpression(location) ^= operand(1, 16)];
-            handleWriteToPC(bodyBasicBlock);
+        case ARM_INS_MOVW:
+            _[operand(0) ^= operand(1)];
             break;
-        }
         case ARM_INS_MUL: {
-            _[operand(0) ^= operand(1) * operand(2)];
+            _[operand(0) ^= operand(detail_->op_count == 2 ? 0 : 1) * operand(detail_->op_count == 2 ? 1 : 2)];
             if (detail_->update_flags) {
                 _[
                     n ^= signed_(operand(0)) < constant(0),
@@ -354,7 +443,7 @@ private:
             break;
         }
         case ARM_INS_MLS: {
-            _[operand(0) ^= operand(1) * operand(2) - operand(3)];
+            _[operand(0) ^= operand(3) - operand(1) * operand(2)];
             if (detail_->update_flags) {
                 _[
                     n ^= signed_(operand(0)) < constant(0),
@@ -369,22 +458,6 @@ private:
         }
         case ARM_INS_MVN: {
             _[operand(0) ^= ~operand(1)];
-            if (!handleWriteToPC(bodyBasicBlock)) {
-                if (detail_->update_flags) {
-                    _[
-                        n ^= signed_(operand(0)) < constant(0),
-                        z ^= operand(0) == constant(0),
-                        c ^= intrinsic(),
-                        less ^= ~(n == v),
-                        less_or_equal ^= less | z,
-                        below_or_equal ^= ~c | z
-                    ];
-                }
-            }
-            break;
-        }
-        case ARM_INS_ORR: {
-            _[operand(0) ^= operand(1) | operand(2)];
             if (!handleWriteToPC(bodyBasicBlock)) {
                 if (detail_->update_flags) {
                     _[
@@ -416,23 +489,6 @@ private:
                 _[*(sp - constant(4 * (detail_->op_count - i))) ^= operand(i)];
             }
             _[sp ^= sp - constant(4 * detail_->op_count)];
-            break;
-        }
-        case ARM_INS_RSB: {
-            _[operand(0) ^= operand(2) - operand(1)];
-            if (!handleWriteToPC(bodyBasicBlock)) {
-                if (detail_->update_flags) {
-                    _[
-                        n ^= signed_(operand(0)) < constant(0),
-                        z ^= operand(0) == constant(0),
-                        c ^= intrinsic(),
-                        v ^= intrinsic(),
-                        less ^= ~(n == v),
-                        less_or_equal ^= less | z,
-                        below_or_equal ^= ~c | z
-                    ];
-                }
-            }
             break;
         }
         case ARM_INS_STMDB: {
@@ -467,23 +523,6 @@ private:
              */
             _[operand(2, 64) ^= operand(0, 64)];
             handleWriteback(bodyBasicBlock, 2);
-            break;
-        }
-        case ARM_INS_SUB: {
-            _[operand(0) ^= operand(1) - operand(2)];
-            if (!handleWriteToPC(bodyBasicBlock)) {
-                if (detail_->update_flags) {
-                    _[
-                        n ^= signed_(operand(0)) < constant(0),
-                        z ^= operand(0) == constant(0),
-                        c ^= intrinsic(),
-                        v ^= intrinsic(),
-                        less ^= ~(n == v),
-                        less_or_equal ^= less | z,
-                        below_or_equal ^= ~c | z
-                    ];
-                }
-            }
             break;
         }
         case ARM_INS_TST: {
@@ -633,7 +672,9 @@ private:
     }
 
     core::irgen::expressions::TermExpression operand(std::size_t index, SmallBitSize sizeHint = 32) const {
-        assert(index < boost::size(detail_->operands));
+        if (index >= detail_->op_count || index >= boost::size(detail_->operands)) {
+            throw core::irgen::InvalidInstructionException(tr("There is no operand %1.").arg(index));
+        }
 
         const auto &operand = detail_->operands[index];
 
@@ -656,7 +697,7 @@ private:
             case ARM_OP_MEM:
                 return std::make_unique<core::ir::Dereference>(createDereferenceAddress(operand), core::ir::MemoryDomain::MEMORY, sizeHint);
             default:
-                unreachable();
+                throw core::irgen::InvalidInstructionException(tr("Unsupported ARM operand type."));
         }
     }
 
@@ -668,15 +709,22 @@ private:
         const auto &mem = operand.mem;
 
         auto result = createRegisterAccess(mem.base);
+        if (mem.base == ARM_REG_PC) {
+            // Literal loads align the visible PC down to a word boundary.
+            result = std::make_unique<core::ir::BinaryOperator>(core::ir::BinaryOperator::AND,
+                std::move(result), std::make_unique<core::ir::Constant>(SizedValue(32, 0xfffffffcu)), 32);
+        }
 
         if (mem.index != ARM_REG_INVALID) {
-            assert(mem.scale == 1 || mem.scale == -1);
+            if (mem.scale != 1 && mem.scale != -1) {
+                throw core::irgen::InvalidInstructionException(tr("Unsupported ARM index scale."));
+            }
 
             result = std::make_unique<core::ir::BinaryOperator>(
                 mem.scale == 1 ? core::ir::BinaryOperator::ADD : core::ir::BinaryOperator::SUB,
                 std::move(result),
-                createRegisterAccess(mem.index),
-                result->size()
+                applyShift(operand, createRegisterAccess(mem.index)),
+                32
             );
         }
 
@@ -684,12 +732,12 @@ private:
             result = std::make_unique<core::ir::BinaryOperator>(
                 core::ir::BinaryOperator::ADD,
                 std::move(result),
-                std::make_unique<core::ir::Constant>(SizedValue(result->size(), mem.disp)),
-                result->size()
+                std::make_unique<core::ir::Constant>(SizedValue(32, mem.disp)),
+                32
             );
         }
 
-        return applyShift(operand, std::move(result));
+        return result;
     }
 
     static std::unique_ptr<core::ir::Term> applyShift(const cs_arm_op &operand, std::unique_ptr<core::ir::Term> result) {
