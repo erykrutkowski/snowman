@@ -33,13 +33,22 @@ static bool check(uint64_t a, uint64_t b) {
     CHECK(mask(a, b));
     CHECK(negate_if(a, b));
     CHECK(flip_if(a, b));
+    CHECK(rotate(a));
+    CHECK(combine(a, b));
+    CHECK(signed_extract(int64_t(a)));
+    CHECK(wide(int32_t(a)));
+    CHECK(shift(a, b));
+    CHECK(rotate_by(a, b));
+    CHECK(arithmetic_shift(int64_t(a), b));
+    CHECK(insert(a, b));
+    CHECK(combine32(a, uint32_t(b)));
 #undef CHECK
     return true;
 }
 
 int main() {
     if (uint64_t(recovered::pattern()) != original::pattern()) return 1;
-    const uint64_t edges[] = {0, 1, 255, 256, UINT32_MAX, uint64_t(1) << 32,
+    const uint64_t edges[] = {0, 1, 31, 32, 63, 64, 65, 255, 256, UINT32_MAX, uint64_t(1) << 32,
                               INT64_MAX, uint64_t(1) << 63, UINT64_MAX};
     for (auto a : edges) {
         for (auto b : edges) {

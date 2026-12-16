@@ -128,13 +128,23 @@ class Lifter {
         append[regizter(Registers::below_equal()) ^= ~regizter(Registers::cf()) | z];
     }
 
-    void arithmetic(bool immediate) const {
+    TermExpression extended() const {
+        const unsigned option = (word >> 13) & 7;
+        const unsigned size = 8u << (option & 3);
+        const unsigned amount = (word >> 10) & 7;
+        auto value = read(rm, size == 64 ? width : 32);
+        if (size < 32) value = factory.value(truncate(value, size));
+        if (size < width) {
+            value = (option & 4) ? factory.value(sign_extend(value, width))
+                                 : factory.value(zero_extend(value, width));
+        }
+        return amount ? factory.value(value << constant(amount, width)) : std::move(value);
+    }
+
+    void arithmetic(TermExpression right, bool allowStack) const {
         const bool sub = word & (1u << 30);
         const bool flags = word & (1u << 29);
-        auto left = read(rn, width, immediate);
-        auto right = immediate
-            ? factory.value(constant(((word >> 10) & 4095) << ((word & (1u << 22)) ? 12 : 0), width))
-            : shifted((word >> 22) & 3, (word >> 10) & 63);
+        auto left = read(rn, width, allowStack);
         auto result = sub ? factory.value(left - right) : factory.value(left + right);
         if (flags) {
             // Derive flags before overwriting either input, including CMP/CMN.
@@ -153,7 +163,58 @@ class Lifter {
                 comparisonsFromFlags();
             }
         }
-        write(rd, std::move(result), immediate && !flags);
+        write(rd, std::move(result), allowStack && !flags);
+    }
+
+    void variableShift() const {
+        auto value = read(rn, width);
+        const auto mask = constant(width - 1, width);
+        const auto count = factory.value(read(rm, width) & mask);
+        switch ((word >> 10) & 3) {
+            case 0: write(rd, value << count); break;
+            case 1: write(rd, unsigned_(value) >> count); break;
+            case 2: write(rd, signed_(value) >> count); break;
+            case 3: {
+                // RORV by zero must not shift either operand by its width.
+                const auto back = (constant(width, width) - count) & mask;
+                write(rd, (unsigned_(value) >> count) | (value << back));
+                break;
+            }
+        }
+    }
+
+    void bitfield() const {
+        const unsigned op = (word >> 29) & 3;
+        const unsigned r = (word >> 16) & 63;
+        const unsigned s = (word >> 10) & 63;
+        const auto src = read(rn, width);
+        if (s == width - 1 && op != 1) {
+            if (op == 0) write(rd, signed_(src) >> constant(r, width));
+            else write(rd, unsigned_(src) >> constant(r, width));
+            return;
+        }
+
+        // A wrapping field moves the low s+1 bits up to position width-r.
+        // A non-wrapping field extracts bits r..s into the low bits.
+        const unsigned count = s < r ? s + 1 : s - r + 1;
+        const unsigned offset = s < r ? width - r : 0;
+        auto field = r && !offset ? factory.value(unsigned_(src) >> constant(r, width)) : src;
+        if (op == 0 && (count == 8 || count == 16 || count == 32)) {
+            field = factory.value(sign_extend(truncate(field, count), width));
+        } else {
+            field = factory.value(field & constant(lowMask(count), width));
+            if (op == 0) {
+                // Sign-extend a nonstandard width without inventing a C++ type.
+                const auto sign = constant(Bits(1) << (count - 1), width);
+                field = factory.value((field ^ sign) - sign);
+            }
+        }
+        if (offset) field = factory.value(field << constant(offset, width));
+        if (op == 1) {
+            const auto preserve = constant(~(lowMask(count) << offset), width);
+            field = factory.value((read(rd, width) & preserve) | field);
+        }
+        write(rd, std::move(field));
     }
 
     bool logical(bool immediate) const {
@@ -326,9 +387,12 @@ public:
                 write(rd, constant(op == 0 ? ~part : part, width));
             }
         } else if ((word & 0x1f800000) == 0x11000000) {
-            arithmetic(true);
+            const unsigned shift = (word & (1u << 22)) ? 12 : 0;
+            arithmetic(factory.value(constant(((word >> 10) & 4095) << shift, width)), true);
         } else if ((word & 0x1f200000) == 0x0b000000) {
-            arithmetic(false);
+            arithmetic(shifted((word >> 22) & 3, (word >> 10) & 63), false);
+        } else if ((word & 0x1fe00000) == 0x0b200000 && ((word >> 10) & 7) <= 4) {
+            arithmetic(extended(), true);
         } else if ((word & 0x1f000000) == 0x0a000000) {
             logical(false);
         } else if ((word & 0x1f800000) == 0x12000000 && logical(true)) {
@@ -343,25 +407,21 @@ public:
             }
         } else if ((word & 0x3fe00800) == 0x1a800000) {
             conditionalSelect();
-        } else if ((word & 0x7f800000) == 0x53000000 || (word & 0x7f800000) == 0x13000000) {
-            const unsigned r = (word >> 16) & 63;
-            const unsigned s = (word >> 10) & 63;
-            const auto src = read(rn, width);
-            if (s == width - 1) {
-                if (word & (1u << 30)) {
-                    write(rd, unsigned_(src) >> constant(r, width));
-                } else {
-                    write(rd, signed_(src) >> constant(r, width));
-                }
-            } else if (word & (1u << 30)) {
-                if (s < r) {
-                    write(rd, (src & constant(lowMask(s + 1), width)) << constant(width - r, width));
-                } else {
-                    write(rd, (unsigned_(src) >> constant(r, width)) & constant(lowMask(s - r + 1), width));
-                }
+        } else if ((word & 0x7fe0f000) == 0x1ac02000) {
+            variableShift();
+        } else if ((word & 0x7fa00000) == 0x13800000 && ((word >> 10) & 63) < width) {
+            // EXTR takes the low word from Rm. Equal operands encode ROR.
+            const unsigned shift = (word >> 10) & 63;
+            auto low = read(rm, width);
+            if (shift) {
+                write(rd, (unsigned_(low) >> constant(shift, width)) |
+                          (read(rn, width) << constant(width - shift, width)));
             } else {
-                append(std::make_unique<core::ir::InlineAssembly>());
+                write(rd, std::move(low));
             }
+        } else if ((word & 0x1f800000) == 0x13000000 && ((word >> 29) & 3) != 3 &&
+                   ((word >> 16) & 63) < width && ((word >> 10) & 63) < width) {
+            bitfield();
         } else if ((word & 0x3e000000) == 0x28000000 && memory(true, false)) {
             return;
         } else if ((word & 0x3f000000) == 0x39000000 && memory(false, true)) {
