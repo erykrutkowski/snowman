@@ -244,6 +244,11 @@ private:
         /*
          * http://www.delorie.com/djgpp/doc/coff/symtab.html
          */
+        const auto available = source_->size() - source_->pos();
+        if (available < 0 || fileHeader_.NumberOfSymbols > static_cast<quint64>(available) / sizeof(IMAGE_SYMBOL)) {
+            log_.warning(tr("Symbol table extends beyond the file."));
+            return;
+        }
         std::vector<IMAGE_SYMBOL> symbols(fileHeader_.NumberOfSymbols);
 
         if (!read(source_, *symbols.data(), fileHeader_.NumberOfSymbols)) {
@@ -257,17 +262,28 @@ private:
             return;
         }
 
-        QByteArray stringTable(4, 0);
-        stringTable.resize(stringTableSize);
-        if (!read(source_, stringTable.data()[4], stringTableSize - 4)) {
+        peByteOrder.convertFrom(stringTableSize);
+        if (stringTableSize < 4 || stringTableSize >= std::numeric_limits<int>::max() ||
+            source_->size() - source_->pos() < stringTableSize - 4) {
+            log_.warning(tr("Invalid COFF string table size."));
+            return;
+        }
+        QByteArray stringTable(stringTableSize, 0);
+        if (stringTableSize > 4 && !read(source_, stringTable.data()[4], stringTableSize - 4)) {
             log_.warning(tr("Cannot read the string table."));
             return;
         }
 
-        foreach (IMAGE_SYMBOL &symbol, symbols) {
-            peByteOrder.convertFrom(symbol.Type);
-            peByteOrder.convertFrom(symbol.Value);
-            peByteOrder.convertFrom(symbol.SectionNumber);
+        for (std::size_t i = 0; i < symbols.size(); ) {
+            const auto &symbol = symbols[i];
+            i += 1 + symbol.NumberOfAuxSymbols;
+            // An 18-byte record does not guarantee naturally aligned DWORDs.
+            auto typeCode = symbol.Type;
+            auto relative = symbol.Value;
+            auto number = symbol.SectionNumber;
+            peByteOrder.convertFrom(typeCode);
+            peByteOrder.convertFrom(relative);
+            peByteOrder.convertFrom(number);
 
             using core::image::Symbol;
             using core::image::SymbolType;
@@ -277,7 +293,7 @@ private:
              * Microsoft tools set this field to 0x20 (function) or 0x0 (not a function).
              * -- http://www.kishorekumar.net/pecoff_v8.1.htm
              */
-            if (symbol.Type == 0x20) {
+            if (typeCode == 0x20) {
                 type = SymbolType::FUNCTION;
             } else {
                 type = SymbolType::NOTYPE;
@@ -287,16 +303,18 @@ private:
             if (symbol.N.Name.Short) {
                 name = getAsciizString(symbol.N.ShortName);
             } else {
-                name = getAsciizString(stringTable, symbol.N.Name.Long);
+                auto offset = symbol.N.Name.Long;
+                peByteOrder.convertFrom(offset);
+                name = getAsciizString(stringTable, offset);
             }
 
-            auto value = symbol.Value;
+            ByteAddr value = relative;
             const core::image::Section *section = nullptr;
 
-            std::size_t sectionNumber = symbol.SectionNumber - 1;
+            std::size_t sectionNumber = number - 1;
             if (sectionNumber < image_->sections().size()) {
                 section = image_->sections()[sectionNumber];
-                value += section->addr();
+                value = static_cast<quint64>(section->addr()) + relative;
             }
 
             image_->addSymbol(std::make_unique<Symbol>(type, name, value, section));

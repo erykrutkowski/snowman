@@ -175,6 +175,23 @@ def check(binary, directory):
     path.write_bytes(pe()[:515])
     run(binary, "--print-sections", path, error=True)
 
+    # COFF has 18-byte records and a separate string table. The first
+    # function is in an odd record above 4 GiB. One auxiliary record follows.
+    symbols = pe()
+    struct.pack_into("<II", symbols, 140, len(symbols), 4)
+    record = "<8sIhHBB"
+    symbols += struct.pack(record, b"data", 0, 2, 0, 2, 0)
+    symbols += struct.pack(record, b"_Z3fooi", 0, 1, 0x20, 2, 1)
+    symbols += struct.pack(record, b"aux", 0, 1, 0, 2, 0)
+    symbols += struct.pack(record, struct.pack("<II", 0, 4), 4, 2, 0, 2, 0)
+    name = b"long_variable_name\0"
+    symbols += struct.pack("<I", len(name) + 4) + name
+    path.write_bytes(symbols)
+    description = run(binary, "--print-symbols", "--demangle", path)
+    assert "foo(int)" in description and "value = 0x140001000" in description, description
+    assert "long_variable_name" in description and "value = 0x140002004" in description, description
+    assert "aux" not in description, description
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
