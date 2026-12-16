@@ -1,18 +1,123 @@
-Snowman
-=======
+= Snowman
+:toc: macro
 
-http://derevenets.com/[Snowman] is a native code to C/C++ decompiler, supporting x86, AMD64, and ARM architectures.
-You can use it as a link:src/snowman[standalone GUI application], a link:src/nocode[command-line tool], an link:src/ida-plugin[IDA plug-in], a link:https://github.com/radare/radare2-pm/blob/master/db/r2snow[radare2] plug-in, an link:https://github.com/x64dbg/snowman[x64dbg plug-in], or a link:src/nc[library].
-Snowman is link:doc/licenses.asciidoc[free software].
+Snowman turns native machine code into C/C++-like pseudocode. Open a file in
+the Qt desktop application, use the `nocode` command line to export code and
+graphs, or link the analysis library in link:src/nc[NC].
 
-Use
----
-Clone the https://github.com/yegord/snowman[repository], follow the link:doc/build.asciidoc[build instructions], run the decompiler.
-Alternatively, download the http://derevenets.com/[prebuilt packages], unpack, and run.
+This independent recovery continues Yegor Derevenets's Snowman and the
+SmartDec authors' work. The original source archive matched all 1,032 files
+at commit `6fed71c`. The branch `recovered` continues its 730-commit history.
+The tag `recovered-20221208171505` marks the unmodified snapshot.
 
-Contribute
-----------
-We are not done yet.
-We want better generated code, even more convenient GUI, support for other architectures.
-Feel free to link:doc/todo.asciidoc[pick a problem], solve it, and send a link:https://github.com/yegord/snowman/pulls[pull request].
-Write to our link:http://lists.derevenets.com/mailman/listinfo/snowman[mailing list] if you have questions.
+* link:doc/recovery.md[Archive evidence and branch inventory]
+* link:doc/engineering.md[Improvements, research and author credits]
+* link:doc/github-fork.md[Publish a GitHub fork with the complete history]
+* link:doc/licenses.asciidoc[License and third-party notices]
+
+toc::[]
+
+== Build and run
+
+The tested Linux configuration uses a C++11 compiler, CMake, Ninja, Boost
+headers and Qt 5 Core and Widgets development files. Python 3.8 or later
+enables the generated test images. Run from the repository root.
+
+[source,sh]
+----
+cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNC_QT5=ON
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure
+build/nocode/nocode --help
+build/snowman/snowman
+----
+
+For a Qt Core-only command-line build, add `-DNC_BUILD_GUI=OFF` at
+configuration time. For experimental MIPS32 ELF support add
+`-DNC_ENABLE_MIPS=ON`. See link:doc/build.asciidoc[build options] and
+link:doc/tests.asciidoc[test data and reproducible comparisons].
+
+== Try the command line
+
+On a native x86-64 Linux build with Python and GCC or Clang, CTest creates
+small binaries from link:tests/fixtures[the included examples]. These commands
+work after the `corpus` test. For your own binary, replace the sample path.
+
+[source,sh]
+----
+tool=build/nocode/nocode
+samples=build/tests/corpus/O0
+"$tool" "$samples/folding.elf"
+"$tool" --print-symbols --demangle "$samples/classes.elf"
+"$tool" --print-sections --print-instructions "$samples/lanes.elf"
+"$tool" --print-cxx=build/control.cpp --print-ranges=build/control.ranges "$samples/control.elf"
+"$tool" --print-ir=build/ir.dot --print-cfg=build/cfg.dot --print-regions=build/regions.dot "$samples/control.elf"
+----
+
+The default output is pseudocode. An explicit print option selects just the
+requested outputs. Give each output its own filename, or use `-` for stdout.
+Use `--verbose` for progress on stderr. `--demangle` appends decoded C++ names
+where recognized and keeps the original symbols.
+
+=== Restrict decoding to addresses
+
+Addresses are hexadecimal virtual addresses, with or without a `0x` prefix.
+The start is included and the end excluded. Use `--from=401000 --to=401006`
+for one interval or repeat `--range=401000:401006 --range=401020:40102a`.
+Choose addresses from the actual instruction listing. Each interval must fit
+in one mapped section. Overlaps, reversed intervals and missing bounds are
+errors. Omitting other blocks or callees can change the recovered control flow.
+
+=== Map source back to instructions
+
+`--print-ranges` emits one space-separated triple per mapping. The first
+field is an instruction address in hexadecimal. The next two fields are
+decimal offsets into the accompanying pseudocode, counted from zero in UTF-16
+code units with an exclusive end. This matches Qt text positions. The output
+file itself is UTF-8. Spans can overlap or nest. One instruction can have
+many spans, and eliminated instructions may have none.
+
+[source,python]
+----
+from pathlib import Path
+source = Path("build/control.cpp").read_text(encoding="utf-8").encode("utf-16-le")
+for row in Path("build/control.ranges").read_text().splitlines():
+    address, first, last = row.split()
+    print(address, source[2*int(first):2*int(last)].decode("utf-16-le"))
+----
+
+== What changed
+
+* More precise arithmetic and register analysis folds known values while
+  retaining variable input bits. Common integer rotates, ENDBR function
+  entries and a subset of XMM moves and bitwise operations are recognized.
+* The printer handles nested arrays, pointers and callbacks. Integer
+  register reads can use shifts and casts in place of pointer arithmetic.
+* Sectionless ELF images retain zero-filled memory. PE file padding no
+  longer creates extra instructions. Address selection and source spans
+  work above 4 GiB.
+* The regenerated corpus compares selected recompiled functions with
+  their C and assembly originals at two optimization levels. Optional
+  tests cover historical inputs and several compiler targets.
+
+== Scope and limitations
+
+The main targets are x86, x86-64 and 32-bit ARM. The parsers cover ELF,
+Mach-O, PE and LE. Architecture and format combinations vary. Use `--help`
+to see the current build. The optional MIPS backend covers a subset of
+32-bit O32 ELF and ordinary delay slots. The link:src/ida-plugin[IDA plugin]
+is legacy source. The x64dbg integration is preserved separately on
+`archive/x64dbg/x64dbg-module`.
+
+Optimizers can erase parameters, types and control-flow structure.
+Generated code may still include assembly, inferred types, indirect calls
+and gotos. Inspect it alongside the original instructions before relying
+on it. Only a defined subset of test output is checked for recompilation.
+
+== Contributing
+
+Start changes from `recovered`. Include a small source example, compiler
+version and flags, the observed result and the expected behavior. Keep the
+archive refs frozen and credit the original author and commit for ports.
+Snowman as a whole is distributed under GPL version 3 or later. See the
+link:doc/licenses.asciidoc[original licensing information].

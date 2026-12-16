@@ -1,0 +1,238 @@
+# Engineering notes and credits
+
+The [recovery record](recovery.md) identifies every branch and tag used here.
+All short IDs below resolve locally in a full clone. Use `git show <id>` to
+inspect a change with its original authorship, and `git log --follow -- <path>`
+to trace a specific file. The reconstruction commits are adaptations and new
+work. The original objects remain reachable under `archive/`.
+
+## What came from each repository
+
+### SmartDec and Snowman
+
+The [SmartDec source](https://github.com/smartdec/smartdec) entered this
+history in Pavel Yushchenko's `0852409`. Its copyright notices credit
+Alexander Chernov, Katerina Troshina, Yegor Derevenets, Alexander Fokin,
+Sergey Levin and Leonid Tsvetkov. [Yegor Derevenets's Snowman](https://github.com/yegord/snowman)
+and its contributors supplied the decompilation pipeline, platform support,
+analysis library, desktop UI, command line and integration code.
+The [original license notices](licenses.asciidoc) apply, including the
+separate terms for bundled components.
+
+The ZIP commit `6fed71c` handles ELF files without section headers.
+The earlier Yegor commit `73fb965`, available on an additional branch of
+[PhoenixDigitalFX](https://github.com/PhoenixDigitalFX/snowman/tree/parse-elf-program-headers),
+also processes program headers when sections are present. We kept the
+later fallback so code described both ways is analyzed once. In `c485f2d`
+the parser distinguishes byte-backed load segments from zero-filled tails,
+checks file and address bounds and reads names in bounded chunks.
+
+### [AmesianX](https://github.com/AmesianX/snowman)
+
+* The `output-ranges` work of Fabian Freyer (`f3c0a0e`) and Yegor Derevenets
+  (`0e5d74b`) inspired `aef2249`. The GUI and command line share the logic
+  that finds an instruction for a syntax node. The CLI records spans while
+  printing, without constructing a GUI document. This keeps Qt Widgets
+  optional. The new text format is documented in the [README](../README.asciidoc).
+* Alexey Svirchevsky's LE loader and relocation work (`9da21b9`, `40a53d9`)
+  and the IDA byte-swap correction on `issue68` (`5309eb4`) already occur
+  in the recovered history. The `highlighting` experiment overlaps with
+  `78a6868`, `65bc90c` and `cd9edcd`, which supply stylesheet support and
+  the dark theme. The master merge `be02226` connects the empty yegord
+  root to an older checkout. That merge remains on its original branch.
+
+### [x64dbg](https://github.com/x64dbg/snowman)
+
+* Duncan Ogilvie (mrexodia / Mr. eXoDia) preserved breakpoints (`cfadae6`),
+  selected disjoint regions (`d955e92`) and checked byte-source bounds
+  (`96463a1`). These ideas inform `b6dfc7a`, `aef2249` and `369622b`.
+  Both INT3 encodings survive. A repeatable CLI range extends s0i37's
+  earlier `6b766ea` single-interval mode. The address lookup used by
+  GUI navigation now finds an instruction when the requested address is
+  inside its operand bytes.
+* The `master` and `margins-fix` histories are included. The two
+  `improvements` commits address TEST handling and initial search state.
+  The recovered line already contains the equivalent TEST patch
+  (`71e0fc8` and `a22a076`) and Yegor's search fixes (`79b026b`).
+* `x64dbg-module` also carries the Windows debugger integration
+  (`c03fcfa`) and Mattiwatti's application-local settings (`5f19db5`).
+  They depend on the plugin's host and deployment conventions. That
+  branch and its release tags are available separately. No Windows SDK
+  or live debugger is required for the standalone build.
+
+### [djaessel](https://github.com/djaessel/snowman)
+
+* Johandros's `6974e56` tackles misplaced brackets on array members.
+  In `987655b`, declarators are built from the type tree and the name,
+  so arrays of pointers, pointers to arrays, callbacks, nested arrays
+  and functions returning pointers retain their grouping. The same
+  change escapes embedded assembly and comment terminators and corrects
+  expression simplification.
+* Johandros's `645e2f6` motivated the XMM work in `b6dfc7a`. Scalar
+  MOVD/MOVQ transfers and packed register moves and logic are modeled
+  using integer bits. A vector register alone gives insufficient evidence
+  for a floating-point type. Unsupported packed memory operations and
+  floating arithmetic can remain visible as assembly.
+* The `classner` branch adds djaessel's ClassAnalyzer and GoToGo
+  (`0929325`, `7aea97c`). Its earlier fallback `ec435c2` documents a
+  crash. The integrated `--demangle` option in `aef2249` exposes the
+  existing demangler's evidence alongside raw symbols. Speculative class
+  declarations and goto rewriting remain on the experiment branch. The
+  `new_features` duplicate-argument heuristic (`fb3a905`) would lose a real
+  argument in calls like `add_pair(x, x)`. This has a regression fixture.
+  The small master ignore-file change required no port.
+
+### [Eveheeero](https://github.com/Eveheeero/snowman)
+
+`old` is the exact recovery anchor. The current master reorganizes the
+core, removes the build system and bundled components (`548c79f`,
+`019c253`) and records analysis notes in `Note.md`. Its dataflow walkthrough
+(`ee182d2`) helped focus the work on the transition from reaching definitions
+to value propagation. The reconstruction retains the complete build and
+tests that transition directly in `296410f` and `6636787`.
+
+### [SerHack](https://github.com/serhack/snowman)
+
+Despite a different root, the main tip differs from the recovered tree
+at only 14 paths. The most relevant surviving core change from `06cc951`
+through `cc1ee97` is an explicit conversion in `AbstractValue`. In
+`296410f` both signed and unsigned wrappers are explicit and callers
+select their interpretation. The build prefers Qt 5 and allows a Core-only
+configuration. Upstream notices remain in place. `2a18ffb` makes the issue
+tracker configurable and reports the active parsers and architectures.
+
+### [lsm](https://github.com/lsm/snowman)
+
+Lenar Safin's master is already in the base. The `delayslot` branch contains
+119 commits outside it. `cd02985` ports architecture, register, disassembly
+and calling convention work from Markus Gothe, markus and hlide
+(`8222daf`, `3bd2965`, `213cd7b`, `19bc302`). Yegor's Allegrex experiment
+(`1732a17`) is an additional reference for delayed control flow.
+
+Enable with `-DNC_ENABLE_MIPS=ON`. The backend accepts a subset of 32-bit
+O32 ELF in both byte orders. It reads fixed instruction fields so assembler
+aliases cannot silently change operand roles. It models integer operations,
+loads and stores, jumps, calls and ordinary branch slots. Branch conditions
+and indirect targets are captured before the slot runs. Missing slots,
+nested transfers, direct branches into slots and branch-likely forms are
+rejected. The prototype does not implement MIPS16, microMIPS, Release 6,
+N32/N64, the Allegrex extensions or general floating-point semantics. An
+unmodeled scalar instruction can still appear as inline assembly.
+
+## Research and new changes
+
+### Recover values before rendering expressions
+
+[Snowman's dataflow code](../src/nc/core/ir/dflow/AbstractValue.h) stores two
+masks, one for bits that may be zero and one for bits that may be one.
+For `((x & ~15UL) + 5UL) & 15UL`, all upper bits may vary. The low nibble
+is always five. Treating the whole sum as unknown misses that result.
+
+The new carry calculation in `296410f` uses the lowest and highest possible
+operands to bound each incoming carry, informed by
+[LLVM KnownBits](https://llvm.org/doxygen/KnownBits_8cpp_source.html).
+Unknown operand bits stay unknown. A bit with fixed operands can be folded
+when the carry agrees at both extremes. The operations use unsigned modular
+arithmetic. Signed and unsigned comparisons use their own bounds.
+Unsupported widths and undefined signed division stay conservative.
+
+A separate negative-shift bug lost the offset of AH in EAX. Loading
+`0x12345678` then reading AH yields `0x56`. The old output used two local
+integers and pointer accesses. The fixed output is `return 86;`. With an
+unknown input, `6636787` uses an unsigned shift and narrowing conversion
+for contained integer register fields. It combines a low write with its
+adjacent high zero only when both come from one instruction and describe
+one live integer. This avoids applying register layout assumptions to
+ordinary memory, pointers or unrelated stores.
+
+### Preserve machine behavior
+
+* `b6dfc7a` recognizes ENDBR32 and ENDBR64 and seeds function starts at
+  decoded entry points and function symbols. `1c411e5` represents constant
+  ROL/ROR using shifts, models carry and defined overflow, and leaves
+  register-count rotates as assembly. The GCC example `rotate_fields`
+  previously printed the rotate as inline assembly and returned the input.
+  It now emits `return rdi << 9 | rdi >> 55;` for that sample. See the
+  [Intel instruction reference](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf)
+  and [rotate count and flag rules](https://www.felixcloutier.com/x86/rcl:rcr:rol:ror).
+* The [MIPS32 instruction set](https://minnie.tuhs.org/CompArch/Resources/MD00086-2B-MIPS32BIS-AFP-02.50.pdf)
+  motivates the pre-slot capture tests. One fixture overwrites the return
+  register in the slot and another calculates the result there. UBSan
+  caught signed shifts while assembling ARM instruction bytes. `0f3cc2a`
+  corrects those byte operations in bundled Capstone for ARM and MIPS
+  and retains decoder mode and architecture across moves.
+* [ELF load segments](https://gabi.xinuos.com/elf/07-pheader.html) and
+  [PE section headers](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#section-table-section-headers)
+  distinguish memory extent from file content. The LLD PE example had six
+  code bytes in a 512-byte file block. Decoding the other 506 bytes created
+  a false function full of breakpoints. `4a28a3c` limits automatic decoding
+  to initialized, mapped bytes, retains zero-filled data and keeps 64-bit
+  relocation addresses. It preserves actual INT3 instructions within code.
+
+### Distinguish types, control flow and presentation
+
+[Retypd](https://arxiv.org/abs/1603.05495) treats type recovery as a
+constraint problem. The [Itanium C++ ABI](https://itanium-cxx-abi.github.io/cxx-abi/abi.html)
+explains why a mangled name can identify an overload while a virtual call
+can still have an uncertain target. The fixtures exercise overloads,
+templates and a vtable. A demangled method name alone cannot establish
+a class layout. The [C++ array](https://eel.is/c++draft/dcl.array) and
+[pointer](https://eel.is/c++draft/dcl.ptr) declarator rules motivate
+testing both `int32_t *p[4]` and `int32_t (*p)[4]`.
+
+[Phoenix](https://www.usenix.org/conference/usenixsecurity13/technical-sessions/presentation/schwartz)
+and [DREAM](https://net.cs.uni-bonn.de/fileadmin/ag/martini/Staff/yakdan/dream_ndss2015.pdf)
+explore how to recover structured control flow while preserving behavior.
+[SAILR](https://www.usenix.org/conference/usenixsecurity24/presentation/basque)
+connects compiler optimizations to avoidable gotos. The practical choice
+here was to keep Snowman's region analysis, preserve unresolved jumps,
+and compare loops, switches, tail calls and repeated arguments at two
+optimization levels. These algorithms are research references. No new
+general structuring or class-recovery engine is claimed.
+
+### Measure the limits
+
+Inspired by the behavioral comparison goal of
+[D-Helix](https://www.usenix.org/conference/usenixsecurity24/presentation/zou),
+`f418795` and `6636787` recompile a deliberately small, fixed subset of
+generated code and compare it with compiled originals. This is finite
+differential testing. It cannot prove equivalence. The C++ class and
+control-flow fixtures are structural checks. Indirect call targets, jump
+tables, exact types and optimized-away parameters can still be wrong or
+missing. See [running and extending tests](tests.asciidoc).
+
+Build changes in `04abb14` isolate the legacy
+[CMake policy override](https://cmake.org/cmake/help/latest/variable/CMAKE_POLICY_VERSION_MINIMUM.html)
+to bundled Capstone, use modern Boost discovery, remove obsolete standard
+library dependencies and support builds without Git metadata. `cbda2b6`
+adds optional Clang/LLD cross-format examples. Binaries and generated output
+stay in the build tree.
+
+## Historical comparison
+
+The last in-tree examples before the test repository split are still
+present at `d002259`. The optional test in `4118f56` exercises 45 of them
+without executing the input binaries. It exposed two additional problems
+under sanitizers. Empty ELF symbols could reach a demangler that allocates
+zero-length work arrays (`3ef10bd`). Packed COFF records placed some fields
+at unaligned offsets. `795f442` also handles auxiliary records, checks the
+string table and preserves the high bits of PE32+ symbol addresses.
+
+A local comparison used an unmodified `6fed71c` CLI and the recovered
+branch on x86-64 Linux. Both produced text on 44 inputs and rejected the
+intentionally invalid ELF. For the 64-bit GCD example, the old base case
+wrote two halves of a temporary using pointers. The recovery emits one
+assignment, `rax3 = static_cast<uint32_t>(edi);`, while retaining the
+recursive remainder calculation. Across this particular corpus, one run
+counted 12,226 occurrences of `reinterpret_cast<` in the old output and
+10,364 in the new output. The corresponding `static_cast<` counts were
+240 and 1,366. These counts describe the change in representation.
+They cannot tell whether a prototype, loop or data type is correct.
+
+The recovery was checked with GCC 13 on Linux, both in a Qt 5 Release
+build and in a CLI Debug build with address, leak and undefined-behavior
+sanitizers. GCC 13 and Clang 21 both passed the native fixture comparison
+at `-O0` and `-O2`. Clang 21 and LLD generated the cross-format inputs.
+The default build from an exported source tree has no dependency on Git.
+The GUI was compiled and linked. Interactive UI behavior and native
+Windows, macOS, Qt 4, IDA and debugger plugin builds remain unverified.

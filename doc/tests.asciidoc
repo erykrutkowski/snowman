@@ -1,83 +1,135 @@
-Snowman: Integration Tests
-==========================
-:toc:
-Yegor Derevenets <yegor.derevenets@gmail.com>
+= Testing and studying decompilation
 
-Introduction
-------------
-Snowman has some integration/regression tests. These tests consist in
-running the decompiler against some input files and checking its output
-against the reference output. Currently two kinds of comparisons are
-supported: comparisons against a reference file, using diff, and
-checking whether the output file contains strings matching given regular
-expression, using grep.
+== Running the suite
 
-Running tests consists of two steps: launching a Python tool that
-generates a Ninja build file containing the test commands, and starting
-Ninja that actually runs the decompiler and checks its output.
+Start with the link:build.asciidoc[build instructions]. All normal tests
+are local. CMake registers the tests supported by the selected configuration.
+Use Python 3.8 or later with assertions enabled. Use a fresh build directory
+when comparing configurations.
 
-Prerequisites
--------------
-To run the tests, you will need:
+[source,sh]
+----
+ctest --test-dir build -N
+ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure -R 'images|corpus'
+----
 
-    * http://python.org/[Python] >= 2.7
-    * https://martine.github.io/ninja/[Ninja]
+[cols="1,2,5",options="header"]
+|===
+|Test |Requirements |Checks
+|`dataflow` |C++ |All 6,561 pairs of four-bit ternary masks against concrete evaluation, plus shift, width and division boundaries.
+|`printer` |C++ |Nested arrays, pointers, callbacks, repeated arguments, comment and assembly escaping, and demangling.
+|`instructions` |C++ |Lookup at starts, interiors, gaps, boundaries and after removal.
+|`images` |Python |Deterministic ELF and PE images, x86 and both ARM byte orders, bounds, range mapping, PE padding, COFF names and relocations.
+|`mips` |Python, `NC_ENABLE_MIPS=ON` |Return values, pre-slot branch inputs, slot execution order, invalid transfers and unsupported ABI flags in both byte orders.
+|`corpus` |Python, native Linux x86-64 LP64, GCC or Clang |Compile included C, C++ and assembly at two optimization levels. Inspect symbols, source and spans. Recompile selected output and compare behavior.
+|`targets` |Python, `NC_TEST_LLVM_DIR` |Build four small foreign images from one C function. Check generated output without executing those images.
+|`historical` |Python, Git, `NC_TEST_HISTORY=ON` |Read 45 earlier examples directly from the original history, check completion and selected output properties.
+|===
 
-Running Tests
--------------
-1. link:build.asciidoc[Build the decompiler].
+== Inspect the generated corpus
 
-2. Clone the tests:
-+
--------------------------------------------------------
-git clone https://github.com/yegord/snowman-tests tests
--------------------------------------------------------
-+
-3. Create the Ninja build file:
-+
----------------------------------------------------------------
-tests/configure.py --decompiler build/nocode/nocode build/tests
----------------------------------------------------------------
-+
-Here we assume that the decompiler was built in the `build` directory.
-+
-4. Run the tests:
-+
----------------------------
-ninja -C build/tests -k 100
----------------------------
-+
-Here, `-k 100` specifies that Ninja should stop only after 100 tests
-fail. To run the decompiler only on the tests for which output checks
-are provided, add `check` target name to the above command line. To
-update correct outputs for all the tests, use `update` target.
+`tests/corpus.py` leaves `.elf`, `.asm`, `.sym`, `.cpp` and `.ranges` files
+in `build/tests/corpus/O0/` and `build/tests/corpus/O2/`. Rerunning the test
+regenerates these files. The ELF files are freestanding inputs for analysis.
+They have no normal process startup code. Do not launch them as programs.
 
-Adding Tests
-------------
-To add a test, you need to add a test input file to some directory where
-the `configure.py` will find it (read `configure.py` for the list of
-file patterns being looked for). Assuming you have saved the test input
-file as `tests/hand-made/100_my_test.exe`, you can put correct output
-for this test into `tests/hand-made/cookies/100_my_test.exe.stdout`. You
-can specify a list of regular expressions that the standard output must
-match in `tests/hand-made/cookies/100_my_test.exe.stdout.regexp`, one
-expression by line, lines starting starting with `#` are ignored. You
-can add checks on the stderr content in a similar way. You can specify
-the desired exit code of the decompiler in
-`tests/hand-made/cookies/100_my_test.exe.exitCode`. By default, 0 is
-expected.
+* link:../tests/fixtures/folding.c[folding.c] exercises masks, a bounded
+  comparison, rotation and unsigned arithmetic. A compiler can eliminate
+  an unused argument when it proves the result constant.
+* link:../tests/fixtures/lanes.S[lanes.S] checks a constant byte, a variable
+  byte, a one-bit dependency, a 32-bit write that clears upper bits and a
+  vector-register round trip.
+* link:../tests/fixtures/control.c[control.c] covers a record, a loop with
+  early exits, a sparse switch, a repeated argument and a quoted string.
+* link:../tests/fixtures/classes.cpp[classes.cpp] provides C++ overloads,
+  a template, virtual dispatch and a vtable. Inspect the raw and demangled
+  symbols side by side. These checks do not assume recovery of a class
+  definition or a correct prototype for every indirect call.
 
-[NOTE]
-Once you added or updated a test, you will need to rerun `configure.py`
-to update the Ninja build script.
+The test includes the generated `folding.cpp` and `lanes.cpp` unchanged
+in link:../tests/fixtures/compare.cpp[compare.cpp]. It links separately
+compiled reference functions under different names. At each optimization
+level seven input-dependent or argument-taking functions are compared
+on 81 boundary pairs and 4,096 deterministic pairs. Two constant functions
+are checked separately. Run this execution test only on the fixed, trusted
+repository fixtures. Keep arbitrary files out of the recompilation path.
 
-FAQ
----
-    * *Q:* Why not CTest?
+[source,sh]
+----
+diff -u build/tests/corpus/O0/folding.cpp build/tests/corpus/O2/folding.cpp
+build/nocode/nocode --print-symbols --demangle build/tests/corpus/O0/classes.elf
+build/nocode/nocode --print-ir=build/lanes.dot build/tests/corpus/O0/lanes.elf
+----
 
-    * *A:* It is really painful to write automatic generation of test
-      cases in CMake language.
+A difference in the first command is expected when a compiler removes
+parameters or changes the function order. To compare host compilers, run
+the generator twice with different output directories.
 
-//////////////////////////////
-# vim:set et sts=4 sw=4 tw=72:
-//////////////////////////////
+[source,sh]
+----
+python3 tests/corpus.py build/nocode/nocode gcc g++ build/tests/gcc
+python3 tests/corpus.py build/nocode/nocode clang clang++ build/tests/clang
+----
+
+== Optional cross-format inputs
+
+Point `NC_TEST_LLVM_DIR` to a directory containing `clang`, `ld.lld`,
+`ld64.lld` and `lld-link`, built with the ARM and x86 targets.
+No system headers, target runtime or external SDK is used. The four images
+and their disassembly and pseudocode stay under `build/tests/targets/`.
+
+[source,sh]
+----
+cmake -S src -B build -DNC_TEST_LLVM_DIR=/path/to/llvm/bin
+ctest --test-dir build -R targets -V
+----
+
+== Original test data
+
+Yegor Derevenets moved the examples out of this project in `58e3d4d`.
+The original integration-test instructions referred to a separate
+`yegord/snowman-tests` repository that was unavailable during recovery.
+The last in-tree set survives at `d002259`. It includes input binaries,
+some sources and historical reference outputs. The expected spelling
+of variables and types has changed since those references were written.
+
+[source,sh]
+----
+git ls-tree -r --name-only d002259 examples
+git show d002259:examples/src/002_gcd.c
+git show d002259:examples/cookies/002_gcd.stdout
+cmake -S src -B build -DNC_TEST_HISTORY=ON
+ctest --test-dir build -R historical -V
+----
+
+The script extracts only input blobs into temporary files. It never runs
+those binaries. It checks nonempty output for 44 valid inputs, selected
+facts for GCD and bit-precision examples, and rejection of the invalid ELF.
+It reports text counts for comparison. To compare two versions, pass both
+executables to `python3 tests/historical.py path/to/baseline/nocode build/nocode/nocode`.
+The number of casts or gotos alone does not measure correctness.
+For historical reference use `git show 6fed71c:doc/tests.asciidoc`.
+
+== Sanitizers
+
+The following example uses GCC on Linux in a full Git clone. Add the optional
+LLVM directory to include the foreign targets. The two large historical
+examples run much more slowly with instrumentation.
+
+[source,sh]
+----
+cmake -S src -B build-sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DNC_BUILD_GUI=OFF -DNC_QT5=ON -DNC_ENABLE_MIPS=ON \
+  -DNC_TEST_HISTORY=ON -DENABLE_SANITIZER=ON
+cmake --build build-sanitize --parallel 4
+UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-sanitize --output-on-failure
+----
+
+== Adding a regression
+
+Include the smallest input that preserves the behavior, compiler flags,
+expected result and a case that would fail if the simplification were too
+aggressive. Capture intermediate representations when a source-only check
+would hide the error. A reproducible fixture generator is preferable to a
+large opaque binary. Document any target-specific assumptions.
