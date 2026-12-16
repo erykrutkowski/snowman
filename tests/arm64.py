@@ -1,0 +1,71 @@
+"""Small A64 tests. Never execute the generated ELF or PE files."""
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+from images import elf, pe, run
+
+RET = 0xd65f03c0
+MOV42 = 0xd2800540
+MOV7 = 0xd28000e0
+START = 0x100002000
+
+
+def code(*words):
+    return struct.pack("<" + "I" * len(words), *words)
+
+
+def check(nocode, path):
+    def write(*words):
+        path.write_bytes(elf(code(*words), machine=183, address=START))
+
+    assert "aarch64" in run(nocode, "--help")
+    for words, result in [
+        ((MOV42, RET), "42"),
+        ((0x92800000, 0x2a0003e0, RET), "0xffffffff"),  # MOVN X0,0 then MOV W0,W0
+        ((0xd2800040, 0xaac007e0, RET), "1"),  # ORR with ROR
+        ((0x92800000, 0xd2800021, 0xeb01001f, 0x1a9fa7e0, RET), "1"),  # -1 < 1
+        ((0x92800000, 0xd2800021, 0xeb01001f, 0x1a9f27e0, RET), "0"),  # unsigned LO
+        ((0xd2800500, 0xd2800041, 0xa9bf07e0, 0xaa1f03e0, 0xaa1f03e1,
+          0xa8c107e0, 0x8b010000, RET), "42"),  # STP pre-index, LDP post-index
+        ((0x14000002, MOV7, MOV42, RET), "42"),  # B skips the first write
+    ]:
+        write(*words)
+        result_text = run(nocode, path)
+        assert f"return {result};" in result_text and "__asm__" not in result_text, (words, result_text)
+    write(0xb4000060, MOV42, RET, MOV7, RET)  # CBZ
+    output = run(nocode, path)
+    assert "if (" in output and "return 7;" in output and "return 42;" in output, output
+    write(0xf100141f, 0x54000062, MOV42, RET, MOV7, RET)  # CMP, B.HS
+    output = run(nocode, path)
+    assert "x0 >= 5" in output and "return 7;" in output and "return 42;" in output, output
+    write(0x1e212800, RET)  # FP arithmetic is outside the integer subset.
+    assert "fadd s0, s0, s1" in run(nocode, path)
+    write(0xffffffff, RET)
+    assert ".inst 0xffffffff" in run(nocode, path)
+    write(MOV42, RET)
+    listing = run(nocode, "--print-instructions", path)
+    assert "100002000:" in listing and "100002004:" in listing, listing
+    assert "0x0000000100002004" in run(nocode, "--print-ranges", path)
+    partial = f"--range={START + 1:x}:{START + 7:x}"
+    assert not run(nocode, "--print-instructions", partial, path)
+    for image in (elf(code(MOV42, RET), bits=32, machine=183, address=0x1000),
+                  elf(code(MOV42, RET), machine=183, endian=">")):
+        path.write_bytes(image)
+        run(nocode, "--print-sections", path, error=True)
+    for bits in (32, 64):
+        image = pe(bits=bits)
+        struct.pack_into("<H", image, 132, 0xaa64)
+        struct.pack_into("<I", image, 152 + (224 if bits == 32 else 240) + 8, 8)
+        image[512:520] = code(MOV42, RET)
+        path.write_bytes(image)
+        if bits == 32:
+            run(nocode, "--print-sections", path, error=True)
+        else:
+            assert "return 42;" in run(nocode, path)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        check(sys.argv[1], Path(tmp) / "sample")

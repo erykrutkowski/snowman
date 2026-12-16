@@ -43,3 +43,11 @@ if(NC_TEST_HISTORY AND Python3_EXECUTABLE)
     add_test(NAME historical COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/historical.py"
         $<TARGET_FILE:nocode>)
 endif()
+
+if(NC_ENABLE_ARM64 AND Python3_EXECUTABLE)
+    add_test(NAME arm64 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm64.py" $<TARGET_FILE:nocode>)
+    if(NC_TEST_LLVM_DIR AND NOT CMAKE_CROSSCOMPILING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND UNIX)
+        add_test(NAME arm64-corpus COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm64_corpus.py"
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm64")
+    endif()
+endif()
