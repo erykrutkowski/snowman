@@ -92,7 +92,13 @@ UnaryOperator::UnaryOperator(int operatorKind, std::unique_ptr<Term> operand, Sm
 
     switch (operatorKind) {
         case NOT: case NEGATION: case COUNT_LEADING_ZEROS:
+        case BIT_REVERSE: case BYTE_SWAP:
+        case BITS_TO_FLOAT: case FLOAT_TO_BITS:
+        case FLOAT_VALUE: case FLOAT_NEGATE: case FLOAT_ABS: case FLOAT_SQRT:
             assert(size == operand_->size());
+            break;
+        case FLOAT_CONVERT: case FLOAT_FROM_UNSIGNED: case FLOAT_FROM_SIGNED:
+            assert((size == 32 || size == 64) && (operand_->size() == 32 || operand_->size() == 64));
             break;
         case SIGN_EXTEND: case ZERO_EXTEND:
             assert(size > operand_->size());
@@ -131,6 +137,17 @@ void UnaryOperator::print(QTextStream &out) const {
         case COUNT_LEADING_ZEROS:
             out << "count_leading_zeros ";
             break;
+        case BYTE_SWAP: out << "byte_swap "; break;
+        case BIT_REVERSE: out << "bit_reverse "; break;
+        case FLOAT_VALUE: out << "float "; break;
+        case BITS_TO_FLOAT: out << "bits_to_float "; break;
+        case FLOAT_TO_BITS: out << "float_to_bits "; break;
+        case FLOAT_NEGATE: out << "fneg "; break;
+        case FLOAT_ABS: out << "fabs "; break;
+        case FLOAT_SQRT: out << "fsqrt "; break;
+        case FLOAT_CONVERT: out << "fcvt "; break;
+        case FLOAT_FROM_SIGNED: out << "scvtf "; break;
+        case FLOAT_FROM_UNSIGNED: out << "ucvtf "; break;
         default:
             unreachable();
             break;
@@ -147,6 +164,8 @@ BinaryOperator::BinaryOperator(int operatorKind, std::unique_ptr<Term> left, std
     switch (operatorKind) {
         case AND: case OR: case XOR:
         case ADD: case SUB: case MUL:
+        case SIGNED_MUL_HIGH: case UNSIGNED_MUL_HIGH:
+        case FLOAT_ADD: case FLOAT_SUB: case FLOAT_MUL: case FLOAT_DIV: case FLOAT_FMA:
         case SIGNED_DIV: case SIGNED_REM:
         case UNSIGNED_DIV: case UNSIGNED_REM:
             assert(left_->size() == right_->size());
@@ -158,6 +177,7 @@ BinaryOperator::BinaryOperator(int operatorKind, std::unique_ptr<Term> left, std
             break;
 
         case EQUAL:
+        case FLOAT_EQUAL: case FLOAT_LESS: case FLOAT_LESS_OR_EQUAL: case FLOAT_UNORDERED:
         case SIGNED_LESS: case SIGNED_LESS_OR_EQUAL:
         case UNSIGNED_LESS: case UNSIGNED_LESS_OR_EQUAL:
             assert(left_->size() == right_->size());
@@ -205,6 +225,8 @@ void BinaryOperator::print(QTextStream &out) const {
         case MUL:
             out << '*';
             break;
+        case SIGNED_MUL_HIGH: out << "smulh"; break;
+        case UNSIGNED_MUL_HIGH: out << "umulh"; break;
         case SIGNED_DIV:
             out << "(signed)/";
             break;
@@ -232,6 +254,15 @@ void BinaryOperator::print(QTextStream &out) const {
         case UNSIGNED_LESS_OR_EQUAL:
             out << "(unsigned)<=";
             break;
+        case FLOAT_ADD: out << "f+"; break;
+        case FLOAT_SUB: out << "f-"; break;
+        case FLOAT_MUL: out << "f*"; break;
+        case FLOAT_DIV: out << "f/"; break;
+        case FLOAT_FMA: out << "fused+"; break;
+        case FLOAT_EQUAL: out << "f=="; break;
+        case FLOAT_LESS: out << "f<"; break;
+        case FLOAT_LESS_OR_EQUAL: out << "f<="; break;
+        case FLOAT_UNORDERED: out << "unordered"; break;
         default:
             unreachable();
             break;

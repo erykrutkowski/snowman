@@ -65,7 +65,7 @@ private:
 
     std::unique_ptr<Expression> simplify(std::unique_ptr<Expression> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<BinaryOperator> node);
-    std::unique_ptr<CallOperator> simplify(std::unique_ptr<CallOperator> node);
+    std::unique_ptr<Expression> simplify(std::unique_ptr<CallOperator> node);
     std::unique_ptr<MemberAccessOperator> simplify(std::unique_ptr<MemberAccessOperator> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<Typecast> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<UnaryOperator> node);

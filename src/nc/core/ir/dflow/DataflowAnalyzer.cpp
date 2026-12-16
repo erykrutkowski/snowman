@@ -188,6 +188,9 @@ void DataflowAnalyzer::execute(const Statement *statement, ReachingDefinitions &
                 case Term::WRITE:
                     handleWrite(touch->term(), computeMemoryLocation(touch->term(), definitions), definitions);
                     break;
+                case Term::KILL:
+                    handleKill(computeMemoryLocation(touch->term(), definitions), definitions);
+                    break;
                 default:
                     unreachable();
             }
@@ -545,6 +548,33 @@ AbstractValue DataflowAnalyzer::apply(const UnaryOperator *unary, const Abstract
             return ~a;
         case UnaryOperator::NEGATION:
             return -a;
+        case UnaryOperator::BIT_REVERSE:
+        case UnaryOperator::BYTE_SWAP: {
+            // Reverse both possibility masks, retaining partially known bits.
+            const int step = unary->operatorKind() == UnaryOperator::BYTE_SWAP ? 8 : 1;
+            auto reverse = [&](ConstantValue bits) {
+                ConstantValue result = 0;
+                for (int i = 0; i < unary->size(); i += step) {
+                    result = (result << step) | (bits & bitMask<ConstantValue>(step));
+                    bits >>= step;
+                }
+                return result;
+            };
+            return AbstractValue(unary->size(), reverse(a.zeroBits()), reverse(a.oneBits()));
+        }
+        // Keep transfers live so even a standalone FMOV constant retains
+        // its scalar type during signature recovery.
+        case UnaryOperator::FLOAT_VALUE:
+        case UnaryOperator::BITS_TO_FLOAT:
+        case UnaryOperator::FLOAT_TO_BITS:
+        case UnaryOperator::FLOAT_NEGATE:
+        case UnaryOperator::FLOAT_ABS:
+        case UnaryOperator::FLOAT_SQRT:
+        case UnaryOperator::FLOAT_CONVERT:
+        case UnaryOperator::FLOAT_FROM_SIGNED:
+        case UnaryOperator::FLOAT_FROM_UNSIGNED:
+            // Host rounding and NaN handling need not match the target.
+            return AbstractValue(unary->size(), -1, -1);
         case UnaryOperator::COUNT_LEADING_ZEROS: {
             if (!a.isConcrete()) return AbstractValue(unary->size(), -1, -1);
             auto bits = a.asConcrete().value();
@@ -569,6 +599,18 @@ AbstractValue DataflowAnalyzer::apply(const UnaryOperator *unary, const Abstract
 
 AbstractValue DataflowAnalyzer::apply(const BinaryOperator *binary, const AbstractValue &a, const AbstractValue &b) {
     switch (binary->operatorKind()) {
+        case BinaryOperator::SIGNED_MUL_HIGH:
+        case BinaryOperator::UNSIGNED_MUL_HIGH:
+        case BinaryOperator::FLOAT_ADD:
+        case BinaryOperator::FLOAT_SUB:
+        case BinaryOperator::FLOAT_MUL:
+        case BinaryOperator::FLOAT_DIV:
+        case BinaryOperator::FLOAT_FMA:
+        case BinaryOperator::FLOAT_EQUAL:
+        case BinaryOperator::FLOAT_LESS:
+        case BinaryOperator::FLOAT_LESS_OR_EQUAL:
+        case BinaryOperator::FLOAT_UNORDERED:
+            return AbstractValue(binary->size(), -1, -1);
         case BinaryOperator::AND:
             return a & b;
         case BinaryOperator::OR:

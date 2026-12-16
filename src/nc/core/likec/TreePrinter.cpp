@@ -3,6 +3,11 @@
 
 #include "TreePrinter.h"
 
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+
 #include <QStringList>
 
 #include <nc/common/Foreach.h>
@@ -21,6 +26,7 @@
 #include "DoWhile.h"
 #include "Expression.h"
 #include "ExpressionStatement.h"
+#include "FloatingConstant.h"
 #include "FunctionDefinition.h"
 #include "Goto.h"
 #include "If.h"
@@ -72,6 +78,7 @@ int getPrecedence(const Expression *node) {
         case Expression::FUNCTION_IDENTIFIER:
             return 0;
         case Expression::INTEGER_CONSTANT:
+        case Expression::FLOATING_CONSTANT:
             return 0;
         case Expression::LABEL_IDENTIFIER:
             return 0;
@@ -318,6 +325,32 @@ void TreePrinter::doPrint(const Expression *node) {
         case Expression::INTEGER_CONSTANT:
             doPrint(node->as<IntegerConstant>());
             break;
+        case Expression::FLOATING_CONSTANT: {
+            const auto bits = node->as<FloatingConstant>()->bits();
+            const bool single = bits.size() == 32;
+            double value;
+            if (single) {
+                const std::uint32_t raw = bits.value();
+                float v;
+                std::memcpy(&v, &raw, sizeof(v));
+                value = v;
+            } else {
+                const std::uint64_t raw = bits.value();
+                std::memcpy(&value, &raw, sizeof(value));
+            }
+            if (!std::isfinite(value)) {
+                out_ << (single ? "std::bit_cast<float>(uint32_t{0x" : "std::bit_cast<double>(uint64_t{0x")
+                     << QString::number(bits.value(), 16) << "})";
+                break;
+            }
+            const int digits = single ? std::numeric_limits<float>::max_digits10 : std::numeric_limits<double>::max_digits10;
+            auto text = QString::number(std::fabs(value), 'g', digits);
+            if (!text.contains('.') && !text.contains('e')) text += QLatin1String(".0");
+            if (single) text += QLatin1Char('f');
+            if (std::signbit(value)) out_ << "(-" << text << ')';
+            else out_ << text;
+            break;
+        }
         case Expression::LABEL_IDENTIFIER:
             doPrint(node->as<LabelIdentifier>());
             break;

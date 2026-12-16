@@ -109,7 +109,9 @@ void IntegerType::print(QTextStream &out) const {
 }
 
 void FloatType::print(QTextStream &out) const {
-    out << "float" << size();
+    if (size() == 32) out << "float";
+    else if (size() == 64) out << "double";
+    else out << "float" << size();
 }
 
 void PointerType::print(QTextStream &out) const {

@@ -12,6 +12,7 @@
 #include "Expression.h"
 #include "ExpressionStatement.h"
 #include "FunctionDefinition.h"
+#include "FunctionPointerType.h"
 #include "Goto.h"
 #include "If.h"
 #include "IntegerConstant.h"
@@ -104,6 +105,7 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Expression> nod
         case Expression::FUNCTION_IDENTIFIER:
             return node;
         case Expression::INTEGER_CONSTANT:
+        case Expression::FLOATING_CONSTANT:
             return node;
         case Expression::LABEL_IDENTIFIER:
             return node;
@@ -207,7 +209,7 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
                     }
                     auto shift = offset->as<BinaryOperator>();
                     if (shift && shift->operatorKind() == BinaryOperator::SHL &&
-                        pointerType->pointeeType()->isInteger() &&
+                        pointerType->pointeeType()->isArithmetic() &&
                         typeCalculator_.getType(shift->left().get())->size() == pointerType->size()) {
                         auto bits = shift->right()->as<IntegerConstant>();
                         if (bits && bits->value().value() > 0 && bits->value().value() <= 3 &&
@@ -298,6 +300,22 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
             // Only a zero argument can have as many leading zeros as bits.
             if (node->operatorKind() == BinaryOperator::SHR) {
                 auto amount = node->right()->as<IntegerConstant>();
+                // High-half extracts must multiply at full width. A 64-bit
+                // IR constant can print as a plain 32-bit literal, which
+                // otherwise makes (word * literal) >> 32 undefined in C++.
+                auto product = node->left()->as<BinaryOperator>();
+                if (amount && product && product->operatorKind() == BinaryOperator::MUL) {
+                    auto wide = typeCalculator_.getType(product)->as<IntegerType>();
+                    auto widen = [&](std::unique_ptr<Expression> &factor, const Expression *other) {
+                        auto input = typeCalculator_.getType(factor.get())->as<IntegerType>();
+                        if (wide && input && other->is<IntegerConstant>() && input->size() < wide->size() &&
+                            amount->value().value() >= static_cast<ConstantValue>(input->size())) {
+                            factor = std::make_unique<Typecast>(Typecast::STATIC_CAST, wide, std::move(factor));
+                        }
+                    };
+                    widen(product->left(), product->right().get());
+                    widen(product->right(), product->left().get());
+                }
                 auto cast = node->left()->as<Typecast>();
                 auto call = cast ? cast->operand()->as<CallOperator>() : nullptr;
                 auto name = call ? call->callee()->as<UndeclaredIdentifier>() : nullptr;
@@ -484,9 +502,35 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
     return node;
 }
 
-std::unique_ptr<CallOperator> Simplifier::simplify(std::unique_ptr<CallOperator> node) {
+std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<CallOperator> node) {
     node->callee() = simplify(std::move(node->callee()));
     node->arguments() = simplify(std::move(node->arguments()));
+    // RBIT followed by CLZ counts trailing zeroes, including a zero input.
+    // Fold only a direct composition, preserving the width selected by RBIT.
+    auto outer = node->callee()->as<UndeclaredIdentifier>();
+    // Cancel an exact round trip through a stack slot. The original and
+    // final types must agree, including the precision and signedness.
+    if (outer && node->arguments().size() == 1 && QString(outer->name()).startsWith(QLatin1String("std::bit_cast<"))) {
+        auto nested = node->arguments()[0]->as<CallOperator>();
+        auto inner = nested ? nested->callee()->as<UndeclaredIdentifier>() : nullptr;
+        if (inner && nested->arguments().size() == 1 && QString(inner->name()).startsWith(QLatin1String("std::bit_cast<")) &&
+            typeCalculator_.getType(node.get()) == typeCalculator_.getType(nested->arguments()[0].get())) {
+            return std::move(nested->arguments()[0]);
+        }
+    }
+    if (outer && outer->name() == QLatin1String("std::countl_zero") && node->arguments().size() == 1) {
+        auto reverse = node->arguments()[0]->as<CallOperator>();
+        auto inner = reverse ? reverse->callee()->as<UndeclaredIdentifier>() : nullptr;
+        if (inner && reverse->arguments().size() == 1 &&
+            (inner->name() == QLatin1String("__builtin_bitreverse32") ||
+             inner->name() == QLatin1String("__builtin_bitreverse64"))) {
+            auto word = typeCalculator_.getType(reverse);
+            auto argument = std::make_unique<Typecast>(Typecast::STATIC_CAST, word, std::move(reverse->arguments()[0]));
+            node->callee() = std::make_unique<UndeclaredIdentifier>(QLatin1String("std::countr_zero"),
+                std::make_unique<FunctionPointerType>(typeCalculator_.tree().pointerSize(), typeCalculator_.getType(node.get())));
+            node->arguments()[0] = simplify(std::move(argument));
+        }
+    }
     return node;
 }
 
@@ -518,6 +562,15 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
                 (binary->operatorKind() == BinaryOperator::ADD || binary->operatorKind() == BinaryOperator::SUB ||
                  binary->operatorKind() == BinaryOperator::MUL)) {
                 narrowUnsigned(binary->left());
+                if (binary->operatorKind() == BinaryOperator::SUB) {
+                    // A multiply-subtract following a word divide also
+                    // needs modular arithmetic inside the product.
+                    auto product = binary->right()->as<BinaryOperator>();
+                    if (product && product->operatorKind() == BinaryOperator::MUL && right == source) {
+                        narrowUnsigned(product->left());
+                        narrowUnsigned(product->right());
+                    }
+                }
             }
         } else if (auto unary = node->operand()->as<UnaryOperator>()) {
             if (unary->operatorKind() == UnaryOperator::NEGATION) narrowUnsigned(unary->operand());
@@ -567,7 +620,10 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
         if (auto typecast = node->operand()->as<Typecast>()) {
             auto operandType = typeCalculator_.getType(typecast->operand().get());
 
-            if (typecast->type()->isScalar() &&
+            // Same-size integer conversions still select the sign of a
+            // subsequent conversion to floating point (SCVTF vs UCVTF).
+            if (!node->type()->isFloat() && !typecast->type()->isFloat() && !operandType->isFloat() &&
+                typecast->type()->isScalar() &&
                 operandType->isScalar() &&
                 node->type()->size() == typecast->type()->size() &&
                 typecast->type()->size() == operandType->size())
@@ -624,6 +680,9 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<UnaryOperator> 
             node->operand() = simplifyBooleanExpression(std::move(node->operand()));
 
             if (auto binary = node->operand()->as<BinaryOperator>()) {
+                // With NaNs, !(a < b) and a >= b have different truth tables.
+                if (typeCalculator_.getType(binary->left().get())->isFloat() ||
+                    typeCalculator_.getType(binary->right().get())->isFloat()) break;
                 switch (binary->operatorKind()) {
                     case BinaryOperator::EQ:
                         binary->setOperatorKind(BinaryOperator::NEQ);

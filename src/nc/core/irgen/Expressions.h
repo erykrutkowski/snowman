@@ -996,6 +996,12 @@ protected:
         return std::make_unique<ir::Halt>();
     }
 
+    template<class E>
+    std::unique_ptr<ir::Statement> doCreateStatement(KillStatement<E> &statement) const {
+        computeSize(statement.expression(), 0);
+        return std::make_unique<ir::Touch>(createTerm(statement.expression()), ir::Term::KILL);
+    }
+
     /**
      * \param statement                Jump statement to create IR statement from.
      * \returns                        Newly created ir statement for the given statement.

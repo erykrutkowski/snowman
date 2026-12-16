@@ -47,6 +47,7 @@
 #include <nc/core/likec/If.h>
 #include <nc/core/likec/InlineAssembly.h>
 #include <nc/core/likec/IntegerConstant.h>
+#include <nc/core/likec/FloatingConstant.h>
 #include <nc/core/likec/LabelIdentifier.h>
 #include <nc/core/likec/MemberAccessOperator.h>
 #include <nc/core/likec/Return.h>
@@ -325,6 +326,12 @@ void expand(InspectorItem *item, const core::likec::Expression *expression) {
             auto identifier = expression->as<core::likec::FunctionIdentifier>();
             item->addComment(tr("Function Identifier"));
             item->addChild(tr("declaration"), identifier->declaration());
+            break;
+        }
+        case core::likec::Expression::FLOATING_CONSTANT: {
+            auto constant = expression->as<core::likec::FloatingConstant>();
+            item->addComment(tr("Floating-point Constant"));
+            item->addChild(tr("bits = 0x%1").arg(constant->bits().value(), 0, 16));
             break;
         }
         case core::likec::Expression::INTEGER_CONSTANT: {

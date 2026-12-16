@@ -58,7 +58,8 @@ public:
         TYPECAST,               ///< (t)a.
         UNARY_OPERATOR,         ///< Unary operator.
         VARIABLE_IDENTIFIER,    ///< Identifier of a variable.
-        UNDECLARED_IDENTIFIER   ///< An identifier never declared.
+        UNDECLARED_IDENTIFIER,  ///< An identifier never declared.
+        FLOATING_CONSTANT       ///< Floating-point constant.
     };
 
     /**

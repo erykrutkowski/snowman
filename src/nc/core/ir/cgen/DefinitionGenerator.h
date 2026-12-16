@@ -38,6 +38,7 @@ class SizedValue;
 namespace core {
 
 namespace likec {
+    class CallOperator;
     class Block;
     class Expression;
     class LabelDeclaration;
@@ -308,7 +309,7 @@ private:
      * \return Valid pointer to a LikeC call expression calling an intrinsic
      *         with the given name and return type without arguments.
      */
-    std::unique_ptr<likec::Expression> makeIntrinsicCall(QLatin1String name, const likec::Type *returnType);
+    std::unique_ptr<likec::CallOperator> makeIntrinsicCall(QLatin1String name, const likec::Type *returnType);
 
     /**
      * Creates an integer constant with given value from given term.

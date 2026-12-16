@@ -75,6 +75,7 @@
 #include <nc/core/likec/If.h>
 #include <nc/core/likec/InlineAssembly.h>
 #include <nc/core/likec/IntegerConstant.h>
+#include <nc/core/likec/FloatingConstant.h>
 #include <nc/core/likec/LabelIdentifier.h>
 #include <nc/core/likec/LabelStatement.h>
 #include <nc/core/likec/Return.h>
@@ -877,13 +878,63 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
     std::unique_ptr<likec::Expression> operand(makeExpression(unary->operand()));
 
     switch (unary->operatorKind()) {
+        case UnaryOperator::FLOAT_VALUE:
+            return operand;
+        case UnaryOperator::BITS_TO_FLOAT: {
+            if (parent().types().getType(unary)->isInteger()) return operand;
+            auto type = tree().makeFloatType(unary->size());
+            const auto &bits = dataflow_.getValue(unary->operand())->abstractValue();
+            if (bits.isConcrete()) return std::make_unique<likec::FloatingConstant>(bits.asConcrete(), type);
+            auto call = makeIntrinsicCall(QLatin1String(unary->size() == 32 ?
+                "std::bit_cast<float>" : "std::bit_cast<double>"), type);
+            call->addArgument(std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                tree().makeIntegerType(unary->size(), true), std::move(operand)));
+            return call;
+        }
+        case UnaryOperator::FLOAT_TO_BITS: {
+            auto call = makeIntrinsicCall(QLatin1String(unary->size() == 32 ?
+                "std::bit_cast<uint32_t>" : "std::bit_cast<uint64_t>"), tree().makeIntegerType(unary->size(), true));
+            call->addArgument(std::move(operand));
+            return call;
+        }
+        case UnaryOperator::FLOAT_NEGATE:
+            return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::NEGATION, std::move(operand));
+        case UnaryOperator::FLOAT_SQRT:
+        case UnaryOperator::FLOAT_ABS: {
+            auto call = makeIntrinsicCall(QLatin1String(unary->operatorKind() == UnaryOperator::FLOAT_SQRT ?
+                                          "std::sqrt" : "std::fabs"), tree().makeFloatType(unary->size()));
+            call->addArgument(std::move(operand));
+            return call;
+        }
+        case UnaryOperator::FLOAT_FROM_SIGNED:
+        case UnaryOperator::FLOAT_FROM_UNSIGNED:
+        case UnaryOperator::FLOAT_CONVERT: {
+            if (unary->operatorKind() != UnaryOperator::FLOAT_CONVERT) {
+                auto input = tree().makeIntegerType(unary->operand()->size(),
+                    unary->operatorKind() == UnaryOperator::FLOAT_FROM_UNSIGNED);
+                operand = std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, input, std::move(operand));
+            }
+            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                tree().makeFloatType(unary->size()), std::move(operand));
+        }
+        case UnaryOperator::BIT_REVERSE:
+        case UnaryOperator::BYTE_SWAP: {
+            const char *name;
+            if (unary->operatorKind() == UnaryOperator::BIT_REVERSE) {
+                name = unary->size() == 64 ? "__builtin_bitreverse64" : "__builtin_bitreverse32";
+            } else {
+                name = unary->size() == 64 ? "__builtin_bswap64" :
+                       unary->size() == 32 ? "__builtin_bswap32" : "__builtin_bswap16";
+            }
+            auto call = makeIntrinsicCall(QLatin1String(name), tree().makeIntegerType(unary->size(), true));
+            call->addArgument(std::move(operand));
+            return call;
+        }
         case UnaryOperator::COUNT_LEADING_ZEROS: {
             // C++20 defines the zero case and selects the width from the
             // unsigned input. The library function itself returns int.
             auto word = tree().makeIntegerType(unary->size(), true);
-            auto call = std::make_unique<likec::CallOperator>(std::make_unique<likec::UndeclaredIdentifier>(
-                QLatin1String("std::countl_zero"),
-                std::make_unique<likec::FunctionPointerType>(tree().pointerSize(), tree().makeIntegerType(32, false))));
+            auto call = makeIntrinsicCall(QLatin1String("std::countl_zero"), tree().makeIntegerType(32, false));
             call->addArgument(std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
                                                               word, std::move(operand)));
             return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, word, std::move(call));
@@ -933,6 +984,16 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
 }
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const BinaryOperator *binary) {
+    if (binary->operatorKind() == BinaryOperator::FLOAT_FMA) {
+        auto product = binary->left()->asBinaryOperator();
+        assert(product && product->operatorKind() == BinaryOperator::FLOAT_MUL);
+        auto call = makeIntrinsicCall(QLatin1String("std::fma"), tree().makeFloatType(binary->size()));
+        call->addArgument(makeExpression(product->left()));
+        call->addArgument(makeExpression(product->right()));
+        call->addArgument(makeExpression(binary->right()));
+        return call;
+    }
+
     const types::Type *leftType = parent().types().getType(binary->left());
     const types::Type *rightType = parent().types().getType(binary->right());
 
@@ -940,6 +1001,26 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
     std::unique_ptr<likec::Expression> right(makeExpression(binary->right()));
 
     switch (binary->operatorKind()) {
+        case BinaryOperator::FLOAT_ADD:
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ADD, std::move(left), std::move(right));
+        case BinaryOperator::FLOAT_SUB:
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::SUB, std::move(left), std::move(right));
+        case BinaryOperator::FLOAT_MUL:
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::MUL, std::move(left), std::move(right));
+        case BinaryOperator::FLOAT_DIV:
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::DIV, std::move(left), std::move(right));
+        case BinaryOperator::FLOAT_EQUAL:
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::EQ, std::move(left), std::move(right));
+        case BinaryOperator::FLOAT_LESS:
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::LT, std::move(left), std::move(right));
+        case BinaryOperator::FLOAT_LESS_OR_EQUAL:
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::LEQ, std::move(left), std::move(right));
+        case BinaryOperator::FLOAT_UNORDERED: {
+            auto call = makeIntrinsicCall(QLatin1String("std::isunordered"), tree().makeIntegerType(1, true));
+            call->addArgument(std::move(left));
+            call->addArgument(std::move(right));
+            return call;
+        }
         case BinaryOperator::AND:
             return std::make_unique<likec::BinaryOperator>(
                 likec::BinaryOperator::BITWISE_AND,
@@ -1029,6 +1110,21 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                                                   tree().makeIntegerType(rightType->size(), rightType->isUnsigned()),
                                                   std::move(right)));
 
+        case BinaryOperator::SIGNED_MUL_HIGH:
+        case BinaryOperator::UNSIGNED_MUL_HIGH: {
+            // Only the generated expression needs double precision. Keep
+            // both IR operands and the result within Snowman's word size.
+            const bool uns = binary->operatorKind() == BinaryOperator::UNSIGNED_MUL_HIGH;
+            auto word = tree().makeIntegerType(binary->size(), uns);
+            auto wide = tree().makeIntegerType(2 * binary->size(), uns);
+            auto product = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::MUL,
+                std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, wide,
+                    std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, word, std::move(left))),
+                std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, word, std::move(right)));
+            auto high = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::SHR, std::move(product),
+                std::make_unique<likec::IntegerConstant>(binary->size(), tree().makeIntegerType(32, false)));
+            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, word, std::move(high));
+        }
         case BinaryOperator::SIGNED_DIV:
             return std::make_unique<likec::BinaryOperator>(
                 likec::BinaryOperator::DIV,
@@ -1122,7 +1218,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const I
     return makeIntrinsicCall(QLatin1String("__intrinsic"), parent().makeType(parent().types().getType(intrinsic)));
 }
 
-std::unique_ptr<likec::Expression> DefinitionGenerator::makeIntrinsicCall(QLatin1String name,
+std::unique_ptr<likec::CallOperator> DefinitionGenerator::makeIntrinsicCall(QLatin1String name,
                                                                           const likec::Type *returnType) {
     return std::make_unique<likec::CallOperator>(std::make_unique<likec::UndeclaredIdentifier>(
         name, std::make_unique<likec::FunctionPointerType>(parent().tree().pointerSize(), returnType)));
@@ -1130,6 +1226,9 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeIntrinsicCall(QLatin
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term *term, const SizedValue &value) {
     const types::Type *type = parent().types().getType(term);
+    if (type->isFloat() && !type->isInteger() && (value.size() == 32 || value.size() == 64)) {
+        return std::make_unique<likec::FloatingConstant>(value, tree().makeFloatType(value.size()));
+    }
 
 #ifdef NC_PREFER_FUNCTIONS_TO_CONSTANTS
     if (auto section = parent().image().getSectionContainingAddress(value.value())) {
