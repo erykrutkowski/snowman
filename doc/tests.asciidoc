@@ -5,7 +5,8 @@
 Start with the link:build.asciidoc[build instructions]. All normal tests
 are local. CMake registers the tests supported by the selected configuration.
 Use Python 3.8 or later with assertions enabled. Use a fresh build directory
-when comparing configurations.
+when comparing configurations. The C++ checks run in Release and Debug.
+The Python image tests stop with a diagnostic if assertions are disabled.
 
 [source,sh]
 ----
@@ -20,6 +21,7 @@ ctest --test-dir build --output-on-failure -R 'images|corpus'
 |`dataflow` |C++ |All 6,561 pairs of four-bit ternary masks against concrete evaluation, plus shift, width and division boundaries.
 |`printer` |C++ |Nested arrays, pointers, callbacks, repeated arguments, comment and assembly escaping, and demangling.
 |`instructions` |C++ |Lookup at starts, interiors, gaps, boundaries and after removal.
+|`architectures` |Python |Compare the registered targets with the build configuration. Decompile a flat function returning 42 for each target, then check invalid inputs and address bounds.
 |`images` |Python |Deterministic ELF and PE images, x86 and both ARM byte orders, bounds, range mapping, PE padding, COFF names and relocations.
 |`arm64` |Python, `NC_ENABLE_ARM64=ON` |W and X registers, flags, stack pairs, branches, alignment, unsupported words and image classes.
 |`arm64-corpus` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang C++ on Unix |Cross-compile C to AArch64 ELF, recompile the resulting pseudocode and compare it with reference functions on the host.
@@ -89,7 +91,10 @@ ctest --test-dir build -R targets -V
 
 With `NC_ENABLE_ARM64=ON`, the target test also emits ELF64, Mach-O and
 PE32+ ARM64 inputs. See link:arm64.md[ARM64 testing] for the independent
-comparison of the generated arithmetic and stack code with C functions.
+comparison of the generated arithmetic, conditional and stack code with C
+functions. Sanitizer builds also run the recompiled AArch64 pseudocode
+under UBSan. To check a packaged binary against all eight targets, run
+`python3 tests/architectures.py /path/to/bin/nocode`.
 
 == Original test data
 

@@ -10,6 +10,11 @@ SmartDec authors' work. The original source archive matched all 1,032 files
 at commit `6fed71c`. The branch `recovered` continues its 730-commit history.
 The tag `recovered-20221208171505` marks the unmodified snapshot.
 
+Download the https://github.com/erykrutkowski/snowman/releases[release packages]
+or follow the build instructions below. The Linux x86-64 package includes
+the desktop application and CLI with all eight input architectures enabled.
+See the link:doc/release.md[release notes and runtime requirements].
+
 * link:AUTHORS.md[Original authors and contributors]
 * link:doc/recovery.md[Archive evidence and branch inventory]
 * link:doc/engineering.md[Improvements, research and author credits]
@@ -29,24 +34,25 @@ enables the generated test images. Run from the repository root.
 cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNC_QT5=ON
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
+build/nocode/nocode --version
 build/nocode/nocode --help
 build/snowman/snowman
 ----
 
 For a Qt Core-only command-line build, add `-DNC_BUILD_GUI=OFF` at
-configuration time. The experimental ARM64 and MIPS backends are independent.
-Use `-DNC_ENABLE_ARM64=ON` for AArch64 and `-DNC_ENABLE_MIPS=ON` for
-MIPS32 ELF. See link:doc/build.asciidoc[build options] and
+configuration time. New builds enable all targets. To omit an experimental
+backend, use `-DNC_ENABLE_ARM64=OFF` or `-DNC_ENABLE_MIPS=OFF`.
+See link:doc/build.asciidoc[build options] and
 link:doc/tests.asciidoc[test data and reproducible comparisons].
 
-=== Enable ARM64
+=== Upgrade an existing build
 
 [source,sh]
 ----
-cmake -S src -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DNC_QT5=ON -DNC_ENABLE_ARM64=ON
-cmake --build build-arm64 --parallel 4
-ctest --test-dir build-arm64 --output-on-failure
-build-arm64/nocode/nocode --help
+cmake -S src -B build -DNC_ENABLE_ARM64=ON -DNC_ENABLE_MIPS=ON
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure -R architectures
+build/nocode/nocode --help
 ----
 
 The architecture list should include `aarch64`. This experimental backend
@@ -75,6 +81,23 @@ The default output is pseudocode. An explicit print option selects just the
 requested outputs. Give each output its own filename, or use `-` for stdout.
 Use `--verbose` for progress on stderr. `--demangle` appends decoded C++ names
 where recognized and keeps the original symbols.
+
+=== Read a flat code file
+
+For code without executable headers, use `--raw=ARCH` with exactly one
+file. The CLI treats the bytes as a single code section and uses its first
+address as the entry point. The hexadecimal `--base` defaults to zero.
+This example builds a four-byte 8086 function that returns 42.
+
+[source,sh]
+----
+python3 -c 'from pathlib import Path; Path("build/answer.bin").write_bytes(bytes.fromhex("b8 2a 00 c3"))'
+build/nocode/nocode --raw=8086 --base=100 build/answer.bin
+----
+
+The other target names are `i386`, `x86-64`, `arm-le`, `arm-be`, `aarch64`,
+`mips-le` and `mips-be`. Select the byte order and architecture explicitly.
+Raw input supplies no symbols, relocations or operating system metadata.
 
 === Restrict decoding to addresses
 
@@ -121,7 +144,7 @@ for row in Path("build/control.ranges").read_text().splitlines():
 
 The main targets are x86, x86-64 and 32-bit ARM. The parsers cover ELF,
 Mach-O, PE and LE. Architecture and format combinations vary. Use `--help`
-to see the current build. ARM64 is opt-in. The optional MIPS backend covers a subset of
+to see the current build. ARM64 and MIPS remain experimental. MIPS covers a subset of
 32-bit O32 ELF and ordinary delay slots. The link:src/ida-plugin[IDA plugin]
 is legacy source. The x64dbg integration is preserved separately on
 `archive/x64dbg/x64dbg-module`.

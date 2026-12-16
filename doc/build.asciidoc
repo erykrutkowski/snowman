@@ -13,7 +13,8 @@ On Debian-based systems the usual package names are `build-essential`,
 `cmake`, `ninja-build`, `libboost-dev`, `qtbase5-dev` and `python3`.
 Python 3.8 or later enables the generated fixtures. Git is needed to
 check history and run the optional historical tests. A source archive
-without Git metadata builds with the version string `recovered-source`.
+without Git metadata reads its version from link:../VERSION[VERSION].
+Use `nocode --version` to check the resulting binary.
 
 Run from the root of the checkout.
 
@@ -38,8 +39,8 @@ the installation prefixes of Qt and Boost if discovery fails.
 |CMake variable |Default |Effect
 |`NC_BUILD_GUI` |ON |Build the desktop application and GUI library. OFF allows a Qt 5 Core-only build.
 |`NC_QT5` |Detected |Prefer Qt 5. The Qt 4 fallback is legacy.
-|`NC_ENABLE_ARM64` |OFF |Enable experimental link:arm64.md[AArch64 integer decompilation].
-|`NC_ENABLE_MIPS` |OFF |Enable the experimental O32 MIPS32 ELF backend.
+|`NC_ENABLE_ARM64` |ON |Enable experimental link:arm64.md[AArch64 integer decompilation].
+|`NC_ENABLE_MIPS` |ON |Enable the experimental O32 MIPS32 backend in both byte orders.
 |`BUILD_TESTING` |ON |Build the C++ tests and register CTest checks.
 |`NC_TEST_HISTORY` |OFF |Run the 45 historical inputs in a full Git checkout.
 |`NC_TEST_LLVM_DIR` |Empty |Directory of the optional Clang and LLD executables.
@@ -62,6 +63,23 @@ The convenience target `make check` configures the default Ninja tree,
 builds and runs CTest. To customize it, use e.g.
 `make check BUILD_DIR=build-cli CMAKE_FLAGS="-DNC_QT5=ON -DNC_BUILD_GUI=OFF"`.
 Set `CMAKE_BUILD_PARALLEL_LEVEL` to limit parallelism.
+
+== Package a Linux release
+
+On Linux x86-64, use a clean checkout of the annotated tag in
+`VERSION`, CMake 3.20 or newer, GNU tar, readelf and Python 3.8 or
+newer. Reconfigure in a fresh build directory after tagging. The packager
+installs both applications into temporary storage, verifies the version
+and all eight targets, and writes the binary archive, source archive and
+SHA-256 checksums to a new directory.
+
+[source,sh]
+----
+cmake -S src -B build-package -G Ninja -DCMAKE_BUILD_TYPE=Release -DNC_QT5=ON
+cmake --build build-package --parallel 4
+ctest --test-dir build-package --output-on-failure
+python3 tools/package_linux.py build-package build-package/dist
+----
 
 == Earlier platforms and plugins
 

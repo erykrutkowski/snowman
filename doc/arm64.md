@@ -32,17 +32,18 @@ instruction assembly and logical-immediate decoding.
   the link address and SP identifies stack arguments. Platform-specific
   calling conventions can differ.
 * MOVZ/MOVN/MOVK, ADR/ADRP, common arithmetic and logical operations,
-  condition flags, selected shifts and bit-field operations, integer
+  condition flags, variable shifts, rotates, EXTR, signed and unsigned
+  bit-field operations, extended register arithmetic, integer
   multiply-add/subtract, common loads and stores including indexed pairs,
   direct and register branches and calls, CBZ/CBNZ, TBZ/TBNZ, conditional
-  branches, CSET and ordinary returns.
+  branches, CSEL, CSINC, CSINV, CSNEG, their aliases and ordinary returns.
 * Unmodeled instructions retain their assembly text. An undecodable
   aligned word is displayed as `.inst` with its raw value. A short
   trailing fragment is skipped.
 
 This is a partial backend. It does not reconstruct floating-point,
 NEON/SVE, pointer authentication, general atomics, exception handling,
-complex aggregate arguments, all address modes or all conditional selects.
+complex aggregate arguments, all address modes or conditional compares.
 Big-endian and ILP32 AArch64 ELF files are rejected. The loader does not
 provide full platform relocation or dynamic linking semantics. Inline
 assembly can affect registers and memory in ways the analysis cannot
@@ -50,7 +51,7 @@ propagate. Inspect affected functions alongside the instruction listing.
 
 ## Reproduce the tests
 
-From the checkout, configure the optional backend and the path to Clang
+Fresh builds include ARM64. For the cross-compiled cases, set the path to Clang
 and LLD. Leave out `NC_TEST_LLVM_DIR` to run the hand-encoded tests alone.
 
 ```sh
@@ -69,10 +70,10 @@ branches, unknown words, alignment and invalid image classes.
 AArch64 files with a known return value of 42.
 
 The [differential test](../tests/arm64_corpus.py) cross-compiles
-[seven C functions](../tests/fixtures/arm64.c) to AArch64 ELF at `-O0`
+[24 C functions](../tests/fixtures/arm64.c) to AArch64 ELF at `-O0`
 and `-O2`. It recompiles unedited pseudocode on the build host and
 [compares it](../tests/fixtures/compare_arm64.cpp) with the original C
-on that same host. Six functions are checked across 81 boundary pairs
+on that same host. The 23 argument-taking functions use 196 boundary pairs
 and 4,096 deterministic input pairs at each optimization level. One
 constant function is checked separately. For example, the original
 expression `(x >> 8) & 255` became a single UBFX instruction at `-O2`,
