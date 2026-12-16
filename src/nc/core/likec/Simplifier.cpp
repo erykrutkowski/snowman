@@ -472,7 +472,11 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
     }
 
     const auto *operandType = typeCalculator_.getType(node->operand().get());
-    if (node->type() == operandType) {
+    // Comparisons already produce zero or one in C++. A zero extension
+    // should not introduce an intermediate, nonstandard uint1_t cast.
+    if (node->type() == operandType ||
+        (node->type() == typeCalculator_.tree().makeIntegerType(1, true) &&
+         operandType->isInteger() && operandType->size() == 1 && node->operand()->is<BinaryOperator>())) {
         return std::move(node->operand());
     }
     if (node->castKind() == Typecast::REINTERPRET_CAST && node->type()->isInteger() && operandType->isInteger()) {

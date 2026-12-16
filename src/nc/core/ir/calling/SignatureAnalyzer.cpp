@@ -359,7 +359,8 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUndefinedUses(const Function *
      * to be used for passing an argument.
      */
     foreach (auto call, nc::find(function2calls_, function)) {
-        const auto &callArguments = nc::find(id2arguments_, getCalleeId(call, dataflow));
+        const auto calleeId = getCalleeId(call, dataflow);
+        const auto &callArguments = nc::find(id2arguments_, calleeId);
         if (callArguments.empty()) {
             continue;
         }
