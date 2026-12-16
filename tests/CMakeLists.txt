@@ -37,3 +37,9 @@ if(NC_TEST_LLVM_DIR AND Python3_EXECUTABLE)
     add_test(NAME targets COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/targets.py"
         $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/targets")
 endif()
+
+option(NC_TEST_HISTORY "Read historical examples from a full Git checkout" OFF)
+if(NC_TEST_HISTORY AND Python3_EXECUTABLE)
+    add_test(NAME historical COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/historical.py"
+        $<TARGET_FILE:nocode>)
+endif()
