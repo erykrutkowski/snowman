@@ -61,3 +61,12 @@ if(NC_ENABLE_ARM64 AND Python3_EXECUTABLE)
             $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
     endif()
 endif()
+
+if(NC_BUILD_GUI AND NC_QT5 AND Python3_EXECUTABLE AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+        AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(test-gui gui.cpp)
+    target_link_libraries(test-gui nc-gui)
+    add_test(NAME gui COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gui.py"
+        $<TARGET_FILE:nocode> $<TARGET_FILE:snowman> $<TARGET_FILE:test-gui>)
+    set_tests_properties(gui PROPERTIES TIMEOUT 75)
+endif()
