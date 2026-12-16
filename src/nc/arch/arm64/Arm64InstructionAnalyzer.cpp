@@ -112,20 +112,20 @@ class Lifter {
         }
     }
 
-    void signAndZero(const TermExpression &result) const {
-        append[regizter(Registers::nf()) ^= signed_(result) < constant(0)];
-        append[regizter(Registers::zf()) ^= result == constant(0)];
+    void signAndZero(const Block &out, const TermExpression &result) const {
+        out[regizter(Registers::nf()) ^= signed_(result) < constant(0)];
+        out[regizter(Registers::zf()) ^= result == constant(0)];
     }
 
     // As in the x86 lifter, keep derived comparisons alongside the flags.
     // SUBS can express them directly without a potentially overflowing
     // subtraction in the generated C++. Other flag writers must refresh them.
-    void comparisonsFromFlags() const {
+    void comparisonsFromFlags(const Block &out) const {
         const auto z = regizter(Registers::zf());
         const auto less = regizter(Registers::less());
-        append[less ^= regizter(Registers::nf()) ^ regizter(Registers::vf())];
-        append[regizter(Registers::less_equal()) ^= less | z];
-        append[regizter(Registers::below_equal()) ^= ~regizter(Registers::cf()) | z];
+        out[less ^= regizter(Registers::nf()) ^ regizter(Registers::vf())];
+        out[regizter(Registers::less_equal()) ^= less | z];
+        out[regizter(Registers::below_equal()) ^= ~regizter(Registers::cf()) | z];
     }
 
     TermExpression extended() const {
@@ -141,29 +141,105 @@ class Lifter {
         return amount ? factory.value(value << constant(amount, width)) : std::move(value);
     }
 
+    void setFlags(const Block &out, const TermExpression &left, const TermExpression &right,
+                  const TermExpression &result, bool sub) const {
+        // CMN with a positive immediate is a comparison with its negative.
+        // Zero has different carry and INT_MIN has different overflow.
+        if (!sub && right.term()->asConstant()) {
+            const auto imm = right.term()->asConstant()->value().value();
+            if (imm && imm < (Bits(1) << (width - 1))) {
+                setFlags(out, left, factory.value(constant(-imm, width)), result, true);
+                return;
+            }
+        }
+        if (sub) {
+            out[regizter(Registers::nf()) ^= signed_(result) < constant(0)];
+            out[regizter(Registers::zf()) ^= left == right];
+            out[regizter(Registers::cf()) ^= ~(unsigned_(left) < right)];
+            out[regizter(Registers::vf()) ^= (signed_(left) < right) ^ regizter(Registers::nf())];
+            out[regizter(Registers::less()) ^= signed_(left) < right];
+            out[regizter(Registers::less_equal()) ^= signed_(left) <= right];
+            out[regizter(Registers::below_equal()) ^= unsigned_(left) <= right];
+        } else {
+            signAndZero(out, result);
+            out[regizter(Registers::cf()) ^= unsigned_(result) < left];
+            out[regizter(Registers::vf()) ^= signed_((left ^ result) & (right ^ result)) < constant(0)];
+            comparisonsFromFlags(out);
+        }
+    }
+
     void arithmetic(TermExpression right, bool allowStack) const {
         const bool sub = word & (1u << 30);
         const bool flags = word & (1u << 29);
         auto left = read(rn, width, allowStack);
         auto result = sub ? factory.value(left - right) : factory.value(left + right);
-        if (flags) {
-            // Derive flags before overwriting either input, including CMP/CMN.
-            if (sub) {
-                append[regizter(Registers::nf()) ^= signed_(result) < constant(0)];
-                append[regizter(Registers::zf()) ^= left == right];
-                append[regizter(Registers::cf()) ^= ~(unsigned_(left) < right)];
-                append[regizter(Registers::vf()) ^= (signed_(left) < right) ^ regizter(Registers::nf())];
-                append[regizter(Registers::less()) ^= signed_(left) < right];
-                append[regizter(Registers::less_equal()) ^= signed_(left) <= right];
-                append[regizter(Registers::below_equal()) ^= unsigned_(left) <= right];
-            } else {
-                signAndZero(result);
-                append[regizter(Registers::cf()) ^= unsigned_(result) < left];
-                append[regizter(Registers::vf()) ^= signed_((left ^ result) & (right ^ result)) < constant(0)];
-                comparisonsFromFlags();
-            }
-        }
+        if (flags) setFlags(append, left, right, result, sub);
         write(rd, std::move(result), allowStack && !flags);
+    }
+
+    void conditionalCompare() {
+        // CCMP/CCMN read the old flags before setting either a fresh
+        // comparison or the four literal NZCV bits. No GPR is written.
+        const bool sub = word & (1u << 30);
+        const auto left = read(rn, width);
+        const auto right = (word & (1u << 11)) ? factory.value(constant(rm, width)) : read(rm, width);
+        const auto result = sub ? factory.value(left - right) : factory.value(left + right);
+        Block yes(factory, program->createBasicBlock(), instruction);
+        Block no(factory, program->createBasicBlock(), instruction);
+        auto *next = program->createBasicBlock(pc + 4);
+        append[jump(condition((word >> 12) & 15), yes.basicBlock(), no.basicBlock())];
+        setFlags(yes, left, right, result, sub);
+        yes[jump(next)];
+        no[regizter(Registers::nf()) ^= constant((word >> 3) & 1, 1)];
+        no[regizter(Registers::zf()) ^= constant((word >> 2) & 1, 1)];
+        no[regizter(Registers::cf()) ^= constant((word >> 1) & 1, 1)];
+        no[regizter(Registers::vf()) ^= constant(word & 1, 1)];
+        comparisonsFromFlags(no);
+        no[jump(next)];
+    }
+
+    void multiplyLong() const {
+        // W operands widen independently, then the X accumulator is
+        // added or subtracted modulo 2^64. Ra == 31 gives the MUL aliases.
+        const bool uns = word & (1u << 23);
+        auto widen = [&](unsigned index) {
+            auto value = read(index, 32);
+            return uns ? factory.value(zero_extend(value, 64)) : factory.value(sign_extend(value, 64));
+        };
+        auto product = widen(rn) * widen(rm);
+        auto accumulator = read((word >> 10) & 31, 64);
+        if (word & (1u << 15)) write(rd, accumulator - product);
+        else write(rd, accumulator + product);
+    }
+
+    void divide() {
+        if (rd == 31) return;
+        const auto dividend = read(rn, width);
+        const auto divisor = read(rm, width);
+        const bool isSigned = word & (1u << 10);
+        const auto zero = constant(0, width);
+        // Guard both cases that are undefined in C++ but specified by A64.
+        // Each path writes once, so Rd may overlap either operand.
+        auto *next = program->createBasicBlock(pc + 4);
+        Block byZero(factory, program->createBasicBlock(), instruction);
+        Block normal(factory, program->createBasicBlock(), instruction);
+        writeTo(byZero, rd, zero);
+        byZero[jump(next)];
+        if (isSigned) {
+            const auto minimum = constant(Bits(1) << (width - 1), width);
+            Block nonzero(factory, program->createBasicBlock(), instruction);
+            Block overflow(factory, program->createBasicBlock(), instruction);
+            append[jump(divisor == zero, byZero.basicBlock(), nonzero.basicBlock())];
+            nonzero[jump((dividend == minimum) & (divisor == constant(lowMask(width), width)),
+                         overflow.basicBlock(), normal.basicBlock())];
+            writeTo(overflow, rd, minimum);
+            overflow[jump(next)];
+            writeTo(normal, rd, signed_(dividend) / divisor);
+        } else {
+            append[jump(divisor == zero, byZero.basicBlock(), normal.basicBlock())];
+            writeTo(normal, rd, unsigned_(dividend) / divisor);
+        }
+        normal[jump(next)];
     }
 
     void variableShift() const {
@@ -230,10 +306,10 @@ class Lifter {
         auto result = operation == 1 ? factory.value(left | right) :
                       operation == 2 ? factory.value(left ^ right) : factory.value(left & right);
         if (operation == 3) {
-            signAndZero(result);
+            signAndZero(append, result);
             append[regizter(Registers::cf()) ^= constant(0, 1)];
             append[regizter(Registers::vf()) ^= constant(0, 1)];
-            comparisonsFromFlags();
+            comparisonsFromFlags(append);
         }
         write(rd, std::move(result), immediate && operation != 3);
         return true;
@@ -301,23 +377,43 @@ class Lifter {
         no[jump(next)];
     }
 
-    bool memory(bool pair, bool scaled) const {
+    enum class Addressing { Pair, Scaled, Unscaled, Register };
+
+    bool memory(Addressing form) const {
+        const bool pair = form == Addressing::Pair;
+        const bool scaled = form == Addressing::Scaled;
+        const bool indexed = form == Addressing::Register;
         const unsigned operation = (word >> 22) & 3;
         const unsigned mode = pair ? (word >> 23) & 3 : scaled ? 2 : (word >> 10) & 3;
         const unsigned second = (word >> 10) & 31;
         const unsigned size = pair ? (word >> 31 ? 64 : 32) : 8u << (word >> 30);
         const bool load = pair ? (operation & 1) : operation != 0;
         const bool update = mode == 1 || mode == 3;
-        if (pair && (word & (1u << 30))) return false; // LDPSW or reserved
-        if (!pair && !scaled && mode == 2) return false; // unprivileged transfer
+        const bool signedPair = pair && (word & (1u << 30));
+        if (signedPair && (!load || size != 32 || mode == 0)) return false;
+        if (form == Addressing::Unscaled && mode == 2) return false; // unprivileged transfer
+        if (indexed && !(word & (1u << 14))) return false; // reserved extension
         if (!pair && operation >= 2 && size == 64) return false; // prefetch
         if (load && (rd == 31 || (pair && (second == 31 || second == rd)))) return false;
         if (rn != 31 && (update || (load && pair)) && (rn == rd || (pair && rn == second))) return false;
 
-        const auto offset = pair ? signedField((word >> 15) & 127, 7) * (size / 8) :
+        const auto offset = indexed ? 0 : pair ? signedField((word >> 15) & 127, 7) * (size / 8) :
                             scaled ? std::int64_t((word >> 10) & 4095) * (size / 8) :
                                      signedField((word >> 12) & 511, 9);
-        const auto base = read(rn, 64, true);
+        auto base = read(rn, 64, true);
+        if (indexed) {
+            // UXTW/SXTW extend Wm before scaling. LSL/SXTX use all of Xm.
+            const bool narrow = !(word & (1u << 13));
+            auto index = read(rm, narrow ? 32 : 64);
+            if (narrow) {
+                index = word & (1u << 15) ? factory.value(sign_extend(index, 64))
+                                          : factory.value(zero_extend(index, 64));
+            }
+            if ((word & (1u << 12)) && size > 8) {
+                index = factory.value(index << constant(word >> 30, 64));
+            }
+            base = factory.value(base + index);
+        }
         auto transfer = [&](unsigned reg, std::int64_t delta) {
             auto address = base + constant(delta, 64);
             if (!load) {
@@ -327,6 +423,8 @@ class Lifter {
                 } else {
                     append[dereference(address, size) ^= source];
                 }
+            } else if (signedPair) {
+                write(reg, sign_extend(dereference(address, 32), 64));
             } else if (!pair && operation >= 2) {
                 write(reg, sign_extend(dereference(address, size), operation == 2 ? 64 : 32));
             } else {
@@ -405,8 +503,16 @@ public:
             } else {
                 write(rd, addend + product);
             }
+        } else if ((word & 0xff600000) == 0x9b200000) {
+            multiplyLong();
+        } else if ((word & 0x3fe00410) == 0x3a400000) {
+            conditionalCompare();
         } else if ((word & 0x3fe00800) == 0x1a800000) {
             conditionalSelect();
+        } else if ((word & 0x7fe0f800) == 0x1ac00800) {
+            divide();
+        } else if ((word & 0x7ffffc00) == 0x5ac01000) {
+            write(rd, count_leading_zeros(read(rn, width)));
         } else if ((word & 0x7fe0f000) == 0x1ac02000) {
             variableShift();
         } else if ((word & 0x7fa00000) == 0x13800000 && ((word >> 10) & 63) < width) {
@@ -422,11 +528,18 @@ public:
         } else if ((word & 0x1f800000) == 0x13000000 && ((word >> 29) & 3) != 3 &&
                    ((word >> 16) & 63) < width && ((word >> 10) & 63) < width) {
             bitfield();
-        } else if ((word & 0x3e000000) == 0x28000000 && memory(true, false)) {
+        } else if ((word & 0x3f000000) == 0x18000000 && (word >> 30) != 3 && rd != 31) {
+            // Integer PC-relative LDR and LDRSW. Leave PRFM and SIMD opaque.
+            const auto address = constant(pc + signedField((word >> 5) & 0x7ffff, 19) * 4, 64);
+            if (word >> 31) write(rd, sign_extend(dereference(address, 32), 64));
+            else write(rd, dereference(address, word & (1u << 30) ? 64 : 32));
+        } else if ((word & 0x3f200c00) == 0x38200800 && memory(Addressing::Register)) {
             return;
-        } else if ((word & 0x3f000000) == 0x39000000 && memory(false, true)) {
+        } else if ((word & 0x3e000000) == 0x28000000 && memory(Addressing::Pair)) {
             return;
-        } else if ((word & 0x3f200000) == 0x38000000 && memory(false, false)) {
+        } else if ((word & 0x3f000000) == 0x39000000 && memory(Addressing::Scaled)) {
+            return;
+        } else if ((word & 0x3f200000) == 0x38000000 && memory(Addressing::Unscaled)) {
             return;
         } else {
             append(std::make_unique<core::ir::InlineAssembly>());

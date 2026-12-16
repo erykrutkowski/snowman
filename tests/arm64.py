@@ -23,6 +23,14 @@ def check(nocode, path):
     assert "aarch64" in run(nocode, "--help")
     for words, result in [
         ((MOV42, RET), "42"),
+        ((MOV42, 0x5ac01000, RET), "26"),  # CLZ W0, W0
+        ((0xdac013e0, RET), "64"),  # CLZ X0, XZR
+        ((MOV7, 0x52800041, 0x9b210000, RET), "21"),  # SMADDL with Rd == Ra
+        ((MOV7, 0x52800041, 0x9ba18000, RET), "-7"),  # UMSUBL with Rd == Ra
+        ((MOV42, 0x52800041, 0xb8215be0, 0xb9400be0, RET), "42"),  # STR UXTW #2
+        ((MOV42, 0x52800041, 0xf9000be0, 0xf8617be0, RET), "42"),  # LDR LSL #3
+        ((0x92800000, 0x52800041, 0x38216be0, 0x38a1cbe0, RET), "-1"),  # STRB, LDRSB
+        ((0x92800000, 0x52800041, 0x290107e0, 0x694107e0, RET), "-1"),  # LDPSW
         ((0x92800000, 0x2a0003e0, RET), "0xffffffff"),  # MOVN X0,0 then MOV W0,W0
         ((0xd2800040, 0xaac007e0, RET), "1"),  # ORR with ROR
         ((0x92800000, 0xd2800021, 0xeb01001f, 0x1a9fa7e0, RET), "1"),  # -1 < 1
@@ -59,6 +67,9 @@ def check(nocode, path):
     assert "x0 >= 5" in output and "return 7;" in output and "return 42;" in output, output
     write(0x1e212800, RET)  # FP arithmetic is outside the integer subset.
     assert "fadd s0, s0, s1" in run(nocode, path)
+    write(0xf8a16800, 0xfc627820, RET)  # PRFM and vector memory are not integer loads.
+    output = run(nocode, path)
+    assert "prfm " in output and "ldr d0," in output, output
     write(0xffffffff, RET)
     assert ".inst 0xffffffff" in run(nocode, path)
     write(MOV42, RET)
