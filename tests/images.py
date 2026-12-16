@@ -71,6 +71,8 @@ def run(binary, *args, error=False):
 
 
 def check(binary, directory):
+    version = run(binary, "--version").strip()
+    assert version.startswith("nocode ") and "Version: " + version[7:] + "\n" in run(binary, "--help"), version
     path = directory / "fixture.elf"
     # mov eax, 42 / ret, two unused bytes, mov eax, 7 / ret
     code = bytes.fromhex("b8 2a 00 00 00 c3 90 90 b8 07 00 00 00 c3")

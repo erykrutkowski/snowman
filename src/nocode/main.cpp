@@ -199,6 +199,7 @@ void help() {
          << '\n'
          << "Options:" << '\n'
          << "  --help, -h                  Produce this help message and quit." << '\n'
+         << "  --version                   Print the build version and quit." << '\n'
          << "  --verbose, -v               Print progress information to stderr." << '\n'
          << "  --print-sections[=FILE]     Print information about sections of the executable file." << '\n'
          << "  --print-symbols[=FILE]      Print the symbols from the executable file." << '\n'
@@ -263,6 +264,9 @@ int main(int argc, char *argv[]) {
             QString arg = args[i];
             if (arg == "--help" || arg == "-h") {
                 help();
+                return 0;
+            } else if (arg == "--version") {
+                qout << "nocode " << nc::branding().applicationVersion() << '\n';
                 return 0;
             } else if (arg == "--verbose" || arg == "-v") {
                 verbose = true;
