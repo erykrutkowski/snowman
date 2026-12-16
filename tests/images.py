@@ -7,6 +7,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+if not __debug__:
+    raise RuntimeError("The test suite requires Python assertions. Remove -O and PYTHONOPTIMIZE.")
+
 
 def elf(code, *, bits=64, machine=62, address=0x100001000, endian="<", tail=0, flags=5,
         file_size=None, machine_flags=0):

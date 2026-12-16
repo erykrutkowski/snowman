@@ -3,7 +3,7 @@
 
 #include <nc/core/ir/dflow/AbstractValue.h>
 
-#include <cassert>
+#include "Check.h"
 #include <climits>
 #include <vector>
 
@@ -35,9 +35,9 @@ struct Expected {
 
     void check(const AbstractValue &value, int width) const {
         const auto mask = (1u << width) - 1;
-        assert(value.size() == width);
-        assert(value.zeroBits() == (zeros & mask));
-        assert(value.oneBits() == (ones & mask));
+        TEST_CHECK(value.size() == width);
+        TEST_CHECK(value.zeroBits() == (zeros & mask));
+        TEST_CHECK(value.oneBits() == (ones & mask));
     }
 };
 
@@ -80,7 +80,7 @@ int main() {
             }
         }
     }
-    assert(values.size() == 81);
+    TEST_CHECK(values.size() == 81);
     for (const auto &a : values) {
         for (const auto &b : values) {
             checkPair(a, b);
@@ -88,16 +88,16 @@ int main() {
     }
 
     AbstractValue word = SizedValue(32, 0x12345678);
-    assert(word.shift(-8).resize(8).asConcrete().value() == 0x56);
-    assert(nc::bitShift(1u, INT_MIN) == 0);
+    TEST_CHECK(word.shift(-8).resize(8).asConcrete().value() == 0x56);
+    TEST_CHECK(nc::bitShift(1u, INT_MIN) == 0);
     const AbstractValue min = SizedValue(64, ConstantValue(1) << 63);
     const AbstractValue minusOne = SizedValue(64, -1);
-    assert(!(min.asSigned() / minusOne.asSigned()).isConcrete());
-    assert(!(min.asSigned() % minusOne.asSigned()).isConcrete());
-    assert((-min).asConcrete().value() == min.asConcrete().value());
-    assert((minusOne + SizedValue(64, 1)).asConcrete().value() == 0);
-    assert((min.asSigned() >> minusOne).asConcrete().signedValue() == -1);
-    assert((min.asUnsigned() >> minusOne).asConcrete().value() == 0);
-    assert(!AbstractValue(128, -1, 0).isConcrete());
-    assert(!(word + AbstractValue(8, 0, 0)).isConcrete());
+    TEST_CHECK(!(min.asSigned() / minusOne.asSigned()).isConcrete());
+    TEST_CHECK(!(min.asSigned() % minusOne.asSigned()).isConcrete());
+    TEST_CHECK((-min).asConcrete().value() == min.asConcrete().value());
+    TEST_CHECK((minusOne + SizedValue(64, 1)).asConcrete().value() == 0);
+    TEST_CHECK((min.asSigned() >> minusOne).asConcrete().signedValue() == -1);
+    TEST_CHECK((min.asUnsigned() >> minusOne).asConcrete().value() == 0);
+    TEST_CHECK(!AbstractValue(128, -1, 0).isConcrete());
+    TEST_CHECK(!(word + AbstractValue(8, 0, 0)).isConcrete());
 }
