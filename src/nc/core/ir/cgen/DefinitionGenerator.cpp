@@ -960,11 +960,12 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                                                   std::move(right)));
 
         case BinaryOperator::SHL:
+            // Machine shifts retain the low bits even for negative operands.
+            // Use an unsigned left operand so generated C++ can do the same.
             return std::make_unique<likec::BinaryOperator>(
                 likec::BinaryOperator::SHL,
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
-                                                  tree().makeIntegerType(leftType->size(), leftType->isUnsigned()),
-                                                  std::move(left)),
+                                                  tree().makeIntegerType(leftType->size(), true), std::move(left)),
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
                                                   tree().makeIntegerType(rightType->size(), rightType->isUnsigned()),
                                                   std::move(right)));

@@ -244,7 +244,7 @@ Windows, macOS, Qt 4, IDA and debugger plugin builds remain unverified.
 
 ## ARM64 follow-up
 
-The archived tips had no A64 instruction analyzer. The opt-in backend
+The archived tips had no A64 instruction analyzer. The initial backend
 in `a0f0d68` follows Snowman's existing architecture interfaces, with an
 independent integer implementation and common 64-bit executable formats.
 The [ARM64 notes](arm64.md) cover the audit, sources, tests and limitations.
@@ -254,6 +254,37 @@ and an unnecessary one-bit cast in comparisons. Changes `7e94176` and
 key explicitly to avoid a GCC lifetime warning. The lookup already
 returned a map value or a static default.
 
-With both optional architectures, the historical inputs and LLVM tools
-enabled, the expanded Linux configuration registers ten CTest suites.
-The baseline configuration remains independent of the additional decoders.
+## Release candidate v0.2.0-rc.1
+
+The new work in this release follows the original project interfaces.
+In particular, the x86 analyzer already kept derived comparisons alongside
+the flags and used extra basic blocks for conditional moves.
+
+* `d1d5340` applies those ideas to A64 conditional selects. Separate writes
+  preserve both inputs when a register is also the destination. Direct
+  signed and unsigned comparisons avoid unnecessary subtraction. See
+  [Arm's conditional operations guide](https://developer.arm.com/-/media/Files/pdf/graphics-and-multimedia/ARMv8_InstructionSetOverview.pdf#page=31).
+* `94d767f` implements extended operands, register shifts, rotations and
+  bit-field moves. The implementation uses the instruction fields for
+  [EXTR](https://www.scs.stanford.edu/~zyedidia/arm64/extr.html),
+  [SBFM](https://www.scs.stanford.edu/~zyedidia/arm64/sbfm.html),
+  [BFM](https://www.scs.stanford.edu/~zyedidia/arm64/bfm.html) and
+  [RORV](https://www.scs.stanford.edu/~zyedidia/arm64/rorv.html).
+  Masking both rotate counts avoids shifting by the register width.
+* `0dcc4c6` fixes an undefined shift seen when running regenerated C++
+  through UBSan. The new comparison harness tests the emitted code at
+  the same optimization level as the input. It checks 23 argument-taking
+  functions over 4,292 pairs at each of two levels and one constant
+  function separately. See [the ARM64 tests](arm64.md).
+* `7b8e3f6` replaces C++ test assertions that disappeared under `NDEBUG`.
+  The checks now report their file, line and failed expression in Release
+  builds too. `bf40653` adds `--version` and uses the version file for
+  a source export without Git metadata.
+* `8234541` enables all eight architectures in fresh builds. The raw loader
+  makes them accessible from the CLI even without an executable container.
+  The [architecture test](../tests/architectures.py) checks a known result
+  for each byte order and mode.
+* `92cc93f` adds desktop startup checks, a Qt text comparison and an
+  independent verifier for the compressed release files. The full Linux
+  build runs twelve CTest suites with the LLVM and historical inputs enabled.
+  The CLI sanitizer build runs eleven. See the [release runbook](releasing.md).

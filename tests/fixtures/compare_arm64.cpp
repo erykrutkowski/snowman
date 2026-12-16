@@ -9,24 +9,50 @@ namespace recovered {
 }
 
 static bool check(uint64_t a, uint64_t b) {
-    return uint64_t(recovered::mix(a, b)) == original::mix(a, b) &&
-           uint64_t(recovered::clear_upper(a)) == original::clear_upper(a) &&
-           uint64_t(recovered::extract_byte(a)) == original::extract_byte(a) &&
-           uint64_t(recovered::alternating(a)) == original::alternating(a) &&
-           uint64_t(recovered::smaller(a, b)) == original::smaller(a, b) &&
-           uint64_t(recovered::stack_slot(a)) == original::stack_slot(a);
+#define CHECK(expr) do { \
+    const uint64_t expected = original::expr; \
+    const uint64_t actual = recovered::expr; \
+    if (expected != actual) { \
+        std::fprintf(stderr, "%s failed for (%llx, %llx), expected %llx, got %llx\n", \
+                     #expr, (unsigned long long)a, (unsigned long long)b, \
+                     (unsigned long long)expected, (unsigned long long)actual); \
+        return false; \
+    } \
+} while (false)
+    CHECK(mix(a, b));
+    CHECK(clear_upper(a));
+    CHECK(extract_byte(a));
+    CHECK(alternating(a));
+    CHECK(smaller(a, b));
+    CHECK(stack_slot(a));
+    CHECK(minimum(a, b));
+    CHECK(maximum(a, b));
+    CHECK(signed_max(int64_t(a), int64_t(b)));
+    CHECK(smallmin(uint32_t(a), uint32_t(b)));
+    CHECK(increase(a, b));
+    CHECK(mask(a, b));
+    CHECK(negate_if(a, b));
+    CHECK(flip_if(a, b));
+    CHECK(rotate(a));
+    CHECK(combine(a, b));
+    CHECK(signed_extract(int64_t(a)));
+    CHECK(wide(int32_t(a)));
+    CHECK(shift(a, b));
+    CHECK(rotate_by(a, b));
+    CHECK(arithmetic_shift(int64_t(a), b));
+    CHECK(insert(a, b));
+    CHECK(combine32(a, uint32_t(b)));
+#undef CHECK
+    return true;
 }
 
 int main() {
     if (uint64_t(recovered::pattern()) != original::pattern()) return 1;
-    const uint64_t edges[] = {0, 1, 255, 256, UINT32_MAX, uint64_t(1) << 32,
+    const uint64_t edges[] = {0, 1, 31, 32, 63, 64, 65, 255, 256, UINT32_MAX, uint64_t(1) << 32,
                               INT64_MAX, uint64_t(1) << 63, UINT64_MAX};
     for (auto a : edges) {
         for (auto b : edges) {
-            if (!check(a, b)) {
-                std::fprintf(stderr, "mismatch for %llu and %llu\n", (unsigned long long)a, (unsigned long long)b);
-                return 1;
-            }
+            if (!check(a, b)) return 1;
         }
     }
     uint64_t state = 0xa64;

@@ -271,6 +271,21 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
             }
             break;
         }
+        case BinaryOperator::BITWISE_AND: {
+            // A compiler mask and a hardware shift-count mask can coincide.
+            // Only drop an identical constant of the same type.
+            auto inner = node->left()->as<BinaryOperator>();
+            auto mask = node->right()->as<IntegerConstant>();
+            if (inner && mask && inner->operatorKind() == BinaryOperator::BITWISE_AND) {
+                auto previous = inner->right()->as<IntegerConstant>();
+                if (previous && previous->type() == mask->type() &&
+                    previous->value().value() == mask->value().value() &&
+                    typeCalculator_.getType(inner) == typeCalculator_.getType(node.get())) {
+                    return std::move(node->left());
+                }
+            }
+            break;
+        }
         case BinaryOperator::BITWISE_OR:
         case BinaryOperator::BITWISE_XOR:
         case BinaryOperator::LOGICAL_OR: {

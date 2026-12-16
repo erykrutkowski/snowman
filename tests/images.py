@@ -7,6 +7,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+if not __debug__:
+    raise RuntimeError("The test suite requires Python assertions. Remove -O and PYTHONOPTIMIZE.")
+
 
 def elf(code, *, bits=64, machine=62, address=0x100001000, endian="<", tail=0, flags=5,
         file_size=None, machine_flags=0):
@@ -68,6 +71,8 @@ def run(binary, *args, error=False):
 
 
 def check(binary, directory):
+    version = run(binary, "--version").strip()
+    assert version.startswith("nocode ") and "Version: " + version[7:] + "\n" in run(binary, "--help"), version
     path = directory / "fixture.elf"
     # mov eax, 42 / ret, two unused bytes, mov eax, 7 / ret
     code = bytes.fromhex("b8 2a 00 00 00 c3 90 90 b8 07 00 00 00 c3")

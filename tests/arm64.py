@@ -27,6 +27,20 @@ def check(nocode, path):
         ((0xd2800040, 0xaac007e0, RET), "1"),  # ORR with ROR
         ((0x92800000, 0xd2800021, 0xeb01001f, 0x1a9fa7e0, RET), "1"),  # -1 < 1
         ((0x92800000, 0xd2800021, 0xeb01001f, 0x1a9f27e0, RET), "0"),  # unsigned LO
+        ((MOV7, 0xf1018c1f, 0xb1000401, 0x9a9fd7e0, RET), "1"),  # ADDS replaces CMP before GT
+        ((MOV7, 0xf240001f, 0x9a9f87e0, RET), "1"),  # TST clears C before LS
+        ((0xd2800001, 0xf100003f, 0xda9f13e0, RET), "-1"),  # CSETM EQ
+        ((0xd2800001, 0xda82e020, RET), "0"),  # CSINV AL always selects X1
+        ((MOV7, 0xd2800801, 0x9ac12c00, RET), "7"),  # rotate by 64
+        ((MOV42, 0xd2800801, 0x93c00020, RET), "42"),  # EXTR by 0 uses Rm
+        ((MOV7, 0xd2800421, 0x1ac12000, RET), "14"),  # W shift by 33
+        ((MOV42, 0x937c0c00, RET), "-96"),  # SBFIZ X0, X0, 4, 4
+        ((MOV42, 0x131d0c00, RET), "0xffffffd0"),  # SBFIZ W0 clears upper X0
+        ((0x92800000, 0x93441c00, RET), "-1"),  # SBFX from bit 4
+        ((MOV42, 0xd2800801, 0xb3441c20, RET), "36"),  # BFXIL preserves high bits
+        ((0x92800000, 0xd2800421, 0x9ac12800, RET), "-1"),  # ASRV
+        ((MOV42, 0x92800001, 0x8b218400, RET), "40"),  # ADD with SXTB and shift
+        ((MOV42, 0x92800001, 0x8b212800, RET), "0x40026"),  # ADD with UXTH
         ((0xd2800500, 0xd2800041, 0xa9bf07e0, 0xaa1f03e0, 0xaa1f03e1,
           0xa8c107e0, 0x8b010000, RET), "42"),  # STP pre-index, LDP post-index
         ((0x14000002, MOV7, MOV42, RET), "42"),  # B skips the first write
@@ -34,6 +48,9 @@ def check(nocode, path):
         write(*words)
         result_text = run(nocode, path)
         assert f"return {result};" in result_text and "__asm__" not in result_text, (words, result_text)
+    write(0x92800000, 0xd2800001, 0xf100003f, 0x1a810000, RET)  # CSEL W0, W0, W1, EQ
+    output = run(nocode, path)
+    assert "0xffffffff" in output and "__asm__" not in output, output
     write(0xb4000060, MOV42, RET, MOV7, RET)  # CBZ
     output = run(nocode, path)
     assert "if (" in output and "return 7;" in output and "return 42;" in output, output

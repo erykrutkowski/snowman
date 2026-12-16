@@ -18,6 +18,15 @@ else()
 endif()
 if(Python3_EXECUTABLE)
     add_test(NAME images COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/images.py" $<TARGET_FILE:nocode>)
+    set(raw_targets 8086 i386 x86-64 arm-le arm-be)
+    if(NC_ENABLE_ARM64)
+        list(APPEND raw_targets aarch64)
+    endif()
+    if(NC_ENABLE_MIPS)
+        list(APPEND raw_targets mips-le mips-be)
+    endif()
+    add_test(NAME architectures COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/architectures.py"
+        $<TARGET_FILE:nocode> ${raw_targets})
     if(NC_ENABLE_MIPS)
         add_test(NAME mips COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/mips.py" $<TARGET_FILE:nocode>)
     endif()
@@ -48,6 +57,16 @@ if(NC_ENABLE_ARM64 AND Python3_EXECUTABLE)
     add_test(NAME arm64 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm64.py" $<TARGET_FILE:nocode>)
     if(NC_TEST_LLVM_DIR AND NOT CMAKE_CROSSCOMPILING AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND UNIX)
         add_test(NAME arm64-corpus COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm64_corpus.py"
-            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm64")
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm64"
+            $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
     endif()
+endif()
+
+if(NC_BUILD_GUI AND NC_QT5 AND Python3_EXECUTABLE AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+        AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(test-gui gui.cpp)
+    target_link_libraries(test-gui nc-gui)
+    add_test(NAME gui COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gui.py"
+        $<TARGET_FILE:nocode> $<TARGET_FILE:snowman> $<TARGET_FILE:test-gui>)
+    set_tests_properties(gui PROPERTIES TIMEOUT 75)
 endif()

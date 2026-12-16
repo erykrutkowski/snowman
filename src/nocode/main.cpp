@@ -27,7 +27,9 @@
 #include "SourceMap.h"
 
 #include <algorithm>
+#include <limits>
 #include <boost/optional.hpp>
+#include <nc/common/make_unique.h>
 #include <nc/common/RangeClass.h>
 #include <nc/common/Branding.h>
 #include <nc/common/Exception.h>
@@ -164,6 +166,40 @@ AddressRange checkedRange(nc::ByteAddr begin, nc::ByteAddr end) {
     return AddressRange(begin, end);
 }
 
+// Raw code has no container metadata. Select its architecture explicitly
+// and use the same section and address model as the file format parsers.
+void loadRaw(nc::core::Context &context, const QString &filename, const QString &name, nc::ByteAddr base) {
+    const auto *architecture = nc::core::arch::ArchitectureRepository::instance()->getArchitecture(name);
+    if (!architecture) {
+        throw nc::Exception(QString("unknown or disabled architecture '%1', see --help").arg(name));
+    }
+    QFile file(filename);
+    if (!file.open(QIODevice::ReadOnly)) throw nc::Exception(file.errorString());
+    const auto size = file.size();
+    const auto bits = architecture->bitness();
+    if (size <= 0 || size >= std::numeric_limits<int>::max()) {
+        throw nc::Exception("raw input must be a nonempty file smaller than 2 GiB");
+    }
+    if (base > std::numeric_limits<nc::ByteAddr>::max() - size ||
+        (base < 0 && base + size >= 0) ||
+        (bits < 64 && (base < 0 || base + size > (nc::ByteAddr(1) << bits)))) {
+        throw nc::Exception("raw input exceeds the address space at this base");
+    }
+    auto content = file.read(size);
+    if (content.size() != size) throw nc::Exception("could not read complete raw input");
+    auto section = std::make_unique<nc::core::image::Section>(QLatin1String(".text"), base, size);
+    section->setAllocated();
+    section->setReadable();
+    section->setExecutable();
+    section->setCode();
+    section->setContent(std::move(content));
+    auto image = context.image();
+    image->platform().setArchitecture(architecture);
+    if (bits == 16) image->platform().setIntSize(16);
+    image->setEntryPoint(base);
+    image->addSection(std::move(section));
+}
+
 void disassemble(nc::core::Context &context, const std::vector<AddressRange> &ranges) {
     if (ranges.empty()) {
         nc::core::Driver::disassemble(context);
@@ -199,6 +235,9 @@ void help() {
          << '\n'
          << "Options:" << '\n'
          << "  --help, -h                  Produce this help message and quit." << '\n'
+         << "  --version                   Print the build version and quit." << '\n'
+         << "  --raw=ARCH                  Read one flat code file using a listed architecture." << '\n'
+         << "  --base=ADDR                 Hexadecimal load address for --raw (default 0)." << '\n'
          << "  --verbose, -v               Print progress information to stderr." << '\n'
          << "  --print-sections[=FILE]     Print information about sections of the executable file." << '\n'
          << "  --print-symbols[=FILE]      Print the symbols from the executable file." << '\n'
@@ -249,7 +288,8 @@ int main(int argc, char *argv[]) {
         QString regionsFile;
         QString cxxFile;
         QString rangesFile;
-        boost::optional<nc::ByteAddr> from, to;
+        boost::optional<nc::ByteAddr> from, to, base;
+        QString raw;
         std::vector<AddressRange> ranges;
         bool autoDefault = true;
         bool verbose = false;
@@ -264,10 +304,19 @@ int main(int argc, char *argv[]) {
             if (arg == "--help" || arg == "-h") {
                 help();
                 return 0;
+            } else if (arg == "--version") {
+                qout << "nocode " << nc::branding().applicationVersion() << '\n';
+                return 0;
             } else if (arg == "--verbose" || arg == "-v") {
                 verbose = true;
             } else if (arg == "--demangle") {
                 demangle = true;
+            } else if (arg.startsWith("--raw=")) {
+                if (!raw.isEmpty() || arg.size() == 6) throw nc::Exception("expected a single --raw=ARCH");
+                raw = arg.mid(6);
+            } else if (arg.startsWith("--base=")) {
+                if (base) throw nc::Exception("duplicate --base address");
+                base = parseAddress(arg.mid(7));
             } else if (arg.startsWith("--from=") || arg.startsWith("--to=")) {
                 auto &bound = arg.startsWith("--from=") ? from : to;
                 if (bound) {
@@ -337,6 +386,8 @@ int main(int argc, char *argv[]) {
         if (files.empty()) {
             throw nc::Exception("no input files");
         }
+        if (base && raw.isEmpty()) throw nc::Exception("--base requires --raw=ARCH");
+        if (!raw.isEmpty() && files.size() != 1) throw nc::Exception("--raw requires exactly one input file");
 
         nc::core::Context context;
 
@@ -346,7 +397,11 @@ int main(int argc, char *argv[]) {
 
         foreach (const QString &filename, files) {
             try {
-                nc::core::Driver::parse(context, filename);
+                if (raw.isEmpty()) {
+                    nc::core::Driver::parse(context, filename);
+                } else {
+                    loadRaw(context, filename, raw, base ? *base : 0);
+                }
             } catch (const nc::Exception &e) {
                 throw nc::Exception(filename + ":" + e.unicodeWhat());
             } catch (const std::exception &e) {
