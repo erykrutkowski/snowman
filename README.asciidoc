@@ -10,7 +10,7 @@ SmartDec authors' work. The original source archive matched all 1,032 files
 at commit `6fed71c`. The branch `recovered` continues its 730-commit history.
 The tag `recovered-20221208171505` marks the unmodified snapshot.
 
-Download the https://github.com/erykrutkowski/snowman/releases[release packages]
+Download https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.2[Snowman v0.2.0-rc.2]
 or follow the build instructions below. The Linux x86-64 package includes
 the desktop application and CLI with all eight input architectures enabled.
 See the link:doc/release.md[release notes and runtime requirements].
@@ -64,9 +64,9 @@ link:doc/arm64.md[ARM64 coverage and validation] for its limits.
 === Decompile Android native libraries
 
 Open an extracted `.so` in the desktop application or pass it to `nocode`.
-The development branch follows ARM and Thumb-2 transitions in `armeabi-v7a`
-ELF files and uses the AArch64 backend for `arm64-v8a`. These improvements
-postdate the `v0.2.0-rc.1` packages.
+RC2 follows ARM and Thumb-2 transitions in `armeabi-v7a` ELF files
+and uses the AArch64 backend for `arm64-v8a`. It also fixes a crash
+when analyzing compact Thumb instructions.
 
 [source,sh]
 ----

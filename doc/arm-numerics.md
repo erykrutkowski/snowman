@@ -1,7 +1,7 @@
 # Recovering arithmetic from ARM binaries
 
-These features are on the development branch after v0.2.0-rc.1. Open a
-native library or executable in the desktop application or run `nocode`
+These features are included in v0.2.0-rc.2. Open a native library or
+executable in the desktop application or run `nocode`
 on the host. An Android device is unnecessary.
 
 ## What changed in the output

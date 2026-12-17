@@ -100,7 +100,7 @@ git push --dry-run --atomic publish \
 ```
 
 Review the destination and refs. In the supplied checkout, the last pattern
-selects eight original release aliases and the new `v0.2.0-rc.1` tag.
+selects eight original release aliases and the `v0.2.0-rc.1` and `v0.2.0-rc.2` tags.
 If you have added other `v0.*` tags,
 review them before publishing. A rejection is a reason to compare both IDs.
 The atomic push asks the server to accept the entire set together. Avoid
