@@ -41,9 +41,13 @@ instruction assembly and logical-immediate decoding.
   extended register offsets, PC-relative integer literals and LDPSW,
   direct and register branches and calls, CBZ/CBNZ, TBZ/TBNZ, conditional
   branches, CSEL, CSINC, CSINV, CSNEG, their aliases and ordinary returns.
+* Paired loads without writeback preserve the original base even if one
+  of the destinations overlaps it. A read of TPIDR_EL0 is represented
+  by `__arm_rsr64("3:3:13:0:2")`.
 * Scalar single and double precision, including fused multiply-add,
-  comparisons, selects, bit transfers, conversions to and from integers,
-  indexed loads, pairs and literals.
+  comparisons (including FCCMP and FCCMPE), selects, bit transfers,
+  conversions to and from integers, indexed loads, pairs and literals.
+  The scalar `movi dN, #0` idiom clears the low 64 bits.
   See [the numeric examples and test matrix](arm-numerics.md).
 * Unmodeled instructions retain their assembly text. An undecodable
   aligned word is displayed as `.inst` with its raw value. A short
@@ -66,7 +70,7 @@ and LLD. Leave out `NC_TEST_LLVM_DIR` to run the hand-encoded tests alone.
 cmake -S src -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DNC_QT5=ON -DNC_ENABLE_ARM64=ON -DNC_TEST_LLVM_DIR=/path/to/llvm/bin
 cmake --build build-arm64 --parallel 4
-ctest --test-dir build-arm64 --output-on-failure -R 'arm64|targets|android-arm|arm-numeric'
+ctest --test-dir build-arm64 --output-on-failure -R 'arm64|targets|android-arm|arm-jni|arm-numeric'
 build-arm64/nocode/nocode --print-instructions build-arm64/tests/arm64/O2/arm64.elf
 build-arm64/nocode/nocode build-arm64/tests/arm64/O2/arm64.elf
 ```

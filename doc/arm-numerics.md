@@ -71,6 +71,12 @@ registers do not always reveal the source declaration or parameter order.
   integer has [undefined behavior in C++](https://eel.is/c++draft/conv.fpint).
   Scaled conversions, VCVTR and other rounding modes stay separate.
 * **Comparisons.** A64 FCMP/FCMPE and FCSEL can recover a scalar choice.
+  For [FCCMP](https://www.scs.stanford.edu/~zyedidia/arm64/fccmp_float.html)
+  and [FCCMPE](https://www.scs.stanford.edu/~zyedidia/arm64/fccmpe_float.html)
+  the old flags select between the new floating-point comparison and the
+  encoded fallback NZCV bits. The analyzer models unordered results but
+  does not simulate signaling exceptions. The scalar `movi dN, #0`
+  encoding can supply a zero operand. Packed forms remain separate.
   ARM32 VCMP/VCMPE first set FPSCR flags, then VMRS transfers them to APSR.
   Unordered comparisons require their own case. Rewriting `!(x < y)` as
   `x >= y` would change the result for a NaN. See [Arm's VFP flag table](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/condition-codes-4-floating-point-comparisons-using-vfp).
@@ -113,7 +119,7 @@ exercise hardware division. The separate `android-arm` suite keeps the
 ordinary ARMv7-A target.
 
 ```sh
-ctest --test-dir build -R '^(architectures|arm64|android-arm|arm-numeric|gui)$' -V
+ctest --test-dir build -R '^(architectures|arm64|android-arm|arm-jni|arm-numeric|gui)$' -V
 build/nocode/nocode build/tests/arm-numeric/aarch64-android/O2/stripped.so
 build/nocode/nocode --print-instructions build/tests/arm-numeric/thumb-linux-hf/O2/program.elf
 python3 tests/arm_numeric.py build/nocode/nocode "$LLVM_BIN" "$(command -v c++)" \
@@ -129,7 +135,7 @@ All six configurations run when AArch64 is enabled. Disabling it retains
 the four ARM32 configurations.
 
 The [C source](../tests/fixtures/arm_numeric.c) has 34 common functions
-and 23 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
+and 26 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
 compares unedited generated functions with the known source or explicit
 machine results. Identical outputs in a configuration reuse the comparison.
 Each run covers 289 integer boundary pairs, 2,744 floating-point boundary

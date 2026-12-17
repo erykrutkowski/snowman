@@ -15,7 +15,7 @@ ARMv7. A single ARM32 library can contain both ARM and Thumb code.
 | Stripped A32 exports | Function size, straight-line code, PC-relative loads and a return | Skip a fully referenced trailing pool of literal words. |
 | Thumb-2 | Instruction width and the preceding IT block | Keep predicated assignments conditional and allow a wide instruction at address 2 modulo 4. |
 | AArch64 ELF | `$x` and `$d` transitions and the A64 instruction fields | Distinguish integer literal loads from the bytes they read. |
-| Named ARM JNI function | A defined `Java_…_…` function in executable code and a read of the first explicit integer argument | Keep the two preceding register positions when the optimizer removed their uses. |
+| Named ARM JNI function | A defined `Java_…_…` function in executable code, argument reads and an optional overload suffix | Keep skipped register positions and recover mixed argument order where the evidence agrees. |
 
 Explicit mappings take precedence over a hint at the same address. When
 working with raw Thumb bytes use `--raw=thumb-le --base=1000` with the
@@ -30,7 +30,12 @@ that case in both CLI and GUI tests. The analyzer also handles the Thumb
 PC bias, aligned literal reads, register shifts, compare-and-branch, bit
 extraction and sign extension. For `ldr r0, [r0, r1, lsl #2]`, the scale
 applies to the index. On the example with a four-byte element the resulting
-expression is `r0[r1]`.
+expression is `r0[r1]`. The analyzer also handles subtracted register
+offsets, aligned [Thumb ADR](https://support.arm.com/documentation/ddi0419/c/Application-Level-Architecture/Thumb-Instruction-Details/Alphabetical-list-of-ARMv6-M-Thumb-instructions/ADR?lang=en)
+addresses and the starting address of a descending multiple store. For
+paired loads and [stores](https://mikhailarkhipov.github.io/ARM-doc/A32/strd_i.html)
+it uses both encoded registers and preserves the original address when
+a load overwrites an input to the address calculation.
 
 The [A64 analyzer](../src/nc/arch/arm64/Arm64InstructionAnalyzer.cpp)
 preserves the comparison and fallback flags for CCMP and CCMN. For example,
@@ -49,6 +54,50 @@ a trailing-zero count when the operations compose directly. See the
 [scalar ARM guide](arm-numerics.md) for floating-point arguments,
 conversions, comparisons and additional integer operations.
 
+Reads of TPIDRURO on ARM32 and TPIDR_EL0 on AArch64 use
+[Arm ACLE special-register intrinsics](https://arm-software.github.io/acle/main/acle.html#special-register-intrinsics).
+The expression identifies the register. Interpreting a field at a particular
+offset from the thread pointer still requires platform and runtime information.
+
+## Named JNI methods
+
+These hints apply to little-endian ARM32 and AArch64.
+
+The [JNI naming rules](https://docs.oracle.com/en/java/javase/24/docs/specs/jni/design.html)
+encode the parameter part of a [JVM method descriptor](https://docs.oracle.com/en/java/javase/24/docs/specs/jvms/se24/html/jvms-4.html#jvms-4.3.3)
+in a long native name. The return type is absent. The
+[signature analyzer](../src/nc/core/ir/calling/ArmJni.cpp) decodes escapes,
+checks object paths, arrays and primitive kinds, and compares the proposed
+layout with reads in the function. Conflicting aliases and malformed names
+cannot justify adding parameters.
+
+For example, the [test method](../tests/fixtures/arm_jni.c)
+`Java_sample_Counter_add__FI` takes a float followed by an integer.
+On AArch64 the generated declaration includes the following information.
+
+```cpp
+/* JNI parameter descriptor (FI) */
+float Java_sample_Counter_add__FI(int64_t x0, int64_t x1, float s0, int32_t w2) {
+    return s0 + w2;
+}
+```
+
+In an ordinary JNI method the environment and receiver or class precede
+the explicit parameters. The two unused positions survive here because
+the method reads W2. S0 belongs to a separate register group. Android
+ARM32 uses the base calling convention, so these explicit arguments use
+R2 and R3. A wide ARM32 pair needs evidence of a wide transfer. Stack
+arguments need corresponding reads, and some alignments remain unsupported.
+
+With only floating-point reads on AArch64, the implicit pointers can be
+indistinguishable from their absence in an
+[`@CriticalNative` method](https://developer.android.com/ndk/guides/jni-tips).
+Snowman can keep the shared floating-point positions without adding those
+pointers. A descriptor comment records the name evidence even when the
+layout is ambiguous. Short names have no descriptor and provide weaker
+evidence. The result estimates the native signature. Recovering a full
+Java declaration requires additional information.
+
 ## Reproduce the comparisons
 
 Use a native Unix build with Python 3.8 or later and a GNU or Clang C++20
@@ -62,7 +111,9 @@ libraries, a connected device or an emulator.
 cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNC_QT5=ON \
   -DNC_ENABLE_ARM64=ON -DNC_ENABLE_MIPS=ON -DNC_TEST_LLVM_DIR="${LLVM_BIN:?set LLVM_BIN}"
 cmake --build build --parallel 4
-ctest --test-dir build -R '^(android-arm|arm-numeric)$' -V
+ctest --test-dir build -R '^(android-arm|arm-jni|arm-numeric)$' -V
+python3 tests/arm_jni.py build/nocode/nocode "$LLVM_BIN" "$(command -v c++)" \
+  build/tests/extended-jni --extended --ubsan
 samples=build/tests/android-arm
 build/nocode/nocode --print-instructions "$samples/mixed/normal.so"
 build/nocode/nocode "$samples/thumb/O2/stripped.so"
@@ -96,6 +147,17 @@ tests a negative literal. A [C++ example](../tests/fixtures/android_symbols.cpp)
 checks demangling and register placement for JNI-style exports before and
 after stripping. These checks cover symbol and signature recovery only.
 
+The separate [JNI driver](../tests/arm_jni.py) compares eleven functions
+with their [host references](../tests/fixtures/compare_arm_jni.cpp) on
+64 pairs of boundary inputs. The default matrix uses the same three modes
+and optimization levels. Extended mode adds `-O1`, `-O3` and `-Oz` for
+36 normal and stripped images. Twelve additional images check malformed
+names, aliases and an address collision. The [table fixture](../tests/fixtures/arm_jni_table.c)
+puts a string at the numeric offset of [GetArrayLength, slot 171](https://docs.oracle.com/en/java/javase/24/docs/specs/jni/functions.html#getarraylength).
+The member access must keep the offset even though the same number
+also names a string in the image. This test checks the address expression,
+without assuming the decompiler identifies the API by name.
+
 ## Limits
 
 * Stripping can remove every indication of a local mode change or data pool.
@@ -105,12 +167,10 @@ after stripping. These checks cover symbol and signature recovery only.
   The fallback only recognizes a limited A32 pattern. For other cases
   with reliable boundaries, pass each as `--range=START:END` in hexadecimal,
   with an exclusive end. Preserve the matching unstripped build if available.
-* The [JNI calling convention](https://docs.oracle.com/en/java/javase/26/docs/specs/jni/design.html)
-  supplies an environment and receiver or class for ordinary native methods.
-  The name-based hint is heuristic. Dynamic registration, Java types,
-  overloaded descriptors and [CriticalNative](https://developer.android.com/ndk/guides/jni-tips)
-  signatures require additional evidence. Register names and inferred
-  integer types can remain in the output.
+* Name-based recovery cannot reconstruct dynamic `RegisterNatives` mappings,
+  distinguish every prefix-free entry or infer Java return types. The
+  parser accepts a conservative subset of escaped identifiers. Register
+  names and inferred integer types can remain in the output.
 * Floating-point, NEON, atomics, complex ABI rules and indirect control flow
   remain incomplete. Inspect inline assembly and unknown words in context.
   The suite measures selected functions. It cannot certify arbitrary apps,

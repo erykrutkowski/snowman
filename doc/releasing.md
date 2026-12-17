@@ -79,9 +79,9 @@ ctest --test-dir "$work/build" --output-on-failure | tee "$work/release.log"
 "$work/build/nocode/nocode" --help
 ```
 
-Review compiler diagnostics. The full development configuration has fourteen
+Review compiler diagnostics. The full development configuration has fifteen
 suites, including `historical`, `targets`, `architectures`, `arm64-corpus`,
-`android-arm`, `arm-numeric` and `gui`. Check the listed names as well as the exit code.
+`android-arm`, `arm-jni`, `arm-numeric` and `gui`. Check the listed names as well as the exit code.
 A missing tool can silently omit an optional suite. Keep Python assertions
 enabled. Use a separate Debug build for the instrumented CLI.
 
@@ -89,18 +89,25 @@ enabled. Use a separate Debug build for the instrumented CLI.
 cmake -S src -B "$work/san" "${common[@]}" -DCMAKE_BUILD_TYPE=Debug \
   -DNC_BUILD_GUI=OFF -DENABLE_SANITIZER=ON
 cmake --build "$work/san" --parallel "$jobs"
-env -u LD_PRELOAD UBSAN_OPTIONS=halt_on_error=1 \
+env -u LD_PRELOAD ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
   ctest --test-dir "$work/san" --output-on-failure | tee "$work/san.log"
 ```
 
-The instrumented CLI has thirteen suites. The historical test checks 44
-usable inputs and one expected rejection. All three ARM comparison suites
-recompile the generated pseudocode with UBSan. Confirm all nine entries
-in the [Android matrix](android-arm.md) and all eighteen entries in the
-[numeric matrix](arm-numerics.md) pass. For changes to the ARM backends,
-repeat the extended numeric comparison in that guide and replay any reported
-startup or decompilation failures. Only the controlled, in-tree source
-fixtures are eligible for recompilation. See [test details](tests.asciidoc).
+The instrumented CLI has fourteen suites. The historical test checks 44
+usable inputs and one expected rejection. All four ARM comparison suites
+recompile controlled examples with UBSan. Confirm all nine entries in
+each of the [Android and JNI matrices](android-arm.md) and all eighteen
+in the [numeric matrix](arm-numerics.md) pass. For ARM changes, run both
+extended comparisons and replay any reported startup or decompilation
+failures. Only the controlled, in-tree source fixtures are eligible for
+recompilation. See [test details](tests.asciidoc).
+
+```bash
+python3 tests/arm_jni.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command -v c++)" \
+  "$work/extended-jni" --extended --ubsan | tee "$work/extended-jni.log"
+python3 tests/arm_numeric.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command -v c++)" \
+  "$work/extended-numeric" --extended --ubsan | tee "$work/extended-numeric.log"
+```
 
 ## 3. Verify what users will download
 
@@ -117,7 +124,7 @@ ctest --test-dir "$work/export" --output-on-failure | tee "$work/export.log"
 ```
 
 The source archive has no Git history, so omit only the historical suite
-and expect thirteen suites.
+and expect fourteen suites.
 Check that the exported version matches the tag. The verifier compares
 the source archive with Git, checks installed executable paths and notices,
 and substitutes the extracted programs into the integration tests. Each

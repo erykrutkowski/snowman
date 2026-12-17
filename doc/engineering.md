@@ -336,3 +336,30 @@ ABI documentation, Ghidra p-code reference and evaluation work behind them.
   result after an opaque conversion. The new comparison checks both sides
   of integer limits and enables the floating-point cast sanitizer. See
   [conversion semantics](arm-numerics.md#operations-and-boundaries).
+
+## ARM address calculations, floating-point conditions and named JNI methods
+
+The following changes were developed on `recovered` using the existing
+SmartDec and Snowman analyses and independently written tests.
+
+* `e1c3481` corrects undefined signed shifts in the bundled Capstone
+  decoder by Nguyen Anh Quynh and contributors, including code derived
+  from LLVM. Scaling a backwards branch or setting the sign of a negative
+  floating-point constant now uses unsigned arithmetic. The regression
+  tests include targets above 4 GiB.
+* `ad82930` extends Yegor Derevenets's ARM analyzer and the recovered
+  AArch64 backend. It preserves address inputs across paired loads and
+  writeback, handles subtracted offsets and Thumb ADR alignment, and
+  recognizes specific thread register reads. The [numeric tests](arm-numerics.md)
+  also exercise compound comparisons where FCCMP or FCCMPE may replace
+  the flags with an immediate instead of evaluating a second comparison.
+* `fe7dc5e` builds on `4da5d17` and the Snowman signature analyzer.
+  [Named JNI examples](android-arm.md#named-jni-methods) cover skipped
+  arguments, overloaded names, mixed register groups and cases where the
+  native layout is ambiguous. A separate control prevents a table offset
+  from being mistaken for a string address on ARM. The test is required
+  during Linux package verification.
+* `ce088bd` updates the shared LikeC printer. Parentheses make the
+  comparison operands of bitwise flag expressions explicit for readers
+  and compilers. This affects formatting on any target and preserves
+  the original expression tree.
