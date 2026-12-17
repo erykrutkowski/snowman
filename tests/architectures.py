@@ -56,6 +56,11 @@ def check(nocode, expected, path):
         path.write_bytes(bytes.fromhex(code))
         text = run(nocode, "--raw=" + mode, "--base=1000", path)
         assert f"return {expected};" in text and "__asm__" not in text, text
+    # FP sign bits are assembled as unsigned words by the decoder.
+    for mode, code in (("thumb-le", "bfee000b 7047"), ("arm-le", "000abfee 1eff2fe1"),
+                       ("arm-be", "eebf0a00 e12fff1e")):
+        path.write_bytes(bytes.fromhex(code))
+        assert "#-1." in run(nocode, "--raw=" + mode, "--print-instructions", path)
     for endian in ("<", ">"):
         def arm32(*words, flags=0):
             body = b"".join(struct.pack(endian + "I", w) for w in (*words, 0xe12fff1e))

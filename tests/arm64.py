@@ -21,6 +21,14 @@ def check(nocode, path):
         path.write_bytes(elf(code(*words), machine=183, address=START))
 
     assert "aarch64" in run(nocode, "--help")
+    # Scale backwards targets in unsigned address arithmetic above 4 GiB.
+    write(MOV42, RET, 0x17fffffe, 0xf0ffffe0, 0x54ffff80, RET)
+    backward = run(nocode, "--print-instructions", path)
+    assert "b #0x100002000" in backward and "b.eq #0x100002000" in backward, backward
+    assert "adrp x0, #0x100001000" in backward, backward
+    write(0x1e3e1000, RET)
+    assert "fmov s0, #-1." in run(nocode, "--print-instructions", path)
+    assert "return (-1.0f);" in run(nocode, path)
     for words, result in [
         ((MOV42, RET), "42"),
         ((MOV42, 0x5ac01000, RET), "26"),  # CLZ W0, W0
