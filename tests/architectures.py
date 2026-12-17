@@ -43,6 +43,12 @@ def check(nocode, expected, path):
     thumb = ["--raw=thumb-le", "--base=1000"]
     path.write_bytes(bytes.fromhex("2320 0730 7047"))
     assert "return 42;" in run(nocode, *thumb, path)
+    # ADR uses a word-aligned PC, even for wide instructions at 2 mod 4.
+    for code, target in (("00bf 01a0 7047", "0x1008"), ("00bf aff20800 7047", "0xffc"),
+                         ("00bf 0ff20400 7047", "0x1008")):
+        path.write_bytes(bytes.fromhex(code))
+        text = run(nocode, *thumb, path)
+        assert f"return {target};" in text, text
     # Unlike C shifts, register shifts consume the low byte. Only
     # rotation wraps at 32. Exercise counts beyond the compiler mask.
     for mode, code, expected in (
@@ -61,12 +67,35 @@ def check(nocode, expected, path):
                        ("arm-be", "eebf0a00 e12fff1e")):
         path.write_bytes(bytes.fromhex(code))
         assert "#-1." in run(nocode, "--raw=" + mode, "--print-instructions", path)
+    # STRD R0,R2 and LDRD R1,R3 explicitly name non-adjacent registers.
+    # Also exercise a negative post-index followed by positive pre-index.
+    for code in ("1120 0321 1922 6de90202 fde80213 c818 7047",
+                 "1120 1921 84b0 02b0 6de80201 fde90223 d018 02b0 7047"):
+        path.write_bytes(bytes.fromhex(code))
+        text = run(nocode, *thumb, path)
+        assert "return 42;" in text and "__asm__" not in text, text
+    path.write_bytes(bytes.fromhex("1dee700f 7047"))
+    assert '__arm_rsr("cp15:0:c13:c0:3")' in run(nocode, *thumb, path)
     for endian in ("<", ">"):
         def arm32(*words, flags=0):
             body = b"".join(struct.pack(endian + "I", w) for w in (*words, 0xe12fff1e))
             path.write_bytes(elf(body, bits=32, machine=40, address=0x1000, endian=endian, machine_flags=flags))
             return run(nocode, path)
 
+        # Exercise writeback, an overwritten base, and an overwritten offset.
+        for words in (
+            (0xe3a00011, 0xe3a01019, 0xe16d00f8, 0xe0cd20d8, 0xe0820003),  # STRD/LDRD
+            (0xe3a00011, 0xe3a01019, 0xe14d00f8, 0xe24d0008, 0xe1c000d0, 0xe0800001),
+            (0xe3a00011, 0xe3a01019, 0xe1a0200d, 0xe9220003, 0xe5920000, 0xe5921004, 0xe0800001),  # STMDB
+            (0xe3a0002a, 0xe50d0008, 0xe3a01002, 0xe71d0101),  # LDR [SP,-R1,LSL #2]
+            (0xe3a0002a, 0xe3a01002, 0xe72d0101, 0xe49d0008),  # STR [SP,-R1,LSL #2]!
+            (0xe3a0002a, 0xe52d0008, 0xe3a01008, 0xe69d1001, 0xe51d0008),  # LDR R1,[SP],R1
+            (0xe3a00011, 0xe3a01019, 0xe3a02008, 0xe12d00f2, 0xe3a00000, 0xe3a01000, 0xe08d00d2, 0xe0800001),
+        ):
+            text = arm32(*words)
+            assert "return 42;" in text and "__asm__" not in text, (endian, words, text)
+        assert '__arm_rsr("cp15:0:c13:c0:3")' in arm32(0xee1d0f70)
+        assert "mrc " in arm32(0xee1d0f50)  # Different coprocessor register.
         assert "return 0xffff8000;" in arm32(0xe3a00080, 0xe6ff0fb0)  # REVSH sign extends
         assert "return 7;" in arm32(0xe3a00080, 0xe6ff0f30, 0xe16f0f10)  # RBIT, CLZ
         assert "return -1;" in arm32(0xe3e00000, 0xe3a01002, 0xe0c10190, 0xe1a00001)  # SMULL overlap

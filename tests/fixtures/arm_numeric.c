@@ -50,6 +50,9 @@ W tenth_wide(W x) { return x / 10; }
 W swap_pairs_wide(W x) { return ((x & 0x00ff00ff00ff00ffULL) << 8) | ((x & 0xff00ff00ff00ff00ULL) >> 8); }
 W high_unsigned(W x, W y) { return (W)(((__uint128_t)x * y) >> 64); }
 long long high_signed(long long x, long long y) { return (long long)(((__int128_t)x * y) >> 64); }
+int range_f(float x, float y) { return x >= 0.0f && x < y; }
+int between_d(double x, double y, double z) { return x < y && y < z; }
+int positive_f(float x, float y, float z) { return x > 0 && y > 0 && z > 0; }
 float negate_f(float x) { return -x; }
 float abs_f(float x) { return __builtin_fabsf(x); }
 float index_f(const float *p, int i) { return p[i]; }

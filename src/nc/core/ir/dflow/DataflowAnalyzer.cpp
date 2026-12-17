@@ -226,6 +226,7 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const ReachingDefinition
             Value *value = dataflow().getValue(intrinsic);
 
             switch (intrinsic->intrinsicKind()) {
+                case Intrinsic::ARM_THREAD_ID: /* FALLTHROUGH */
                 case Intrinsic::UNKNOWN: /* FALLTHROUGH */
                 case Intrinsic::UNDEFINED: {
                     value->setAbstractValue(AbstractValue(term->size(), -1, -1));

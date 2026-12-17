@@ -63,6 +63,11 @@ def check(nocode, path):
         ((MOV42, 0x92800001, 0x8b212800, RET), "0x40026"),  # ADD with UXTH
         ((0xd2800500, 0xd2800041, 0xa9bf07e0, 0xaa1f03e0, 0xaa1f03e1,
           0xa8c107e0, 0x8b010000, RET), "42"),  # STP pre-index, LDP post-index
+        # No writeback. The first or second LDP destination can be the base.
+        ((0xd2800220, 0xd2800321, 0xa9bf07e0, 0x910003e0, 0xa9400400,
+          0x8b010000, 0x910043ff, RET), "42"),
+        ((0xd2800220, 0xd2800321, 0xa9bf07e0, 0x910003e1, 0xa9400420,
+          0x8b010000, 0x910043ff, RET), "42"),
         ((0x14000002, MOV7, MOV42, RET), "42"),  # B skips the first write
     ]:
         write(*words)
@@ -77,6 +82,16 @@ def check(nocode, path):
     write(0xf100141f, 0x54000062, MOV42, RET, MOV7, RET)  # CMP, B.HS
     output = run(nocode, path)
     assert "x0 >= 5" in output and "return 7;" in output and "return 42;" in output, output
+    write(0xd53bd040, RET)  # MRS X0, TPIDR_EL0
+    assert '__arm_rsr64("3:3:13:0:2")' in run(nocode, path)
+    write(0xd53bd060, 0xd53b4400, RET)  # TPIDRRO_EL0 and FPCR are different.
+    output = run(nocode, path)
+    assert output.count("__asm__") == 2 and "__arm_rsr64" not in output, output
+    for first, second, reg in ((0x1e222020, 0x1e214410, "s"), (0x1e622020, 0x1e614408, "d")):
+        # FCMP, FCCMPE / FCCMP, CSET MI. Both comparisons must survive.
+        write(first, second, 0x1a9f57e0, RET)
+        output = run(nocode, path)
+        assert "__asm__" not in output and f"{reg}1 < {reg}2" in output and f"{reg}0 < {reg}1" in output, output
     write(0x1e212800, RET)  # FADD S0, S0, S1
     output = run(nocode, path)
     assert "(float s0, float s1)" in output and "return s0 + s1;" in output, output

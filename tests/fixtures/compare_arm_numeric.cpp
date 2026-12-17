@@ -153,6 +153,11 @@ static void scalars(double a, double b, double c) {
     PRED(above_f(x, y));
     PRED(le_f(x, y));
     PRED(equal_zero(x));
+#ifdef TEST_A64
+    PRED(range_f(x, y));
+    PRED(between_d(a, b, c));
+    PRED(positive_f(x, y, z));
+#endif
 #undef PRED
 }
 

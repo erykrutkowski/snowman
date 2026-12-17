@@ -178,18 +178,23 @@ class Lifter {
         write(rd, std::move(result), allowStack && !flags);
     }
 
-    void conditionalCompare() {
-        // CCMP/CCMN read the old flags before setting either a fresh
+    void conditionalCompare(bool floating = false) {
+        // CCMP, CCMN and FCCMP(E) read the old flags before setting a fresh
         // comparison or the four literal NZCV bits. No GPR is written.
-        const bool sub = word & (1u << 30);
-        const auto left = read(rn, width);
-        const auto right = (word & (1u << 11)) ? factory.value(constant(rm, width)) : read(rm, width);
-        const auto result = sub ? factory.value(left - right) : factory.value(left + right);
         Block yes(factory, program->createBasicBlock(), instruction);
         Block no(factory, program->createBasicBlock(), instruction);
         auto *next = program->createBasicBlock(pc + 4);
         append[jump(condition((word >> 12) & 15), yes.basicBlock(), no.basicBlock())];
-        setFlags(yes, left, right, result, sub);
+        if (floating) {
+            const unsigned size = word & (1u << 22) ? 64 : 32;
+            floatFlags(yes, fp(rn, size), fp(rm, size));
+        } else {
+            const bool sub = word & (1u << 30);
+            const auto left = read(rn, width);
+            const auto right = (word & (1u << 11)) ? factory.value(constant(rm, width)) : read(rm, width);
+            const auto result = sub ? factory.value(left - right) : factory.value(left + right);
+            setFlags(yes, left, right, result, sub);
+        }
         yes[jump(next)];
         no[regizter(Registers::nf()) ^= constant((word >> 3) & 1, 1)];
         no[regizter(Registers::zf()) ^= constant((word >> 2) & 1, 1)];
@@ -392,6 +397,19 @@ class Lifter {
         }
     }
 
+    void floatFlags(const Block &out, const TermExpression &left, const TermExpression &right) const {
+        using B = core::ir::BinaryOperator;
+        // Unordered is NZCV = 0011. Integer signed LT includes unordered.
+        const auto lt = binary(B::FLOAT_LESS, left, right, 1);
+        out[regizter(Registers::nf()) ^= lt];
+        out[regizter(Registers::zf()) ^= binary(B::FLOAT_EQUAL, left, right, 1)];
+        out[regizter(Registers::cf()) ^= ~lt];
+        out[regizter(Registers::vf()) ^= binary(B::FLOAT_UNORDERED, left, right, 1)];
+        out[regizter(Registers::below_equal()) ^= binary(B::FLOAT_LESS_OR_EQUAL, left, right, 1)];
+        out[regizter(Registers::less()) ^= ~binary(B::FLOAT_LESS_OR_EQUAL, right, left, 1)];
+        out[regizter(Registers::less_equal()) ^= ~binary(B::FLOAT_LESS, right, left, 1)];
+    }
+
     bool scalarFloat() {
         using U = core::ir::UnaryOperator;
         using B = core::ir::BinaryOperator;
@@ -432,15 +450,9 @@ class Lifter {
         } else if ((word & 0xffa0fc07) == 0x1e202000) { // FCMP, FCMPE
             const auto left = fp(rn, size);
             const auto right = (word & 8) ? factory.value(constant(0, size)) : fp(rm, size);
-            // Unordered is NZCV = 0011. Integer signed LT includes unordered.
-            const auto lt = binary(B::FLOAT_LESS, left, right, 1);
-            append[regizter(Registers::nf()) ^= lt];
-            append[regizter(Registers::zf()) ^= binary(B::FLOAT_EQUAL, left, right, 1)];
-            append[regizter(Registers::cf()) ^= ~lt];
-            append[regizter(Registers::vf()) ^= binary(B::FLOAT_UNORDERED, left, right, 1)];
-            append[regizter(Registers::below_equal()) ^= binary(B::FLOAT_LESS_OR_EQUAL, left, right, 1)];
-            append[regizter(Registers::less()) ^= ~binary(B::FLOAT_LESS_OR_EQUAL, right, left, 1)];
-            append[regizter(Registers::less_equal()) ^= ~binary(B::FLOAT_LESS, right, left, 1)];
+            floatFlags(append, left, right);
+        } else if ((word & 0xffa00c00) == 0x1e200400) { // FCCMP, FCCMPE
+            conditionalCompare(true);
         } else if ((word & 0xffa00c00) == 0x1e200c00) { // FCSEL
             Block yes(factory, program->createBasicBlock(), instruction);
             Block no(factory, program->createBasicBlock(), instruction);
@@ -488,12 +500,19 @@ class Lifter {
         if (!pair && operation >= 2 && size == 64) return false; // prefetch
         if (load && pair && second == rd) return false;
         if (!scalar && load && (rd == 31 || (pair && second == 31))) return false;
-        if (!scalar && rn != 31 && (update || (load && pair)) && (rn == rd || (pair && rn == second))) return false;
+        if (!scalar && rn != 31 && update && (rn == rd || (pair && rn == second))) return false;
 
         const auto offset = indexed ? 0 : pair ? signedField((word >> 15) & 127, 7) * (size / 8) :
                             scaled ? std::int64_t((word >> 10) & 4095) * (size / 8) :
                                      signedField((word >> 12) & 511, 9);
         auto base = read(rn, 64, true);
+        if (!scalar && pair && load && rn == rd) {
+            // Without writeback an LDP destination can also be the base.
+            // Both addresses use its original value.
+            const core::ir::MemoryLocation saved(core::ir::MemoryDomain::LAST_REGISTER, 0, 64);
+            append[MemoryLocationExpression(saved) ^= base];
+            base = factory.value(MemoryLocationExpression(saved));
+        }
         if (indexed) {
             // UXTW/SXTW extend Wm before scaling. LSL/SXTX use all of Xm.
             const bool narrow = !(word & (1u << 13));
@@ -551,6 +570,14 @@ public:
 
     void lift() {
         if (word == 0xd503201f) return; // NOP
+        if ((word & 0xffffffe0) == 0xd53bd040 && rd != 31) { // MRS Xt, TPIDR_EL0
+            write(rd, term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::ARM_THREAD_ID, 64)));
+            return;
+        }
+        if ((word & 0xffffffe0) == 0x2f00e400) { // MOVI Dd, #0
+            writeFloat(append, rd, factory.value(constant(0, 64)));
+            return;
+        }
         if (((word & 0x7e000000) == 0x1e000000 || (word & 0xdfbffc00) == 0x5e21d800) && scalarFloat()) return;
         if ((word & 0xfffffc1f) == 0xd65f0000 || (word & 0xfffffc1f) == 0xd61f0000) {
             append[jump(read(rn, 64))]; // RET, BR

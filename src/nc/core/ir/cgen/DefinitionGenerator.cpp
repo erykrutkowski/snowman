@@ -1212,6 +1212,14 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const Intrinsic *intrinsic) {
     switch (intrinsic->intrinsicKind()) {
+        case Intrinsic::ARM_THREAD_ID: {
+            const bool a64 = intrinsic->size() == 64;
+            auto call = makeIntrinsicCall(QLatin1String(a64 ? "__arm_rsr64" : "__arm_rsr"),
+                                          tree().makeIntegerType(intrinsic->size(), true));
+            call->addArgument(std::make_unique<likec::String>(QLatin1String(
+                a64 ? "3:3:13:0:2" : "cp15:0:c13:c0:3")));
+            return call;
+        }
         case Intrinsic::UNDEFINED:
             return makeIntrinsicCall(
                 QLatin1String("__undefined"),
@@ -1488,6 +1496,8 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
         if (!sourceSubstitute) {
             sourceSubstitute = source;
         }
+        if (sourceSubstitute->asIntrinsic() &&
+            sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID) return false;
         if (sourceSubstitute->kind() == Term::UNARY_OPERATOR || sourceSubstitute->kind() == Term::BINARY_OPERATOR) {
             /* We do not want to substitute complex expressions multiple times. */
             return false;
@@ -1515,7 +1525,15 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
 
     switch (term->kind()) {
         case Term::INT_CONST:
+            return true;
         case Term::INTRINSIC: {
+            if (term->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID) {
+                // A call or an opaque system instruction can change the register.
+                return allOfStatementsBetween(term->statement(), destination, *cfg_,
+                    [](const Statement *s) {
+                        return s->kind() != Statement::CALL && s->kind() != Statement::INLINE_ASSEMBLY;
+                    }) == true;
+            }
             return true;
         }
         case Term::MEMORY_LOCATION_ACCESS:
