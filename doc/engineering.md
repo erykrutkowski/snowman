@@ -331,3 +331,8 @@ ABI documentation, Ghidra p-code reference and evaluation work behind them.
   cover signed zero, NaNs, fused rounding, width changes, integer boundaries
   and division exceptions. Only the repository's controlled examples are
   recompiled. The tests never execute a foreign binary.
+* `2a95239` adds guards for non-trapping scalar VCVT, FCVTZS and FCVTZU.
+  The earlier analyzer could print an unchanged input or an uninitialized
+  result after an opaque conversion. The new comparison checks both sides
+  of integer limits and enables the floating-point cast sanitizer. See
+  [conversion semantics](arm-numerics.md#operations-and-boundaries).
