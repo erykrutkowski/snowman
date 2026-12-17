@@ -16,6 +16,7 @@
 
 #include <nc/core/ir/MemoryLocation.h>
 
+#include "ArmJni.h"
 #include "CalleeId.h"
 
 namespace nc {
@@ -81,8 +82,8 @@ class SignatureAnalyzer {
     /** Mapping from a callee id to the list of its formal arguments. */
     boost::unordered_map<CalleeId, std::vector<MemoryLocation>> id2arguments_;
 
-    /** Leading register arguments supplied implicitly by a known interface. */
-    boost::unordered_map<ByteAddr, std::size_t> implicitArgumentCounts_;
+    /** Validated ARM JNI exports. A conflicting alias disables the hint. */
+    boost::unordered_map<ByteAddr, boost::optional<ArmJni>> jniMethods_;
 
     /** Mapping from a call to the list of factual arguments not included into the list of
      *  formal arguments of the respective callee id. */
@@ -110,9 +111,7 @@ public:
      */
     ~SignatureAnalyzer();
 
-    void setImplicitArgumentCount(ByteAddr entry, std::size_t count) {
-        implicitArgumentCounts_[entry] = count;
-    }
+    void addArmJniSymbol(const image::Symbol *symbol);
 
     void analyze();
 

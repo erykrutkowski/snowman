@@ -13,6 +13,7 @@
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/MemoryLocation.h>
 #include <nc/core/ir/Terms.h>
+#include <nc/core/ir/calling/ArmJni.h>
 #include <nc/core/ir/calling/CalleeId.h>
 #include <nc/core/mangling/Demangler.h>
 
@@ -58,6 +59,14 @@ NameAndComment NameGenerator::getFunctionName(const image::Symbol *symbol) const
     if (name != symbol->name()) {
         comment += symbol->name();
         comment += '\n';
+    }
+
+    const auto &arch = image_.platform().architecture()->name();
+    if (arch == QLatin1String("arm-le") || arch == QLatin1String("aarch64")) {
+        auto method = calling::ArmJni::parse(symbol);
+        if (method && !method->descriptor().isEmpty()) {
+            comment += tr("JNI parameter descriptor (%1)\n").arg(method->descriptor());
+        }
     }
 
     auto demangledName = image_.demangler()->demangle(symbol->name());

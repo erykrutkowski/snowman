@@ -54,7 +54,7 @@ def verify(build, dist, temp):
     # Run unit tests from the build. Redirect integration tests to the archive.
     tests = json.loads(subprocess.check_output(["ctest", "--test-dir", build, "--show-only=json-v1"]))["tests"]
     required = {"dataflow", "printer", "instructions", "images", "architectures", "arm64", "arm64-corpus",
-                "mips", "corpus", "targets", "android-arm", "arm-numeric", "historical", "gui"}
+                "mips", "corpus", "targets", "android-arm", "arm-jni", "arm-numeric", "historical", "gui"}
     require(required <= {t["name"] for t in tests}, "Incomplete release test configuration")
     replacements = {str(build / "nocode/nocode"): str(cli), str(build / "snowman/snowman"): str(gui)}
     for t in tests:

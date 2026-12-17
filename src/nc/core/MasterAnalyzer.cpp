@@ -30,7 +30,6 @@
 #include <nc/core/Context.h>
 #include <nc/core/arch/Architecture.h>
 #include <nc/core/image/Image.h>
-#include <nc/core/image/Section.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/CFG.h>
 #include <nc/core/ir/Function.h>
@@ -139,20 +138,10 @@ void MasterAnalyzer::reconstructSignatures(Context &context) const {
     ir::calling::SignatureAnalyzer analyzer(*context.signatures(), *context.dataflows(), *context.hooks(),
         *context.livenesses(), context.cancellationToken(), context.logToken());
 
-    // A conventional JNI export receives JNIEnv* and the receiver/class before
-    // its Java arguments. An optimized leaf may never touch either register.
     const auto &arch = context.image()->platform().architecture()->name();
     if (arch == QLatin1String("arm-le") || arch == QLatin1String("aarch64")) {
         foreach (auto symbol, context.image()->symbols()) {
-            if (symbol->type() != image::SymbolType::FUNCTION || !symbol->value() ||
-                !symbol->section() || !symbol->section()->isExecutable()) {
-                continue;
-            }
-            const auto name = symbol->name();
-            if (name.startsWith(QLatin1String("Java_")) && name.indexOf(QLatin1Char('_'), 5) > 5 &&
-                !name.endsWith(QLatin1Char('_'))) {
-                analyzer.setImplicitArgumentCount(*symbol->value(), 2);
-            }
+            analyzer.addArmJniSymbol(symbol);
         }
     }
     analyzer.analyze();

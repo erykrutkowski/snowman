@@ -10,6 +10,7 @@
 #include <nc/common/Foreach.h>
 #include <nc/common/make_unique.h>
 
+#include <nc/core/image/Symbol.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/Functions.h>
@@ -43,6 +44,14 @@ SignatureAnalyzer::SignatureAnalyzer(Signatures &signatures, const dflow::Datafl
 }
 
 SignatureAnalyzer::~SignatureAnalyzer() {}
+
+void SignatureAnalyzer::addArmJniSymbol(const image::Symbol *symbol) {
+    if (auto method = ArmJni::parse(symbol)) {
+        auto slot = jniMethods_.emplace(*symbol->value(), method);
+        auto &existing = slot.first->second;
+        if (!slot.second && existing && !existing->sameLayout(*method)) existing = boost::none;
+    }
+}
 
 void SignatureAnalyzer::analyze() {
     computeMappings();
@@ -180,21 +189,6 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
         }
     };
 
-    // sortArguments stops at a gap. Fill only a known implicit prefix, and
-    // only if the function itself reads the first explicit argument.
-    if (calleeId.entryAddress() && !implicitArgumentCounts_.empty() && !convention->argumentGroups().empty()) {
-        const auto count = nc::find(implicitArgumentCounts_, *calleeId.entryAddress());
-        const auto &group = convention->argumentGroups().front();
-        if (count && count < group.size() && nc::find(placements, group[count]).inFunctions) {
-            for (std::size_t i = 0; i < count; ++i) {
-                auto &slot = placements[group[i]];
-                if (!getArgumentLocation(slot)) {
-                    slot.inFunctions = group[i];
-                }
-            }
-        }
-    }
-
     std::vector<MemoryLocation> arguments;
     boost::unordered_map<const Call *, std::vector<MemoryLocation>> extraArguments;
 
@@ -212,7 +206,18 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
         }
     }
 
-    arguments = convention->sortArguments(std::move(arguments));
+    bool ordered = false;
+    if (calleeId.entryAddress() && !jniMethods_.empty()) {
+        auto it = jniMethods_.find(*calleeId.entryAddress());
+        if (it != jniMethods_.end() && it->second) {
+            std::vector<MemoryLocation> reads;
+            for (const auto &placement : placements) {
+                if (placement.second.inFunctions) reads.push_back(placement.second.inFunctions);
+            }
+            ordered = it->second->recover(*convention, reads, arguments);
+        }
+    }
+    if (!ordered) arguments = convention->sortArguments(std::move(arguments));
 
     foreach (auto &callAndLocations, extraArguments) {
         auto &callArguments = callAndLocations.second;
@@ -601,6 +606,10 @@ void SignatureAnalyzer::computeSignatures(const CalleeId &calleeId) {
     }
 
     if (calleeId.entryAddress()) {
+        auto it = jniMethods_.find(*calleeId.entryAddress());
+        if (it != jniMethods_.end() && it->second) {
+            functionSignature->setFloatArguments(it->second->floatArguments());
+        }
         signatures_.setSignature(*calleeId.entryAddress(), functionSignature);
     }
 

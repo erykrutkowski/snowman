@@ -116,6 +116,9 @@ void TypeAnalyzer::uniteArgumentTypes() {
 
         if (auto entryHook = hooks_.getEntryHook(function)) {
             if (auto signature = signatures_.getSignature(function)) {
+                for (auto index : signature->floatArguments()) {
+                    types_.getType(signature->arguments().at(index).get())->makeFloat();
+                }
                 foreach (const auto &term, signature->arguments()) {
                     types_.getType(term.get())->unionSet(types_.getType(entryHook->getArgumentTerm(term.get())));
                 }

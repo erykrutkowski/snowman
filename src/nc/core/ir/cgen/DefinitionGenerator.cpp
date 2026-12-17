@@ -1010,6 +1010,18 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
     std::unique_ptr<likec::Expression> left(makeExpression(binary->left()));
     std::unique_ptr<likec::Expression> right(makeExpression(binary->right()));
 
+    // An immediate displacement added to a pointer is a byte offset.
+    // In a low-based ELF it can also happen to index a printable string.
+    if (binary->operatorKind() == BinaryOperator::ADD && leftType->isPointer() &&
+        binary->right()->asConstant() && right->is<likec::String>()) {
+        const auto &arch = parent().image().platform().architecture()->name();
+        if (arch == QLatin1String("arm-le") || arch == QLatin1String("aarch64")) {
+            right = std::make_unique<likec::IntegerConstant>(binary->right()->asConstant()->value().value(),
+                tree().makeIntegerType(rightType->size(), rightType->isUnsigned()));
+            right->setTerm(binary->right());
+        }
+    }
+
     switch (binary->operatorKind()) {
         case BinaryOperator::FLOAT_ADD:
             return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ADD, std::move(left), std::move(right));

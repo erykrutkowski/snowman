@@ -131,6 +131,8 @@ set(SOURCES
     core/ir/Term.h
     core/ir/Terms.cpp
     core/ir/Terms.h
+    core/ir/calling/ArmJni.cpp
+    core/ir/calling/ArmJni.h
     core/ir/calling/CallHook.cpp
     core/ir/calling/CallHook.h
     core/ir/calling/CalleeId.h
