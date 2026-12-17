@@ -381,8 +381,24 @@ void TreePrinter::doPrint(const BinaryOperator *node) {
     int precedence = getPrecedence(node);
     int absPrecedence = std::abs(precedence);
 
+    // A comparison binds more tightly than a bitwise operation. Make
+    // this grouping explicit for condition flags such as (x < y) ^ v.
+    auto bitwiseComparison = [&](const Expression *child) {
+        const auto op = node->operatorKind();
+        if (op != BinaryOperator::BITWISE_AND && op != BinaryOperator::BITWISE_XOR &&
+            op != BinaryOperator::BITWISE_OR) return false;
+        auto binary = child->as<BinaryOperator>();
+        if (!binary) return false;
+        switch (binary->operatorKind()) {
+            case BinaryOperator::LT: case BinaryOperator::LEQ:
+            case BinaryOperator::GT: case BinaryOperator::GEQ:
+            case BinaryOperator::EQ: case BinaryOperator::NEQ: return true;
+            default: return false;
+        }
+    };
+
     int absLeftPrecedence = std::abs(getPrecedence(node->left()));
-    bool leftInBraces =
+    bool leftInBraces = bitwiseComparison(node->left()) ||
         (absLeftPrecedence > absPrecedence) ||
         ((absLeftPrecedence == absPrecedence) && (precedence < 0));
 
@@ -467,7 +483,7 @@ void TreePrinter::doPrint(const BinaryOperator *node) {
     }
 
     int absRightPrecedence = std::abs(getPrecedence(node->right()));
-    bool rightInBraces =
+    bool rightInBraces = bitwiseComparison(node->right()) ||
         (absRightPrecedence > absPrecedence) ||
         ((absRightPrecedence == absPrecedence) && (precedence > 0));
 
