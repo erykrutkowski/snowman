@@ -9,6 +9,7 @@
 #include "FunctionIdentifier.h"
 #include "FunctionPointerType.h"
 #include "IntegerConstant.h"
+#include "FloatingConstant.h"
 #include "LabelIdentifier.h"
 #include "MemberAccessOperator.h"
 #include "String.h"
@@ -33,6 +34,8 @@ const Type *TypeCalculator::getType(const Expression *node) {
             return getType(node->as<FunctionIdentifier>());
         case Expression::INTEGER_CONSTANT:
             return getType(node->as<IntegerConstant>());
+        case Expression::FLOATING_CONSTANT:
+            return node->as<FloatingConstant>()->type();
         case Expression::LABEL_IDENTIFIER:
             return getType(node->as<LabelIdentifier>());
         case Expression::MEMBER_ACCESS_OPERATOR:

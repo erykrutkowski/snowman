@@ -288,3 +288,78 @@ the flags and used extra basic blocks for conditional moves.
   independent verifier for the compressed release files. The full Linux
   build runs twelve CTest suites with the LLVM and historical inputs enabled.
   The CLI sanitizer build runs eleven. See the [release runbook](releasing.md).
+
+## Android ARM input improvements after v0.2.0-rc.1
+
+* `06cfbe6` builds on Yegor Derevenets's ARM support and the bundled
+  Capstone decoder. It follows ELF code and data markers, keeps Thumb IT
+  predicates, handles two-operand instructions, fixes carry and index scaling,
+  and adds a count-leading-zeros operation to the shared IR.
+* `c3fcff7` extends the recovered AArch64 implementation with conditional
+  comparisons, integer division, widening arithmetic and additional loads
+  and stores. An optimized two-input test previously lost its second input
+  at a CCMP. Both flag-setting paths now reach the following condition.
+* `4da5d17` restores unused leading argument registers for conventional
+  named ARM JNI methods when the body reads the first explicit argument.
+* `da82c5a` adds a reproducible [Android comparison suite](android-arm.md)
+  and makes it part of Linux package verification. The linked notes credit
+  the specification, research and tool authors and explain the limits of
+  the comparisons. The historical archive and published RC1 stay unchanged.
+
+## Scalar ARM arithmetic and stripped executables
+
+These are original changes on the recovered branch. The
+[ARM numeric guide](arm-numerics.md) links the Arm specifications, Android
+ABI documentation, Ghidra p-code reference and evaluation work behind them.
+
+* `18779f9` extends the SmartDec and Snowman intermediate representation,
+  dataflow, type analysis, LikeC generator and Qt inspector. Floating
+  arithmetic, fused products and register bit transfers carry different
+  semantics. Wide-product extraction keeps enough precision for the shift.
+* `bc10f03` extends Yegor Derevenets's ARM analyzer and the ELF loader.
+  It models scalar VFP, register pairs, bit and arithmetic operations,
+  selects AAPCS-VFP from explicit ELF metadata, and identifies a limited
+  trailing literal-pool pattern in stripped exports. Keeping a distinct
+  default convention matters for Android libraries that use VFP hardware.
+* `343c31e` builds on the recovered AArch64 implementation and the bundled
+  Capstone decoder. It tracks overlapping S/D views, scalar memory,
+  argument and result registers, explicit bit transfers and unordered
+  comparisons. It adds high-half multiplication, reversals and CTZ.
+  Packed vector operations stay visible as assembly.
+* `095910b` adds the numeric comparison suite, positive and negative pool
+  cases and a release verification requirement. Separate host comparisons
+  cover signed zero, NaNs, fused rounding, width changes, integer boundaries
+  and division exceptions. Only the repository's controlled examples are
+  recompiled. The tests never execute a foreign binary.
+* `2a95239` adds guards for non-trapping scalar VCVT, FCVTZS and FCVTZU.
+  The earlier analyzer could print an unchanged input or an uninitialized
+  result after an opaque conversion. The new comparison checks both sides
+  of integer limits and enables the floating-point cast sanitizer. See
+  [conversion semantics](arm-numerics.md#operations-and-boundaries).
+
+## ARM address calculations, floating-point conditions and named JNI methods
+
+The following changes were developed on `recovered` using the existing
+SmartDec and Snowman analyses and independently written tests.
+
+* `e1c3481` corrects undefined signed shifts in the bundled Capstone
+  decoder by Nguyen Anh Quynh and contributors, including code derived
+  from LLVM. Scaling a backwards branch or setting the sign of a negative
+  floating-point constant now uses unsigned arithmetic. The regression
+  tests include targets above 4 GiB.
+* `ad82930` extends Yegor Derevenets's ARM analyzer and the recovered
+  AArch64 backend. It preserves address inputs across paired loads and
+  writeback, handles subtracted offsets and Thumb ADR alignment, and
+  recognizes specific thread register reads. The [numeric tests](arm-numerics.md)
+  also exercise compound comparisons where FCCMP or FCCMPE may replace
+  the flags with an immediate instead of evaluating a second comparison.
+* `fe7dc5e` builds on `4da5d17` and the Snowman signature analyzer.
+  [Named JNI examples](android-arm.md#named-jni-methods) cover skipped
+  arguments, overloaded names, mixed register groups and cases where the
+  native layout is ambiguous. A separate control prevents a table offset
+  from being mistaken for a string address on ARM. The test is required
+  during Linux package verification.
+* `ce088bd` updates the shared LikeC printer. Parentheses make the
+  comparison operands of bitwise flag expressions explicit for readers
+  and compilers. This affects formatting on any target and preserves
+  the original expression tree.

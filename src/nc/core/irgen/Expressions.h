@@ -554,6 +554,12 @@ operator-(E expression) {
 }
 
 template<class E>
+inline UnaryExpression<ir::UnaryOperator::COUNT_LEADING_ZEROS, E>
+count_leading_zeros(E expression) {
+    return UnaryExpression<ir::UnaryOperator::COUNT_LEADING_ZEROS, E>(std::move(expression));
+}
+
+template<class E>
 inline
 typename std::enable_if<
     IsExpression<E>::value,
@@ -988,6 +994,12 @@ protected:
         NC_UNUSED(statement);
 
         return std::make_unique<ir::Halt>();
+    }
+
+    template<class E>
+    std::unique_ptr<ir::Statement> doCreateStatement(KillStatement<E> &statement) const {
+        computeSize(statement.expression(), 0);
+        return std::make_unique<ir::Touch>(createTerm(statement.expression()), ir::Term::KILL);
     }
 
     /**

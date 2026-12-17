@@ -20,7 +20,7 @@ REG(mvfr1,      MVFR1,       9,  0, 31, "Media and VFP Feature Register 1")
 REG(mvfr2,      MVFR2,      10,  0, 31, "Media and VFP Feature Register 2")
 REG(spsr,       SPSR,       11,  0, 32, "Saved Program Status Register")
 
-/* Note: implementation of STRD relies on consecutive locations of registers. */
+/* Adjacent core registers can form a double-word VMOV pair. */
 REG(r0,         R0,         12, 32 * 0,  32, "")
 REG(r1,         R1,         12, 32 * 1,  32, "")
 REG(r2,         R2,         12, 32 * 2,  32, "")

@@ -42,6 +42,7 @@ namespace calling {
  */
 class FunctionSignature {
     std::vector<std::shared_ptr<const Term>> arguments_; ///< Terms representing the arguments.
+    std::vector<std::size_t> floatArguments_; ///< Positions confirmed by a parameter descriptor.
     bool variadic_; ///< True if the function is variadic.
     std::shared_ptr<const Term> returnValue_; ///< Term representing the return value.
 
@@ -60,6 +61,9 @@ public:
      * \return List of terms representing function's arguments.
      */
     const std::vector<std::shared_ptr<const Term>> &arguments() const { return arguments_; }
+
+    const std::vector<std::size_t> &floatArguments() const { return floatArguments_; }
+    void setFloatArguments(const std::vector<std::size_t> &positions) { floatArguments_ = positions; }
 
     /**
      * \return True if the function is variadic, false otherwise.

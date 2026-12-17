@@ -109,6 +109,10 @@ const bool roundingWorks = (NC_UNUSED(roundingWorks), testRounding());
 
 } // anonymous namespace
 
+bool Convention::isArgumentPair(const MemoryLocation &location) const {
+    return nc::contains(argumentPairs_, location);
+}
+
 MemoryLocation Convention::getArgumentLocationCovering(const MemoryLocation &memoryLocation) const {
     if (!memoryLocation) {
         return MemoryLocation();
@@ -128,6 +132,7 @@ MemoryLocation Convention::getArgumentLocationCovering(const MemoryLocation &mem
         }
     }
 
+    if (isArgumentPair(memoryLocation)) return memoryLocation;
     foreach (const auto &argumentLocations, argumentGroups()) {
         foreach (const auto &argumentLocation, argumentLocations) {
             if (argumentLocation.covers(memoryLocation)) {
@@ -151,8 +156,18 @@ std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation
     foreach (const auto &argumentLocations, argumentGroups()) {
         bool groupIsFilled = true;
 
-        foreach (const auto &argumentLocation, argumentLocations) {
+        for (std::size_t i = 0; i < argumentLocations.size(); ++i) {
+            const auto &argumentLocation = argumentLocations[i];
             bool argumentFound = false;
+
+            if (!argumentPairs_.empty() && i + 1 < argumentLocations.size()) {
+                const auto pair = argumentLocation.resized(2 * argumentLocation.size());
+                if (isArgumentPair(pair) && pair.covers(argumentLocations[i + 1]) && nc::contains(arguments, pair)) {
+                    result.push_back(pair);
+                    ++i;
+                    continue;
+                }
+            }
 
             foreach (MemoryLocation &memoryLocation, arguments) {
                 if (argumentLocation.covers(memoryLocation)) {
@@ -207,6 +222,8 @@ void Convention::addArgumentGroup(std::vector<MemoryLocation> memoryLocations) {
 
 MemoryLocation Convention::getReturnValueLocationCovering(const MemoryLocation &memoryLocation) const {
     foreach (const auto &returnValueLocation, returnValueLocations_) {
+        if (isArgumentPair(memoryLocation) && memoryLocation.addr() == returnValueLocation.addr() &&
+            memoryLocation.covers(returnValueLocation)) return memoryLocation;
         if (returnValueLocation.covers(memoryLocation)) {
             return returnValueLocation;
         }

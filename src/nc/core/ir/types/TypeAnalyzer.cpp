@@ -116,6 +116,9 @@ void TypeAnalyzer::uniteArgumentTypes() {
 
         if (auto entryHook = hooks_.getEntryHook(function)) {
             if (auto signature = signatures_.getSignature(function)) {
+                for (auto index : signature->floatArguments()) {
+                    types_.getType(signature->arguments().at(index).get())->makeFloat();
+                }
                 foreach (const auto &term, signature->arguments()) {
                     types_.getType(term.get())->unionSet(types_.getType(entryHook->getArgumentTerm(term.get())));
                 }
@@ -213,6 +216,55 @@ void TypeAnalyzer::analyze(const UnaryOperator *unary) {
     Type *operandType = types_.getType(unary->operand());
 
     switch (unary->operatorKind()) {
+        case UnaryOperator::FLOAT_VALUE:
+            // A transfer through S/D may carry an integer into SCVTF.
+            // Propagate the consumer's type through the load or spill.
+            type->makeFloat();
+            type->unionSet(operandType);
+            break;
+        case UnaryOperator::FLOAT_NEGATE:
+        case UnaryOperator::FLOAT_ABS:
+        case UnaryOperator::FLOAT_SQRT:
+        case UnaryOperator::FLOAT_CONVERT:
+            operandType->makeFloat();
+            type->makeFloat();
+            break;
+        case UnaryOperator::BITS_TO_FLOAT:
+            // A scalar register may be an integer temporary until SCVTF.
+            if (type->isInteger()) {
+                type->unionSet(operandType);
+            } else {
+                type->makeFloat();
+                operandType->makeInteger();
+            }
+            break;
+        case UnaryOperator::FLOAT_FROM_SIGNED:
+        case UnaryOperator::FLOAT_FROM_UNSIGNED:
+            operandType->makeInteger();
+            if (unary->operatorKind() == UnaryOperator::FLOAT_FROM_SIGNED) operandType->makeSigned();
+            else operandType->makeUnsigned();
+            type->makeFloat();
+            break;
+        case UnaryOperator::FLOAT_TO_SIGNED:
+            operandType->makeFloat();
+            type->makeInteger();
+            type->makeSigned();
+            break;
+        case UnaryOperator::FLOAT_IS_NAN:
+        case UnaryOperator::FLOAT_TO_UNSIGNED:
+        case UnaryOperator::FLOAT_TO_BITS:
+            operandType->makeFloat();
+            type->makeInteger();
+            type->makeUnsigned();
+            break;
+        case UnaryOperator::BIT_REVERSE:
+        case UnaryOperator::BYTE_SWAP:
+        case UnaryOperator::COUNT_LEADING_ZEROS:
+            operandType->makeInteger();
+            operandType->makeUnsigned();
+            type->makeInteger();
+            type->makeUnsigned();
+            break;
         case UnaryOperator::NOT:
             operandType->makeInteger();
             type->makeInteger();
@@ -251,6 +303,23 @@ void TypeAnalyzer::analyze(const BinaryOperator *binary) {
     const dflow::Value *rightValue = dataflow.getValue(binary->right());
 
     switch (binary->operatorKind()) {
+        case BinaryOperator::FLOAT_ADD:
+        case BinaryOperator::FLOAT_SUB:
+        case BinaryOperator::FLOAT_MUL:
+        case BinaryOperator::FLOAT_DIV:
+        case BinaryOperator::FLOAT_FMA:
+            leftType->makeFloat();
+            rightType->makeFloat();
+            type->makeFloat();
+            break;
+        case BinaryOperator::FLOAT_EQUAL:
+        case BinaryOperator::FLOAT_LESS:
+        case BinaryOperator::FLOAT_LESS_OR_EQUAL:
+        case BinaryOperator::FLOAT_UNORDERED:
+            leftType->makeFloat();
+            rightType->makeFloat();
+            type->makeInteger();
+            break;
         case BinaryOperator::AND: /* FALLTHROUGH */
         case BinaryOperator::OR: /* FALLTHROUGH */
         case BinaryOperator::XOR:
@@ -491,6 +560,15 @@ void TypeAnalyzer::analyze(const BinaryOperator *binary) {
             }
             break;
 
+        case BinaryOperator::UNSIGNED_MUL_HIGH:
+            leftType->makeInteger();
+            rightType->makeInteger();
+            type->makeInteger();
+            leftType->makeUnsigned();
+            rightType->makeUnsigned();
+            type->makeUnsigned();
+            break;
+        case BinaryOperator::SIGNED_MUL_HIGH:
         case BinaryOperator::SIGNED_DIV:
             leftType->makeInteger();
             rightType->makeInteger();

@@ -101,7 +101,9 @@ void MasterAnalyzer::detectCallingConventions(Context &) const {
 }
 
 void MasterAnalyzer::detectCallingConvention(Context &context, const ir::calling::CalleeId &calleeId) const {
-    if (!context.image()->platform().architecture()->conventions().empty()) {
+    if (auto convention = context.image()->platform().callingConvention()) {
+        context.conventions()->setConvention(calleeId, convention);
+    } else if (!context.image()->platform().architecture()->conventions().empty()) {
         context.conventions()->setConvention(calleeId, context.image()->platform().architecture()->conventions().front());
     }
 }
@@ -133,9 +135,16 @@ void MasterAnalyzer::dataflowAnalysis(Context &context, ir::Function *function) 
 void MasterAnalyzer::reconstructSignatures(Context &context) const {
     context.logToken().info(tr("Reconstructing function signatures."));
 
-    ir::calling::SignatureAnalyzer(*context.signatures(), *context.dataflows(), *context.hooks(),
-        *context.livenesses(), context.cancellationToken(), context.logToken())
-        .analyze();
+    ir::calling::SignatureAnalyzer analyzer(*context.signatures(), *context.dataflows(), *context.hooks(),
+        *context.livenesses(), context.cancellationToken(), context.logToken());
+
+    const auto &arch = context.image()->platform().architecture()->name();
+    if (arch == QLatin1String("arm-le") || arch == QLatin1String("aarch64")) {
+        foreach (auto symbol, context.image()->symbols()) {
+            analyzer.addArmJniSymbol(symbol);
+        }
+    }
+    analyzer.analyze();
 }
 
 void MasterAnalyzer::reconstructVariables(Context &context) const {

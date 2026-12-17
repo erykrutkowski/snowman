@@ -1668,7 +1668,7 @@ static void printAdrLabelOperand(MCInst *MI, unsigned OpNum, SStream *O, unsigne
 {
 	MCOperand *MO = MCInst_getOperand(MI, OpNum);
 
-	int32_t OffImm = (int32_t)MCOperand_getImm(MO) << scale;
+	int32_t OffImm = (int32_t)((uint32_t)MCOperand_getImm(MO) << scale);
 
 	if (OffImm == INT32_MIN) {
 		SStream_concat0(O, "#-0");

@@ -15,6 +15,8 @@ namespace arch {
     class Architecture;
 }
 
+namespace ir { namespace calling { class Convention; }}
+
 namespace image {
 
 /**
@@ -51,6 +53,10 @@ public:
      */
     const arch::Architecture *architecture() const { return architecture_; }
 
+    /** Calling convention selected by explicit ABI metadata in the image. */
+    void setCallingConvention(const QString &name);
+    const ir::calling::Convention *callingConvention() const { return callingConvention_; }
+
     /**
      * Sets the operating system of the platform.
      *
@@ -77,6 +83,7 @@ public:
 
 private:
     const arch::Architecture *architecture_;
+    const ir::calling::Convention *callingConvention_ = nullptr;
     OperatingSystem operatingSystem_;
     SmallBitSize intSize_;
 };

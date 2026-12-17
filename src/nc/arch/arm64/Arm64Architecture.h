@@ -27,7 +27,9 @@ public:
     Instruction(ByteAddr pc, const void *bytes, bool decoded):
         CapstoneInstruction(CS_MODE_LITTLE_ENDIAN, pc, 4, bytes), decoded_(decoded) {}
 
-    bool decoded() const { return decoded_; }
+    // The bundled Capstone predates FEAT_CSSC. Match only CTZ W/X.
+    bool isCtz() const { return (encoding() & 0x7ffffc00) == 0x5ac01800; }
+    bool decoded() const { return decoded_ || isCtz(); }
     uint32_t encoding() const;
     void print(QTextStream &out) const override;
 };

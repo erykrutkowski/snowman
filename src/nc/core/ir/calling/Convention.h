@@ -60,6 +60,7 @@ private:
 
     std::vector<std::vector<MemoryLocation>> argumentGroups_; ///< Groups of locations through which arguments of different kinds can be passed.
     std::vector<MemoryLocation> returnValueLocations_; ///< List of memory locations that can be used for passing return values.
+    std::vector<MemoryLocation> argumentPairs_; ///< ABI-approved aligned pairs used by a single wide transfer.
 
     bool calleeCleanup_; ///< Callee cleans up arguments.
 
@@ -109,6 +110,8 @@ public:
      * \return List of possible argument locations.
      */
     const std::vector<std::vector<MemoryLocation>> &argumentGroups() const { return argumentGroups_; }
+
+    bool isArgumentPair(const MemoryLocation &location) const;
 
     /**
      * \param memoryLocation A memory location.
@@ -183,6 +186,8 @@ protected:
      * \param[in] memoryLocations Possible locations of the arguments in the group.
      */
     void addArgumentGroup(std::vector<MemoryLocation> memoryLocations);
+
+    void addArgumentPair(const MemoryLocation &location) { argumentPairs_.push_back(location); }
 
     /**
      * Adds a memory location that can be used for passing returned values.

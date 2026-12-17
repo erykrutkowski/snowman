@@ -20,6 +20,7 @@ namespace core {
 namespace image {
     class ByteSource;
     class Image;
+    enum class CodeMode;
 }
 
 namespace arch {
@@ -32,6 +33,9 @@ class Instruction;
  */
 class Disassembler {
     const Architecture *architecture_; ///< Architecture.
+
+protected:
+    virtual void setCodeMode(image::CodeMode) {}
 
 public:
     /**

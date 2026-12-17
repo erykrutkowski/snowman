@@ -10,6 +10,7 @@
 #include <nc/common/Foreach.h>
 #include <nc/common/make_unique.h>
 
+#include <nc/core/image/Symbol.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/Functions.h>
@@ -43,6 +44,14 @@ SignatureAnalyzer::SignatureAnalyzer(Signatures &signatures, const dflow::Datafl
 }
 
 SignatureAnalyzer::~SignatureAnalyzer() {}
+
+void SignatureAnalyzer::addArmJniSymbol(const image::Symbol *symbol) {
+    if (auto method = ArmJni::parse(symbol)) {
+        auto slot = jniMethods_.emplace(*symbol->value(), method);
+        auto &existing = slot.first->second;
+        if (!slot.second && existing && !existing->sameLayout(*method)) existing = boost::none;
+    }
+}
 
 void SignatureAnalyzer::analyze() {
     computeMappings();
@@ -197,7 +206,18 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
         }
     }
 
-    arguments = convention->sortArguments(std::move(arguments));
+    bool ordered = false;
+    if (calleeId.entryAddress() && !jniMethods_.empty()) {
+        auto it = jniMethods_.find(*calleeId.entryAddress());
+        if (it != jniMethods_.end() && it->second) {
+            std::vector<MemoryLocation> reads;
+            for (const auto &placement : placements) {
+                if (placement.second.inFunctions) reads.push_back(placement.second.inFunctions);
+            }
+            ordered = it->second->recover(*convention, reads, arguments);
+        }
+    }
+    if (!ordered) arguments = convention->sortArguments(std::move(arguments));
 
     foreach (auto &callAndLocations, extraArguments) {
         auto &callArguments = callAndLocations.second;
@@ -448,6 +468,8 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
     auto &dataflow = *dataflows_.at(function);
     auto &uses = *function2uses_.at(function);
     auto &liveness = *livenesses_.at(function);
+    const auto *convention = hooks_.conventions().getConvention(getCalleeId(function));
+    std::vector<MemoryLocation> transferred;
 
     foreach (const auto &locationAndTerm, returnHook->speculativeReturnValueTerms()) {
         MemoryLocation unusedPart;
@@ -457,6 +479,21 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
                 if (auto intersection = intersect(definition, chunk.location())) {
                     bool used = false;
                     foreach (const auto &use, uses.getUses(definition)) {
+                        // AAPCS-VFP may reload R0 from a spill, move its bits
+                        // to S0 and convert them there. Prior to signature
+                        // recovery the conversion need not be live yet.
+                        if (convention && convention->returnValueLocations().size() > 1 &&
+                            convention->isArgumentPair(locationAndTerm.first.resized(64)) &&
+                            use.term()->statement()) {
+                            auto assignment = use.term()->statement()->asAssignment();
+                            if (assignment && assignment->right() == use.term()) {
+                                const auto &to = dataflow.getMemoryLocation(assignment->left());
+                                if (to.domain() != locationAndTerm.first.domain() &&
+                                    convention->getReturnValueLocationCovering(to)) {
+                                    transferred.push_back(locationAndTerm.first);
+                                }
+                            }
+                        }
                         if (use.term() != locationAndTerm.second && intersect(use.term(), use.location()) &&
                             liveness.isLive(use.term()))
                         {
@@ -465,7 +502,16 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
                         }
                     }
                     if (!used) {
-                        unusedPart.merge(intersection);
+                        // A single wide transfer to the return register pair
+                        // is stronger evidence than independent writes to R0/R1.
+                        const auto &written = dataflow.getMemoryLocation(definition);
+                        if (convention && written.size() > locationAndTerm.first.size() &&
+                            written.addr() == locationAndTerm.first.addr() &&
+                            convention->isArgumentPair(written) && written.covers(locationAndTerm.first)) {
+                            unusedPart.merge(written);
+                        } else {
+                            unusedPart.merge(intersection);
+                        }
                     }
                 }
             }
@@ -476,6 +522,14 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
         }
     }
 
+    if (result.size() == 2 && transferred.size() == 1) {
+        for (auto it = result.begin(); it != result.end(); ++it) {
+            if (transferred.front().covers(*it)) {
+                result.erase(it);
+                break;
+            }
+        }
+    }
     return result;
 }
 
@@ -552,6 +606,10 @@ void SignatureAnalyzer::computeSignatures(const CalleeId &calleeId) {
     }
 
     if (calleeId.entryAddress()) {
+        auto it = jniMethods_.find(*calleeId.entryAddress());
+        if (it != jniMethods_.end() && it->second) {
+            functionSignature->setFloatArguments(it->second->floatArguments());
+        }
         signatures_.setSignature(*calleeId.entryAddress(), functionSignature);
     }
 

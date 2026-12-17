@@ -52,7 +52,8 @@ and tree in the audit log. Do not move an existing public tag.
 
 Use the [build dependencies](build.asciidoc) plus Python 3.12, Git, GNU tar,
 readelf, Qt's offscreen platform plugin, Clang and LLD. The tested host
-uses GCC 13 and Qt 5.15.17. Set `LLVM_BIN` to a directory containing
+uses GCC 13 and Qt 5.15.17. The Android comparison needs a host C++20
+compiler and standard library with `<bit>`. Set `LLVM_BIN` to a directory containing
 `clang`, `ld.lld`, `lld-link` and `ld64.lld` with ARM, AArch64 and x86 targets.
 Set `CMAKE_PREFIX_PATH` and `BOOST_ROOT` if using private development headers.
 Keep the work directory outside the tracked sources. Use a fresh directory
@@ -78,9 +79,9 @@ ctest --test-dir "$work/build" --output-on-failure | tee "$work/release.log"
 "$work/build/nocode/nocode" --help
 ```
 
-Review compiler diagnostics. The full Release configuration has twelve
-suites in this candidate, including `historical`, `targets`, `architectures`,
-`arm64-corpus` and `gui`. Check the listed names as well as the exit code.
+Review compiler diagnostics. The full development configuration has fifteen
+suites, including `historical`, `targets`, `architectures`, `arm64-corpus`,
+`android-arm`, `arm-jni`, `arm-numeric` and `gui`. Check the listed names as well as the exit code.
 A missing tool can silently omit an optional suite. Keep Python assertions
 enabled. Use a separate Debug build for the instrumented CLI.
 
@@ -88,14 +89,25 @@ enabled. Use a separate Debug build for the instrumented CLI.
 cmake -S src -B "$work/san" "${common[@]}" -DCMAKE_BUILD_TYPE=Debug \
   -DNC_BUILD_GUI=OFF -DENABLE_SANITIZER=ON
 cmake --build "$work/san" --parallel "$jobs"
-env -u LD_PRELOAD UBSAN_OPTIONS=halt_on_error=1 \
+env -u LD_PRELOAD ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
   ctest --test-dir "$work/san" --output-on-failure | tee "$work/san.log"
 ```
 
-The instrumented CLI has eleven suites. The historical test checks 44
-usable inputs and one expected rejection. The ARM64 comparison recompiles
-the generated pseudocode with UBSan. Only the controlled, in-tree source
-fixtures are eligible for recompilation. See [test details](tests.asciidoc).
+The instrumented CLI has fourteen suites. The historical test checks 44
+usable inputs and one expected rejection. All four ARM comparison suites
+recompile controlled examples with UBSan. Confirm all nine entries in
+each of the [Android and JNI matrices](android-arm.md) and all eighteen
+in the [numeric matrix](arm-numerics.md) pass. For ARM changes, run both
+extended comparisons and replay any reported startup or decompilation
+failures. Only the controlled, in-tree source fixtures are eligible for
+recompilation. See [test details](tests.asciidoc).
+
+```bash
+python3 tests/arm_jni.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command -v c++)" \
+  "$work/extended-jni" --extended --ubsan | tee "$work/extended-jni.log"
+python3 tests/arm_numeric.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command -v c++)" \
+  "$work/extended-numeric" --extended --ubsan | tee "$work/extended-numeric.log"
+```
 
 ## 3. Verify what users will download
 
@@ -111,7 +123,8 @@ ctest --test-dir "$work/export" --output-on-failure | tee "$work/export.log"
 "$work/export/nocode/nocode" --version
 ```
 
-The source archive has no Git history, so omit only the historical suite.
+The source archive has no Git history, so omit only the historical suite
+and expect fourteen suites.
 Check that the exported version matches the tag. The verifier compares
 the source archive with Git, checks installed executable paths and notices,
 and substitutes the extracted programs into the integration tests. Each
@@ -119,7 +132,7 @@ of `8086`, `i386`, `x86-64`, `arm-le`, `arm-be`, `aarch64`, `mips-le` and
 `mips-be` must produce `return 42;` on its matching sample.
 
 The [GUI check](../tests/gui.py) opens the real application empty and
-with x86-64 and AArch64 fixtures in an isolated offscreen profile. It
+with x86-64, Thumb-2 and AArch64 integer and floating-point fixtures in an isolated offscreen profile. It
 expects the event loop to stay alive until a controlled stop. A separate
 [Qt harness](../tests/gui.cpp) waits for the correct displayed source
 and closes the window normally. On a desktop, also start the extracted

@@ -81,6 +81,7 @@ public:
         UNDEFINED,          ///< Undefined value, generally not a stack offset.
         ZERO_STACK_OFFSET,  ///< Undefined value, zero stack offset.
         RETURN_ADDRESS,     ///< Return address (e.g. saved by a call instruction).
+        ARM_THREAD_ID,      ///< Read TPIDRURO (32 bits) or TPIDR_EL0 (64 bits).
     };
 
     /**
@@ -184,6 +185,21 @@ public:
         SIGN_EXTEND, ///< Sign extend.
         ZERO_EXTEND, ///< Zero extend.
         TRUNCATE, ///< Truncate.
+        COUNT_LEADING_ZEROS, ///< Number of high zero bits, including the full width for zero.
+        BYTE_SWAP, ///< Reverse the bytes in an integer.
+        BIT_REVERSE, ///< Reverse the bits in an integer.
+        FLOAT_VALUE, ///< A transfer of a scalar floating-point value.
+        BITS_TO_FLOAT, ///< Reinterpret integer bits without numeric conversion.
+        FLOAT_TO_BITS, ///< Preserve the floating-point representation in an integer.
+        FLOAT_NEGATE,
+        FLOAT_ABS,
+        FLOAT_SQRT,
+        FLOAT_CONVERT, ///< Change floating-point precision.
+        FLOAT_FROM_SIGNED,
+        FLOAT_FROM_UNSIGNED,
+        FLOAT_TO_SIGNED, ///< Truncate a representable floating-point value toward zero.
+        FLOAT_TO_UNSIGNED,
+        FLOAT_IS_NAN,
     };
 
 private:
@@ -244,6 +260,8 @@ public:
         ADD, ///< Integer addition.
         SUB, ///< Integer subtraction.
         MUL, ///< Integer multiplication.
+        SIGNED_MUL_HIGH, ///< Upper half of a signed full-width product.
+        UNSIGNED_MUL_HIGH, ///< Upper half of an unsigned full-width product.
         SIGNED_DIV, ///< Signed integer division.
         SIGNED_REM, ///< Signed integer remainder.
         UNSIGNED_DIV, ///< Unsigned integer division.
@@ -253,6 +271,15 @@ public:
         SIGNED_LESS_OR_EQUAL, ///< Integer signed less or equal.
         UNSIGNED_LESS, ///< Integer unsigned less.
         UNSIGNED_LESS_OR_EQUAL, ///< Integer unsigned less or equal.
+        FLOAT_ADD,
+        FLOAT_SUB,
+        FLOAT_MUL,
+        FLOAT_DIV,
+        FLOAT_FMA, ///< Fused sum. Left child is a FLOAT_MUL without intermediate rounding.
+        FLOAT_EQUAL,
+        FLOAT_LESS,
+        FLOAT_LESS_OR_EQUAL,
+        FLOAT_UNORDERED,
     };
 
 private:

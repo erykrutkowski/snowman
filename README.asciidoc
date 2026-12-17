@@ -10,7 +10,7 @@ SmartDec authors' work. The original source archive matched all 1,032 files
 at commit `6fed71c`. The branch `recovered` continues its 730-commit history.
 The tag `recovered-20221208171505` marks the unmodified snapshot.
 
-Download the https://github.com/erykrutkowski/snowman/releases[release packages]
+Download https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.2[Snowman v0.2.0-rc.2]
 or follow the build instructions below. The Linux x86-64 package includes
 the desktop application and CLI with all eight input architectures enabled.
 See the link:doc/release.md[release notes and runtime requirements].
@@ -58,8 +58,35 @@ build/nocode/nocode --help
 
 The architecture list should include `aarch64`. This experimental backend
 reads little-endian ELF64, Mach-O 64 and PE32+ ARM64 images. It supports
-common integer operations, control flow and stack accesses. See
+common integer operations, scalar floating point, control flow and stack accesses. See
 link:doc/arm64.md[ARM64 coverage and validation] for its limits.
+
+=== Decompile Android native libraries
+
+Open an extracted `.so` in the desktop application or pass it to `nocode`.
+RC2 follows ARM and Thumb-2 transitions in `armeabi-v7a` ELF files
+and uses the AArch64 backend for `arm64-v8a`. It also fixes a crash
+when analyzing compact Thumb instructions.
+
+[source,sh]
+----
+build/nocode/nocode --print-symbols --demangle lib/arm64-v8a/libexample.so
+build/nocode/nocode --print-instructions lib/armeabi-v7a/libexample.so
+build/nocode/nocode --print-cxx=build/example.cpp lib/arm64-v8a/libexample.so
+----
+
+Keep the matching unstripped library when possible. Its symbols help separate
+literal pools from code. For named JNI exports, Snowman uses argument reads
+and validated overload suffixes to recover skipped positions and the order
+of mixed integer and floating-point arguments. See
+link:doc/android-arm.md[Android ARM analysis, examples and limitations].
+
+On supported scalar code, Snowman recovers expressions such as
+`std::fma(s0, s1, s2)` and `std::countr_zero(r0)`. It distinguishes the
+Android ARM32 calling convention from explicitly marked Linux hard-float
+ELF files. The link:doc/arm-numerics.md[ARM arithmetic guide] covers the
+supported operations, remaining gaps, and how to reproduce comparisons
+on programs and shared libraries.
 
 == Try the command line
 
@@ -98,6 +125,8 @@ build/nocode/nocode --raw=8086 --base=100 build/answer.bin
 
 The other target names are `i386`, `x86-64`, `arm-le`, `arm-be`, `aarch64`,
 `mips-le` and `mips-be`. Select the byte order and architecture explicitly.
+For raw little-endian Thumb or Thumb-2 code, use `--raw=thumb-le` and an
+even load address. This selects an encoding of the existing ARM target.
 Raw input supplies no symbols, relocations or operating system metadata.
 
 === Restrict decoding to addresses

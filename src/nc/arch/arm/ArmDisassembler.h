@@ -19,11 +19,14 @@ class ArmArchitecture;
 /**
  * Disassembler for ARM architecture.
  *
- * TODO: Support for THUMB instructions.
+ * The section's mapping symbols select A32 or T32 for each range.
  */
 class ArmDisassembler: public core::arch::Disassembler {
     std::unique_ptr<core::arch::Capstone> capstone_;
     int mode_;
+    ByteAddr next_ = -1;
+
+    void setCodeMode(core::image::CodeMode mode) override;
 
 public:
     ArmDisassembler(const ArmArchitecture *architecture);

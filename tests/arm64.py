@@ -21,8 +21,28 @@ def check(nocode, path):
         path.write_bytes(elf(code(*words), machine=183, address=START))
 
     assert "aarch64" in run(nocode, "--help")
+    # Scale backwards targets in unsigned address arithmetic above 4 GiB.
+    write(MOV42, RET, 0x17fffffe, 0xf0ffffe0, 0x54ffff80, RET)
+    backward = run(nocode, "--print-instructions", path)
+    assert "b #0x100002000" in backward and "b.eq #0x100002000" in backward, backward
+    assert "adrp x0, #0x100001000" in backward, backward
+    write(0x1e3e1000, RET)
+    assert "fmov s0, #-1." in run(nocode, "--print-instructions", path)
+    assert "return (-1.0f);" in run(nocode, path)
     for words, result in [
         ((MOV42, RET), "42"),
+        ((MOV42, 0x5ac01000, RET), "26"),  # CLZ W0, W0
+        ((MOV42, 0x5ac00000, 0x5ac01000, RET), "1"),  # CLZ after RBIT
+        ((MOV42, 0x5ac01800, RET), "1"),  # FEAT_CSSC CTZ W0, W0
+        ((0xdac01be0, RET), "64"),  # CTZ X0, XZR
+        ((MOV42, 0xdac00800, RET), "0x2a000000"),  # REV32 preserves word order
+        ((0xdac013e0, RET), "64"),  # CLZ X0, XZR
+        ((MOV7, 0x52800041, 0x9b210000, RET), "21"),  # SMADDL with Rd == Ra
+        ((MOV7, 0x52800041, 0x9ba18000, RET), "-7"),  # UMSUBL with Rd == Ra
+        ((MOV42, 0x52800041, 0xb8215be0, 0xb9400be0, RET), "42"),  # STR UXTW #2
+        ((MOV42, 0x52800041, 0xf9000be0, 0xf8617be0, RET), "42"),  # LDR LSL #3
+        ((0x92800000, 0x52800041, 0x38216be0, 0x38a1cbe0, RET), "-1"),  # STRB, LDRSB
+        ((0x92800000, 0x52800041, 0x290107e0, 0x694107e0, RET), "-1"),  # LDPSW
         ((0x92800000, 0x2a0003e0, RET), "0xffffffff"),  # MOVN X0,0 then MOV W0,W0
         ((0xd2800040, 0xaac007e0, RET), "1"),  # ORR with ROR
         ((0x92800000, 0xd2800021, 0xeb01001f, 0x1a9fa7e0, RET), "1"),  # -1 < 1
@@ -43,6 +63,11 @@ def check(nocode, path):
         ((MOV42, 0x92800001, 0x8b212800, RET), "0x40026"),  # ADD with UXTH
         ((0xd2800500, 0xd2800041, 0xa9bf07e0, 0xaa1f03e0, 0xaa1f03e1,
           0xa8c107e0, 0x8b010000, RET), "42"),  # STP pre-index, LDP post-index
+        # No writeback. The first or second LDP destination can be the base.
+        ((0xd2800220, 0xd2800321, 0xa9bf07e0, 0x910003e0, 0xa9400400,
+          0x8b010000, 0x910043ff, RET), "42"),
+        ((0xd2800220, 0xd2800321, 0xa9bf07e0, 0x910003e1, 0xa9400420,
+          0x8b010000, 0x910043ff, RET), "42"),
         ((0x14000002, MOV7, MOV42, RET), "42"),  # B skips the first write
     ]:
         write(*words)
@@ -57,8 +82,37 @@ def check(nocode, path):
     write(0xf100141f, 0x54000062, MOV42, RET, MOV7, RET)  # CMP, B.HS
     output = run(nocode, path)
     assert "x0 >= 5" in output and "return 7;" in output and "return 42;" in output, output
-    write(0x1e212800, RET)  # FP arithmetic is outside the integer subset.
-    assert "fadd s0, s0, s1" in run(nocode, path)
+    write(0xd53bd040, RET)  # MRS X0, TPIDR_EL0
+    assert '__arm_rsr64("3:3:13:0:2")' in run(nocode, path)
+    write(0xd53bd060, 0xd53b4400, RET)  # TPIDRRO_EL0 and FPCR are different.
+    output = run(nocode, path)
+    assert output.count("__asm__") == 2 and "__arm_rsr64" not in output, output
+    for first, second, reg in ((0x1e222020, 0x1e214410, "s"), (0x1e622020, 0x1e614408, "d")):
+        # FCMP, FCCMPE / FCCMP, CSET MI. Both comparisons must survive.
+        write(first, second, 0x1a9f57e0, RET)
+        output = run(nocode, path)
+        assert "__asm__" not in output and f"{reg}1 < {reg}2" in output and f"{reg}0 < {reg}1" in output, output
+    write(0x1e212800, RET)  # FADD S0, S0, S1
+    output = run(nocode, path)
+    assert "(float s0, float s1)" in output and "return s0 + s1;" in output, output
+    write(0x1e601000, 0x1e2c1000, RET)  # S0 overwrites the low half and clears stale D0 data.
+    output = run(nocode, path)
+    assert "float " in output and "return 0.5f;" in output, output
+    write(0x9e6703e0, RET)  # FMOV D0, XZR
+    assert "return 0.0;" in run(nocode, path)
+    write(0xdac01800, RET)
+    assert "ctz x0, x0" in run(nocode, "--print-instructions", path)
+    assert "std::countr_zero(x0)" in run(nocode, path)
+    write(0xfc627800, RET)  # LDR D0, [X0, X2, LSL #3]
+    output = run(nocode, path)
+    assert "double " in output and "__asm__" not in output, output
+    write(0xf8a16800, 0x3dc00020, 0x4e21d400, RET)  # PRFM, LDR Q and packed FADD stay opaque.
+    output = run(nocode, path)
+    assert "prfm " in output and "ldr q0," in output and "fadd v0.4s," in output, output
+    # Fixed-point, packed and different rounding modes cannot reuse FCVTZS.
+    write(0x1e18e000, 0x0ea1b800, 0x1e280000, 0x9e640000, RET)
+    output = run(nocode, path)
+    assert output.count("__asm__") == 4 and "std::isnan(" not in output, output
     write(0xffffffff, RET)
     assert ".inst 0xffffffff" in run(nocode, path)
     write(MOV42, RET)

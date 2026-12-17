@@ -26,6 +26,9 @@ ctest --test-dir build --output-on-failure -R 'images|corpus'
 |`images` |Python |Deterministic ELF and PE images, x86 and both ARM byte orders, bounds, range mapping, PE padding, COFF names and relocations.
 |`arm64` |Python, `NC_ENABLE_ARM64=ON` |W and X registers, flags, stack pairs, branches, alignment, unsupported words and image classes.
 |`arm64-corpus` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang C++ on Unix |Cross-compile C to AArch64 ELF, recompile the resulting pseudocode and compare it with reference functions on the host.
+|`android-arm` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Build ARM, Thumb-2 and optionally AArch64 shared libraries. Check mixed code and data, C++ and JNI exports, stripped symbols and arithmetic results at three optimization levels.
+|`arm-jni` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare named JNI arguments and values in normal and stripped libraries. Check descriptor escapes, register gaps, mixed floating-point and integer order, prefix-free layouts, aliases and table offsets.
+|`arm-numeric` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare scalar floating-point, bit transfers and integer results from Android and Linux ELF libraries and PIEs, including base and hard-float ARM32.
 |`mips` |Python, `NC_ENABLE_MIPS=ON` |Return values, pre-slot branch inputs, slot execution order, invalid transfers and unsupported ABI flags in both byte orders.
 |`corpus` |Python, native Linux x86-64 LP64, GCC or Clang |Compile included C, C++ and assembly at two optimization levels. Inspect symbols, source and spans. Recompile selected output and compare behavior.
 |`targets` |Python, `NC_TEST_LLVM_DIR` |Build four foreign images, plus three more when ARM64 is enabled, from one C function. Check generated output without executing those images.
@@ -87,8 +90,16 @@ and their disassembly and pseudocode stay under `build/tests/targets/`.
 [source,sh]
 ----
 cmake -S src -B build -DNC_TEST_LLVM_DIR=/path/to/llvm/bin
-ctest --test-dir build -R targets -V
+ctest --test-dir build -R 'targets|android-arm|arm-jni|arm-numeric' -V
 ----
+
+See link:android-arm.md[Android ARM analysis and validation] for the
+library sources and the stripped A32 literal-pool case. The results are
+under `build/tests/android-arm/`. The comparison harness uses C++20 for
+`std::countl_zero`. Snowman itself retains its C++11 build requirement.
+The link:arm-numerics.md[ARM numeric test guide] gives the compiler
+requirements and an extended six-level comparison for the generated
+images under `build/tests/arm-numeric/`.
 
 With `NC_ENABLE_ARM64=ON`, the target test also emits ELF64, Mach-O and
 PE32+ ARM64 inputs. See link:arm64.md[ARM64 testing] for the independent
@@ -135,7 +146,8 @@ cmake -S src -B build-sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DNC_BUILD_GUI=OFF -DNC_QT5=ON -DNC_ENABLE_MIPS=ON -DNC_ENABLE_ARM64=ON \
   -DNC_TEST_HISTORY=ON -DENABLE_SANITIZER=ON
 cmake --build build-sanitize --parallel 4
-UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-sanitize --output-on-failure
+env -u LD_PRELOAD ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir build-sanitize --output-on-failure
 ----
 
 == Adding a regression

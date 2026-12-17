@@ -2,6 +2,7 @@
 /* See doc/licenses.asciidoc for the licensing information. */
 
 #include <nc/common/make_unique.h>
+#include <nc/core/likec/BinaryOperator.h>
 #include <nc/core/likec/CallOperator.h>
 #include <nc/core/likec/FunctionDeclaration.h>
 #include <nc/core/likec/InlineAssembly.h>
@@ -22,6 +23,12 @@ int main() {
 
     Tree tree;
     const auto *number = tree.makeIntegerType(32, false);
+    auto value = [=](int n) { return std::make_unique<IntegerConstant>(n, number); };
+    BinaryOperator flags(BinaryOperator::BITWISE_XOR,
+        std::make_unique<BinaryOperator>(BinaryOperator::LT, value(1), value(2)),
+        std::make_unique<BinaryOperator>(BinaryOperator::EQ, value(3), value(4)));
+    TEST_CHECK(flags.toString() == "(1 < 2) ^ (3 == 4)");
+
     const auto *row = tree.makeArrayType(number, 3);
     const auto *matrix = tree.makeArrayType(row, 2);
     const auto *rows = tree.makePointerType(row);

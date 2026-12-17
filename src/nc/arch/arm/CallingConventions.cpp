@@ -14,8 +14,8 @@ namespace nc {
 namespace arch {
 namespace arm {
 
-DefaultCallingConvention::DefaultCallingConvention():
-    core::ir::calling::Convention(QLatin1String("Default"))
+DefaultCallingConvention::DefaultCallingConvention(bool useVfp):
+    core::ir::calling::Convention(QLatin1String(useVfp ? "AAPCS-VFP" : "Default"))
 {
     setStackPointer(ArmRegisters::sp()->memoryLocation());
 
@@ -28,8 +28,21 @@ DefaultCallingConvention::DefaultCallingConvention():
     args.push_back(ArmRegisters::r2()->memoryLocation());
     args.push_back(ArmRegisters::r3()->memoryLocation());
     addArgumentGroup(std::move(args));
+    addArgumentPair(ArmRegisters::r0()->memoryLocation().resized(64));
+    addArgumentPair(ArmRegisters::r2()->memoryLocation().resized(64));
 
     addReturnValueLocation(ArmRegisters::r0()->memoryLocation());
+    if (useVfp) {
+        // S0..S15 and the overlapping even-aligned D0..D7.
+        std::vector<core::ir::MemoryLocation> singles;
+        for (int i = 0; i < 16; ++i) {
+            const auto location = ArmRegisters::getRegister(ArmRegisters::S0 + i)->memoryLocation();
+            singles.push_back(location);
+            if (i % 2 == 0) addArgumentPair(location.resized(64));
+        }
+        addArgumentGroup(std::move(singles));
+        addReturnValueLocation(ArmRegisters::s0()->memoryLocation());
+    }
 
     addEnterStatement(std::make_unique<core::ir::Assignment>(
         std::make_unique<core::ir::MemoryLocationAccess>(ArmRegisters::lr()->memoryLocation()),

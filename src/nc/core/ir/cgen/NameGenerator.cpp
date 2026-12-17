@@ -8,10 +8,12 @@
 #include <nc/core/arch/Registers.h>
 #include <nc/core/image/Image.h>
 #include <nc/core/image/Relocation.h>
+#include <nc/core/image/Section.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/MemoryLocation.h>
 #include <nc/core/ir/Terms.h>
+#include <nc/core/ir/calling/ArmJni.h>
 #include <nc/core/ir/calling/CalleeId.h>
 #include <nc/core/mangling/Demangler.h>
 
@@ -59,6 +61,14 @@ NameAndComment NameGenerator::getFunctionName(const image::Symbol *symbol) const
         comment += '\n';
     }
 
+    const auto &arch = image_.platform().architecture()->name();
+    if (arch == QLatin1String("arm-le") || arch == QLatin1String("aarch64")) {
+        auto method = calling::ArmJni::parse(symbol);
+        if (method && !method->descriptor().isEmpty()) {
+            comment += tr("JNI parameter descriptor (%1)\n").arg(method->descriptor());
+        }
+    }
+
     auto demangledName = image_.demangler()->demangle(symbol->name());
     if (demangledName.contains('(')) {
         comment += demangledName;
@@ -87,6 +97,14 @@ NameAndComment NameGenerator::getGlobalVariableName(ByteAddr addr) const {
         }
     }
     if (auto symbol = image_.getSymbol(addr)) {
+        // ARM ELF $d markers identify literal pools. Multiple pools often
+        // have the same marker, so use the address for the variable name.
+        ByteAddr end = addr;
+        if (symbol->type() == image::SymbolType::NOTYPE && symbol->section() &&
+            (symbol->name() == QLatin1String("$d") || symbol->name().startsWith(QLatin1String("$d."))) &&
+            symbol->section()->codeMode(addr, end) == image::CodeMode::Data) {
+            return tr("g%1").arg(addr, 0, 16);
+        }
         if (auto result = getGlobalVariableName(symbol)) {
             return result;
         }

@@ -41,6 +41,7 @@
 #include <nc/core/ir/types/Types.h>
 #include <nc/core/ir/vars/Variable.h>
 #include <nc/core/likec/FunctionDefinition.h>
+#include <nc/core/likec/FloatingConstant.h>
 #include <nc/core/likec/IntegerConstant.h>
 #include <nc/core/likec/StructType.h>
 #include <nc/core/likec/StructTypeDeclaration.h>
@@ -88,7 +89,7 @@ const likec::Type *CodeGenerator::makeType(const types::Type *typeTraits) {
 
             return tree().makePointerType(typeTraits->size(), pointee);
         }
-    } else if (typeTraits->isFloat()) {
+    } else if (typeTraits->isFloat() && !typeTraits->isInteger()) {
         return tree().makeFloatType(typeTraits->size());
     } else {
         return tree().makeIntegerType(typeTraits->size(), typeTraits->isUnsigned());
@@ -213,6 +214,9 @@ std::unique_ptr<likec::Expression> CodeGenerator::makeInitialValue(const MemoryL
                 addr, size, image().platform().architecture()->getByteOrder(MemoryDomain::MEMORY))) {
             if (auto integerType = type->as<likec::IntegerType>()) {
                 return std::make_unique<likec::IntegerConstant>(*value, integerType);
+            } else if (type->isFloat() && (type->size() == 32 || type->size() == 64)) {
+                return std::make_unique<likec::FloatingConstant>(SizedValue(type->size(), *value),
+                                                                type->as<likec::FloatType>());
             } else {
                 return std::make_unique<likec::Typecast>(
                     likec::Typecast::REINTERPRET_CAST,

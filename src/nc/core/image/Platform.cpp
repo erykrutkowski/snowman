@@ -4,6 +4,7 @@
 #include "Platform.h"
 
 #include <climits>
+#include <nc/core/arch/Architecture.h>
 #include <nc/core/arch/ArchitectureRepository.h>
 
 namespace nc { namespace core { namespace image {
@@ -20,6 +21,11 @@ void Platform::setArchitecture(const QString &name) {
 
 void Platform::setArchitecture(const arch::Architecture *architecture) {
     architecture_ = architecture;
+    callingConvention_ = nullptr;
+}
+
+void Platform::setCallingConvention(const QString &name) {
+    callingConvention_ = architecture_ ? architecture_->getCallingConvention(name) : nullptr;
 }
 
 void Platform::setOperatingSystem(OperatingSystem operatingSystem) {

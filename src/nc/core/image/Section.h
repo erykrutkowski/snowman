@@ -25,6 +25,7 @@
 
 #include <nc/config.h>
 
+#include <map>
 #include <memory> /* std::unique_ptr */
 
 #include <QByteArray>
@@ -37,6 +38,9 @@
 namespace nc {
 namespace core {
 namespace image {
+
+/** Instruction encoding within a section. Unmarked code uses the architecture default. */
+enum class CodeMode { Default, Thumb, Data };
 
 /**
  * Section of an executable file.
@@ -59,8 +63,15 @@ class Section: public ByteSource {
 
     QByteArray content_; ///< Data contained in the section.
     std::unique_ptr<ByteSource> externalByteSource_; ///< External source of this section's bytes.
+    std::map<ByteAddr, CodeMode> codeModes_;
 
 public:
+    /** Mark a transition. A fallback never replaces an explicit mapping at the same address. */
+    void setCodeMode(ByteAddr addr, CodeMode mode, bool fallback = false);
+
+    /** Clip end to the next transition so an instruction cannot span two modes. */
+    CodeMode codeMode(ByteAddr addr, ByteAddr &end) const;
+
     /**
      * Constructor.
      *

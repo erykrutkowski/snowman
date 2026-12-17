@@ -74,6 +74,7 @@ public:
     enum AccessType {
         READ,      ///< Term is read.
         WRITE,     ///< Term is written.
+        KILL,      ///< Discard definitions without supplying a new value.
     };
 
 private:
