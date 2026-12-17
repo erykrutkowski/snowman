@@ -67,6 +67,9 @@ def check(nocode, expected, path):
         assert "return -1;" in arm32(0xe3e00000, 0xe3a01002, 0xe0c10190, 0xe1a00001)  # SMULL overlap
         assert "return s0 + s1;" in arm32(0xee300a20, flags=0x05000400)
         assert "vadd.f32 d0, d0, d1" in arm32(0xf2000d01, flags=0x05000400)  # packed NEON
+        # VCVTR, packed NEON and scaled conversions have different semantics.
+        conversions = arm32(0xeebd0a40, 0xf3bb0700, 0xeebe0acc, flags=0x05000400)
+        assert conversions.count("__asm__") == 3 and "std::isnan(" not in conversions, conversions
         for flags in (0, 0x04000400, 0x05000200, 0x05000600):
             assert "float s0" not in arm32(0xee300a20, flags=flags)
     path.write_bytes(bytes.fromhex("0028 8cbf 2a20 1620 7047"))

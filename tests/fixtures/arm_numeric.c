@@ -25,6 +25,10 @@ float offset_f(float x) { return x + 1.25f; }
 float affine_f(float x, float y, float z) { return x * y + z; }
 float from_signed(int x) { return (float)x; }
 float from_unsigned(U x) { return (float)x; }
+int to_signed_f(float x) { return (int)x; }
+U to_unsigned_f(float x) { return (U)x; }
+int to_signed_d(double x) { return (int)x; }
+U to_unsigned_d(double x) { return (U)x; }
 int below_f(float x, float y) { return x < y; }
 int above_f(float x, float y) { return x > y; }
 int le_f(float x, float y) { return x <= y; }
@@ -35,6 +39,10 @@ double widen(float x) { return (double)x; }
 float narrow(double x) { return (float)x; }
 
 #if defined(__aarch64__) || defined(TEST_A64)
+long long to_long_f(float x) { return (long long)x; }
+W to_wide_f(float x) { return (W)x; }
+long long to_long_d(double x) { return (long long)x; }
+W to_wide_d(double x) { return (W)x; }
 W swap_wide(W x) { return __builtin_bswap64(x); }
 W trailing_wide(W x) { return x ? __builtin_ctzll(x) : 64; }
 W reverse_wide(W x) { return __builtin_bitreverse64(x); }

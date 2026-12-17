@@ -32,6 +32,7 @@ def compare(cli, tools, cxx, directory, mode, flags, level):
             reference = (directory / "normal.asm").read_text(encoding="utf-8")
             assert listing == reference, listing
         assert "__asm__" not in text and "std::sqrt(" in text, (mode, level, kind, text)
+        assert "std::isnan(" in text and "to_signed_d(double " in text, text
         if a64:
             assert "std::fma(" in text and "uint128_t" in text, text
         if mode.endswith("android") and not a64:
@@ -44,7 +45,7 @@ def compare(cli, tools, cxx, directory, mode, flags, level):
         (directory / "numeric.cpp").write_text(text, encoding="utf-8")
         options = ["-DTEST_A64"] if a64 else []
         if "--ubsan" in sys.argv:
-            options += ["-fsanitize=undefined", "-fno-sanitize-recover=all"]
+            options += ["-fsanitize=undefined,float-cast-overflow", "-fno-sanitize-recover=all"]
         # A previous build's "compare" executable must not shadow <compare>.
         command(cxx, "-std=c++20", "-O1", "-ffp-contract=off", *options, "-iquote", directory,
                 FIXTURES / "compare_arm_numeric.cpp", "-o", directory / "compare")

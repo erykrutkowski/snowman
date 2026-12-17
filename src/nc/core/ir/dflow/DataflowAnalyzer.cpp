@@ -573,6 +573,9 @@ AbstractValue DataflowAnalyzer::apply(const UnaryOperator *unary, const Abstract
         case UnaryOperator::FLOAT_CONVERT:
         case UnaryOperator::FLOAT_FROM_SIGNED:
         case UnaryOperator::FLOAT_FROM_UNSIGNED:
+        case UnaryOperator::FLOAT_TO_SIGNED:
+        case UnaryOperator::FLOAT_TO_UNSIGNED:
+        case UnaryOperator::FLOAT_IS_NAN:
             // Host rounding and NaN handling need not match the target.
             return AbstractValue(unary->size(), -1, -1);
         case UnaryOperator::COUNT_LEADING_ZEROS: {

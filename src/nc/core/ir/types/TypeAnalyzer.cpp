@@ -242,6 +242,13 @@ void TypeAnalyzer::analyze(const UnaryOperator *unary) {
             else operandType->makeUnsigned();
             type->makeFloat();
             break;
+        case UnaryOperator::FLOAT_TO_SIGNED:
+            operandType->makeFloat();
+            type->makeInteger();
+            type->makeSigned();
+            break;
+        case UnaryOperator::FLOAT_IS_NAN:
+        case UnaryOperator::FLOAT_TO_UNSIGNED:
         case UnaryOperator::FLOAT_TO_BITS:
             operandType->makeFloat();
             type->makeInteger();

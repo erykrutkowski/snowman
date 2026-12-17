@@ -906,6 +906,16 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
             call->addArgument(std::move(operand));
             return call;
         }
+        case UnaryOperator::FLOAT_IS_NAN: {
+            auto call = makeIntrinsicCall(QLatin1String("std::isnan"), tree().makeIntegerType(1, true));
+            call->addArgument(std::move(operand));
+            return call;
+        }
+        case UnaryOperator::FLOAT_TO_SIGNED:
+        case UnaryOperator::FLOAT_TO_UNSIGNED:
+            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                tree().makeIntegerType(unary->size(), unary->operatorKind() == UnaryOperator::FLOAT_TO_UNSIGNED),
+                std::move(operand));
         case UnaryOperator::FLOAT_FROM_SIGNED:
         case UnaryOperator::FLOAT_FROM_UNSIGNED:
         case UnaryOperator::FLOAT_CONVERT: {

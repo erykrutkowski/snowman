@@ -86,6 +86,10 @@ def check(nocode, path):
     write(0xf8a16800, 0x3dc00020, 0x4e21d400, RET)  # PRFM, LDR Q and packed FADD stay opaque.
     output = run(nocode, path)
     assert "prfm " in output and "ldr q0," in output and "fadd v0.4s," in output, output
+    # Fixed-point, packed and different rounding modes cannot reuse FCVTZS.
+    write(0x1e18e000, 0x0ea1b800, 0x1e280000, 0x9e640000, RET)
+    output = run(nocode, path)
+    assert output.count("__asm__") == 4 and "std::isnan(" not in output, output
     write(0xffffffff, RET)
     assert ".inst 0xffffffff" in run(nocode, path)
     write(MOV42, RET)

@@ -196,6 +196,9 @@ public:
         FLOAT_CONVERT, ///< Change floating-point precision.
         FLOAT_FROM_SIGNED,
         FLOAT_FROM_UNSIGNED,
+        FLOAT_TO_SIGNED, ///< Truncate a representable floating-point value toward zero.
+        FLOAT_TO_UNSIGNED,
+        FLOAT_IS_NAN,
     };
 
 private:

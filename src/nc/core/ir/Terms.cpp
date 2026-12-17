@@ -97,7 +97,11 @@ UnaryOperator::UnaryOperator(int operatorKind, std::unique_ptr<Term> operand, Sm
         case FLOAT_VALUE: case FLOAT_NEGATE: case FLOAT_ABS: case FLOAT_SQRT:
             assert(size == operand_->size());
             break;
+        case FLOAT_IS_NAN:
+            assert(size == 1 && (operand_->size() == 32 || operand_->size() == 64));
+            break;
         case FLOAT_CONVERT: case FLOAT_FROM_UNSIGNED: case FLOAT_FROM_SIGNED:
+        case FLOAT_TO_UNSIGNED: case FLOAT_TO_SIGNED:
             assert((size == 32 || size == 64) && (operand_->size() == 32 || operand_->size() == 64));
             break;
         case SIGN_EXTEND: case ZERO_EXTEND:
@@ -148,6 +152,9 @@ void UnaryOperator::print(QTextStream &out) const {
         case FLOAT_CONVERT: out << "fcvt "; break;
         case FLOAT_FROM_SIGNED: out << "scvtf "; break;
         case FLOAT_FROM_UNSIGNED: out << "ucvtf "; break;
+        case FLOAT_TO_SIGNED: out << "fcvtzs "; break;
+        case FLOAT_TO_UNSIGNED: out << "fcvtzu "; break;
+        case FLOAT_IS_NAN: out << "isnan "; break;
         default:
             unreachable();
             break;

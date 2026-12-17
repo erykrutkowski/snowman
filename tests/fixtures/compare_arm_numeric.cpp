@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <type_traits>
 
 // Clang has the bit-reversal builtins. Older host GCC versions need a shim.
@@ -94,8 +95,35 @@ template<class T> static void floating(const char *what, T expected, T actual) {
     check(what, std::bit_cast<Bits>(expected), std::bit_cast<Bits>(actual));
 }
 
+// Compare the machine result even where the source C cast is undefined.
+// Truncate independently before clipping against the integer endpoints.
+template<class T> static T expectedInteger(long double value) {
+    if (std::isnan(value)) return 0;
+    value = std::trunc(value);
+    if (value >= std::numeric_limits<T>::max()) return std::numeric_limits<T>::max();
+    if (value <= std::numeric_limits<T>::lowest()) return std::numeric_limits<T>::lowest();
+    return static_cast<T>(value);
+}
+
+static void conversions(double a) {
+    float x = a;
+#define CONVERT(type, expr, input) check(#expr, expectedInteger<type>(input), type(recovered::expr(input)))
+    CONVERT(int32_t, to_signed_f, x);
+    CONVERT(uint32_t, to_unsigned_f, x);
+    CONVERT(int32_t, to_signed_d, a);
+    CONVERT(uint32_t, to_unsigned_d, a);
+#ifdef TEST_A64
+    CONVERT(int64_t, to_long_f, x);
+    CONVERT(uint64_t, to_wide_f, x);
+    CONVERT(int64_t, to_long_d, a);
+    CONVERT(uint64_t, to_wide_d, a);
+#endif
+#undef CONVERT
+}
+
 static void scalars(double a, double b, double c) {
     float x = a, y = b, z = c;
+    conversions(a);
 #define FP(expr) floating(#expr, original::expr, recovered::expr)
     FP(add_f(x, y));
     FP(sub_f(x, y));
@@ -136,6 +164,14 @@ int main() {
         0x1.fffffep127, 0x1.000002p0, 0x1.fffffcp-1, INFINITY, -INFINITY, NAN};
     for (double a : values) for (double b : values) for (double c : values) scalars(a, b, c);
     scalars(1. + 0x1p-52, 1. - 0x1p-52, 1.);
+    const double limits[] = {-0x1p63, -0x1p31, -1., 0., 1., 0x1p31, 0x1p32, 0x1p63, 0x1p64};
+    for (double limit : limits) {
+        conversions(limit);
+        conversions(std::nextafter(limit, -INFINITY));
+        conversions(std::nextafter(limit, INFINITY));
+        conversions(std::nextafter(float(limit), -INFINITY));
+        conversions(std::nextafter(float(limit), INFINITY));
+    }
     uint64_t state = 0x1968ae927361d045ULL;
     auto next = [&]() { return state = state * 6364136223846793005ULL + 1; };
     for (unsigned i = 0; i < 4096; ++i) {

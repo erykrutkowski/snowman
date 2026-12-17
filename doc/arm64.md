@@ -42,7 +42,8 @@ instruction assembly and logical-immediate decoding.
   direct and register branches and calls, CBZ/CBNZ, TBZ/TBNZ, conditional
   branches, CSEL, CSINC, CSINV, CSNEG, their aliases and ordinary returns.
 * Scalar single and double precision, including fused multiply-add,
-  comparisons, selects, bit transfers, indexed loads, pairs and literals.
+  comparisons, selects, bit transfers, conversions to and from integers,
+  indexed loads, pairs and literals.
   See [the numeric examples and test matrix](arm-numerics.md).
 * Unmodeled instructions retain their assembly text. An undecodable
   aligned word is displayed as `.inst` with its raw value. A short

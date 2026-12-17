@@ -59,6 +59,17 @@ registers do not always reveal the source declaration or parameter order.
   subtracts the product from the accumulator. VFP VMLA and VMLS remain
   separate arithmetic, while VFMA and VFMS use a fused result. An S write
   in A64 invalidates stale high bits of the previous D value.
+* **Conversion to integers.** Scalar VFP [VCVT](https://support.arm.com/documentation/dui0646/c/The-Cortex-M7-Instruction-Set/Floating-point-instructions/VCVT-and-VCVTR-between-floating-point-and-integer)
+  to a 32-bit integer and A64 [FCVTZS](https://www.scs.stanford.edu/~zyedidia/arm64/fcvtzs_float_int.html)
+  and [FCVTZU](https://www.scs.stanford.edu/~zyedidia/arm64/fcvtzu_float_int.html)
+  to W/X registers truncate toward zero. For ordinary non-trapping
+  operation, NaNs yield zero and overflow saturates to the appropriate
+  endpoint. See the [Arm FPToFixed pseudocode](https://www.scs.stanford.edu/~zyedidia/arm64/shared_pseudocode.html).
+  The generated expression checks exact powers of two before the cast.
+  For instance, converting `INT32_MAX` to a float can round up to
+  2³¹, and converting that float straight back to a signed 32-bit
+  integer has [undefined behavior in C++](https://eel.is/c++draft/conv.fpint).
+  Scaled conversions, VCVTR and other rounding modes stay separate.
 * **Comparisons.** A64 FCMP/FCMPE and FCSEL can recover a scalar choice.
   ARM32 VCMP/VCMPE first set FPSCR flags, then VMRS transfers them to APSR.
   Unordered comparisons require their own case. Rewriting `!(x < y)` as
@@ -117,12 +128,15 @@ position-independent executables at `-O2`. Extended mode adds `-O1`,
 All six configurations run when AArch64 is enabled. Disabling it retains
 the four ARM32 configurations.
 
-The [C source](../tests/fixtures/arm_numeric.c) has 30 common functions
-and 19 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
+The [C source](../tests/fixtures/arm_numeric.c) has 34 common functions
+and 23 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
 compares unedited generated functions with the known source or explicit
 machine results. Identical outputs in a configuration reuse the comparison.
 Each run covers 289 integer boundary pairs, 2,744 floating-point boundary
 triples, a cancellation case and 4,096 deterministic generated inputs.
+The conversion reference truncates in extended precision and checks
+integer endpoints, including values adjacent to each limit in both source
+precisions. The sanitizer mode also enables `float-cast-overflow`.
 Floating-point arithmetic is checked bitwise except that two NaN results
 match regardless of payload. Bit transfers must preserve all bits. The host
 build disables implicit contraction. It supplies headers, one-bit aliases,

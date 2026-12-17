@@ -321,6 +321,15 @@ private:
             return true;
         }
         if (op == ARM_INS_VCVT && count == 2 && other) {
+            if (size == 32 && ((other == 32 && (data == ARM_VECTORDATA_S32F32 || data == ARM_VECTORDATA_U32F32)) ||
+                               (other == 64 && (data == ARM_VECTORDATA_S32F64 || data == ARM_VECTORDATA_U32F64)))) {
+                const bool uns = data == ARM_VECTORDATA_U32F32 || data == ARM_VECTORDATA_U32F64;
+                truncateAndSaturate(factory_, program_, instruction_, out, operand(1, other), 32, uns,
+                    [&](const ArmExpressionFactoryCallback &block, TermExpression result) {
+                        block[operand(0) ^= std::move(result)];
+                    });
+                return true;
+            }
             if ((size == 32 && other == 64 && data == ARM_VECTORDATA_F32F64) ||
                 (size == 64 && other == 32 && data == ARM_VECTORDATA_F64F32)) {
                 out[operand(0, size) ^= unary(U::FLOAT_CONVERT, operand(1, other), size)];

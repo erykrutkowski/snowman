@@ -404,6 +404,13 @@ class Lifter {
             write(rd, unary(U::FLOAT_TO_BITS, fp(rn, size)));
         } else if ((word & 0xdfbffc00) == 0x5e21d800) { // Integer in S or D (scalar form).
             put(unary(word & (1u << 29) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, fp(rn, size)));
+        } else if ((word & 0x7fbefc00) == 0x1e380000) { // FCVTZS, FCVTZU to W/X
+            if (rd != 31) {
+                truncateAndSaturate(factory, program, instruction, append, fp(rn, size), width,
+                    word & (1u << 16), [&](const Block &out, TermExpression result) {
+                        writeTo(out, rd, std::move(result));
+                    });
+            }
         } else if ((word & 0x7fbefc00) == 0x1e220000) { // SCVTF, UCVTF
             put(unary(word & (1u << 16) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, read(rn, width), size));
         } else if ((word & 0xffa01fe0) == 0x1e201000) { // FMOV immediate, VFPExpandImm
