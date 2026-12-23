@@ -42,4 +42,49 @@ clear_high:
     mov %edi, %eax
     ret
 .size clear_high, .-clear_high
+
+.globl scalar_single
+.type scalar_single, @function
+scalar_single:
+    movd %edi, %xmm1
+    movss %xmm1, %xmm2
+    movss %xmm2, -8(%rsp)
+    movss -8(%rsp), %xmm0
+    movq %xmm0, %rax
+    ret
+.size scalar_single, .-scalar_single
+
+.globl scalar_double
+.type scalar_double, @function
+scalar_double:
+    movq %rdi, %xmm1
+    movsd %xmm1, %xmm2
+    movsd %xmm2, -8(%rsp)
+    movsd -8(%rsp), %xmm0
+    movq %xmm0, %rax
+    ret
+.size scalar_double, .-scalar_double
+
+.macro chain name, op, flag=
+.globl \name
+.type \name, @function
+\name:
+    mov %rdi, %rax
+    stc
+    \op %rsi, %rax
+.ifnb \flag
+    \flag %al
+    movzbl %al, %eax
+.endif
+    ret
+.size \name, .-\name
+.endm
+
+chain sub_one, sbb
+chain add_one, adc
+chain borrow_out, sbb, setb
+chain carry_out, adc, setb
+chain sub_equal, sbb, setz
+chain add_overflow, adc, seto
+chain sub_overflow, sbb, seto
 .section .note.GNU-stack,"",@progbits

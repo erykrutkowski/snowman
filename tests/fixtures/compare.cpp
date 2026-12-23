@@ -1,6 +1,8 @@
 #include <cstdint>
 #include <cstdio>
 
+using uint1_t = bool;
+using int1_t = bool;
 #include "folding.cpp"
 #include "lanes.cpp"
 
@@ -14,6 +16,15 @@ unsigned long ref_extract_byte(unsigned long);
 unsigned long ref_extract_bit(unsigned long);
 unsigned long ref_clear_high(unsigned long);
 unsigned long ref_vector_roundtrip();
+unsigned long ref_scalar_single(unsigned long);
+unsigned long ref_scalar_double(unsigned long);
+unsigned long ref_sub_one(unsigned long, unsigned long);
+unsigned long ref_add_one(unsigned long, unsigned long);
+unsigned long ref_borrow_out(unsigned long, unsigned long);
+unsigned long ref_carry_out(unsigned long, unsigned long);
+unsigned long ref_sub_equal(unsigned long, unsigned long);
+unsigned long ref_add_overflow(unsigned long, unsigned long);
+unsigned long ref_sub_overflow(unsigned long, unsigned long);
 }
 
 // An optimizer can erase the only use of an argument. Both forms are legitimate.
@@ -27,6 +38,15 @@ static bool compare(uint64_t a, uint64_t b) {
         uint64_t(extract_byte(a)) != ref_extract_byte(a) ||
         uint64_t(extract_bit(a)) != ref_extract_bit(a) ||
         uint64_t(clear_high(a)) != ref_clear_high(a) ||
+        uint64_t(scalar_single(a)) != ref_scalar_single(a) ||
+        uint64_t(scalar_double(a)) != ref_scalar_double(a) ||
+        uint64_t(sub_one(a, b)) != ref_sub_one(a, b) ||
+        uint64_t(add_one(a, b)) != ref_add_one(a, b) ||
+        uint64_t(borrow_out(a, b)) != ref_borrow_out(a, b) ||
+        uint64_t(carry_out(a, b)) != ref_carry_out(a, b) ||
+        uint64_t(sub_equal(a, b)) != ref_sub_equal(a, b) ||
+        uint64_t(add_overflow(a, b)) != ref_add_overflow(a, b) ||
+        uint64_t(sub_overflow(a, b)) != ref_sub_overflow(a, b) ||
         uint64_t(combine(a, b)) != ref_combine(a, b)) {
         std::fprintf(stderr, "mismatch for %#lx and %#lx\n", (unsigned long)a, (unsigned long)b);
         return false;

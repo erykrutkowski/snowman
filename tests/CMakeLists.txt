@@ -38,7 +38,8 @@ if(Python3_EXECUTABLE AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSS
         AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8
         AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_test(NAME corpus COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/corpus.py"
-        $<TARGET_FILE:nocode> "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/corpus")
+        $<TARGET_FILE:nocode> "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/corpus"
+        $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
 endif()
 
 set(NC_TEST_LLVM_DIR "" CACHE PATH "Directory with clang, ld.lld, ld64.lld and lld-link for optional image tests")

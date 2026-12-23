@@ -137,15 +137,28 @@ public:
 
         /* Describing semantics */
         switch (ud_obj_.mnemonic) {
-            case UD_Iadc: {
+            case UD_Iadc: case UD_Isbb: {
+                // Both the result and the new flags depend on the incoming
+                // carry. Keep the old operands live until all three are read.
+                const auto result = temporary(operand(0).size());
+                if (ud_obj_.mnemonic == UD_Iadc) {
+                    _[
+                        result ^= operand(0) + zero_extend(cf) + operand(1),
+                        of ^= signed_((operand(0) ^ result) & (operand(1) ^ result)) < constant(0),
+                        cf ^= (unsigned_(result) < operand(0)) | (cf & (result == operand(0)))
+                    ];
+                } else {
+                    _[
+                        result ^= operand(0) - zero_extend(cf) - operand(1),
+                        of ^= signed_((operand(0) ^ operand(1)) & (operand(0) ^ result)) < constant(0),
+                        cf ^= (unsigned_(operand(0)) < operand(1)) | (cf & (operand(0) == operand(1)))
+                    ];
+                }
                 _[
-                    temporary(operand(0).size()) ^= operand(0) + operand(1) + zero_extend(cf),
-                    cf ^= unsigned_(temporary(operand(0).size())) < unsigned_(operand(0)),
-                    operand(0) ^= temporary(operand(0).size()),
+                    operand(0) ^= result,
                     pf ^= intrinsic(),
-                    zf ^= operand(0) == constant(0),
-                    sf ^= signed_(operand(0)) < constant(0),
-                    of ^= intrinsic(),
+                    zf ^= result == constant(0),
+                    sf ^= signed_(result) < constant(0),
                     af ^= intrinsic(),
                     less ^= ~(sf == of),
                     less_or_equal ^= less | zf,
@@ -196,10 +209,10 @@ public:
                 };
                 _[
                     cf ^= extractFlag(0),
-                    pf ^= extractFlag(1),
-                    af ^= extractFlag(3),
-                    zf ^= extractFlag(5),
-                    sf ^= extractFlag(6),
+                    pf ^= extractFlag(2),
+                    af ^= extractFlag(4),
+                    zf ^= extractFlag(6),
+                    sf ^= extractFlag(7),
                     less ^= ~(sf == of),
                     less_or_equal ^= less | zf,
                     below_or_equal ^= cf | zf
@@ -329,8 +342,34 @@ public:
                 ];
                 break;
             }
-            case UD_Icmpsb: case UD_Icmpsw: case UD_Icmpsd: case UD_Icmpsq:
-            case UD_Imovsb: case UD_Imovsw: case UD_Imovsd: case UD_Imovsq:
+            case UD_Imovss: case UD_Imovsd: case UD_Icmpsd:
+                // udis86 shares MOVSD and CMPSD between string and SSE
+                // operations. Only the string forms use implicit SI and DI.
+                if (isXmm(0) || isXmm(1)) {
+                    if (ud_obj_.mnemonic == UD_Icmpsd) {
+                        _(std::make_unique<core::ir::InlineAssembly>());
+                        break;
+                    }
+                    const int width = ud_obj_.mnemonic == UD_Imovss ? 32 : 64;
+                    if (isXmm(0) && isXmm(1)) {
+                        // Register transfers preserve all bits above the scalar.
+                        _[xmmPart(0, 0, width) ^= xmmPart(1, 0, width)];
+                    } else if (isXmm(0)) {
+                        // A legacy memory load clears the rest of the XMM register.
+                        // udis86 reports a packed operand size for these opcodes.
+                        auto address = term(createDereferenceAddress(ud_obj_.operand[1]));
+                        _[xmmPart(0, 0, width) ^= dereference(address, width)];
+                        if (width == 32) _[xmmPart(0, 32, 32) ^= constant(0)];
+                        _[xmmPart(0, 64, 64) ^= constant(0)];
+                    } else {
+                        auto address = term(createDereferenceAddress(ud_obj_.operand[0]));
+                        _[dereference(address, width) ^= xmmPart(1, 0, width)];
+                    }
+                    break;
+                }
+                // Fall through to the implicit string forms.
+            case UD_Icmpsb: case UD_Icmpsw: case UD_Icmpsq:
+            case UD_Imovsb: case UD_Imovsw: case UD_Imovsq:
             case UD_Iscasb: case UD_Iscasw: case UD_Iscasd: case UD_Iscasq:
             case UD_Istosb: case UD_Istosw: case UD_Istosd: case UD_Istosq: {
                 SmallBitSize accessSize;
@@ -1131,23 +1170,6 @@ public:
                     less ^= ~(sf == of),
                     less_or_equal ^= less | zf,
                     below_or_equal ^= cf | zf
-                ];
-                break;
-            }
-            case UD_Isbb: {
-                _[
-                    less             ^= signed_(operand(0))   <  operand(1) + zero_extend(cf),
-                    less_or_equal    ^= signed_(operand(0))   <= operand(1) + zero_extend(cf),
-                    cf               ^= unsigned_(operand(0)) <  operand(1) + zero_extend(cf),
-                    below_or_equal   ^= unsigned_(operand(0)) <= operand(1) + zero_extend(cf),
-
-                    operand(0) ^= operand(0) - (operand(1) + zero_extend(cf)),
-
-                    pf ^= intrinsic(),
-                    zf ^= operand(0) == constant(0) + zero_extend(cf),
-                    sf ^= signed_(operand(0)) < constant(0) + zero_extend(cf),
-                    of ^= intrinsic(),
-                    af ^= intrinsic()
                 ];
                 break;
             }

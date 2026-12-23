@@ -302,6 +302,17 @@ void TypeAnalyzer::analyze(const BinaryOperator *binary) {
     const dflow::Value *leftValue = dataflow.getValue(binary->left());
     const dflow::Value *rightValue = dataflow.getValue(binary->right());
 
+    // The first step of a carry/borrow chain can wrap even when the flag
+    // is constant. Keep the arithmetic unsigned when that flag folds to 1.
+    if (binary->operatorKind() == BinaryOperator::ADD || binary->operatorKind() == BinaryOperator::SUB) {
+        const auto *extension = binary->right()->asUnaryOperator();
+        if (extension && extension->operatorKind() == UnaryOperator::ZERO_EXTEND &&
+            extension->operand()->size() == 1 && !leftType->isPointer()) {
+            leftType->makeUnsigned();
+            type->makeUnsigned();
+        }
+    }
+
     switch (binary->operatorKind()) {
         case BinaryOperator::FLOAT_ADD:
         case BinaryOperator::FLOAT_SUB:

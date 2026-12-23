@@ -54,12 +54,15 @@ def corpus(nocode, cc, cxx, out, optimization):
     # structural checks only, since the decompiler does not recover full C++ types.
     objects = []
     for source, functions in (("folding.c", ("masked", "bounded", "rotate_fields", "combine")),
-                              ("lanes.S", ("read_high", "vector_roundtrip", "extract_byte", "extract_bit", "clear_high"))):
+                              ("lanes.S", ("read_high", "vector_roundtrip", "extract_byte", "extract_bit", "clear_high",
+                                           "scalar_single", "scalar_double", "sub_one", "add_one", "borrow_out",
+                                           "carry_out", "sub_equal", "add_overflow", "sub_overflow"))):
         obj = out / (source + ".o")
         command(cc, *flags, *["-D" + f + "=ref_" + f for f in functions],
                 "-c", FIXTURES / source, "-o", obj)
         objects.append(obj)
-    command(cxx, "-std=c++11", "-I", out, FIXTURES / "compare.cpp", *objects, "-o", out / "compare")
+    sanitize = ["-fsanitize=undefined", "-fno-sanitize-recover=all"] if "--ubsan" in sys.argv else []
+    command(cxx, "-std=c++11", *sanitize, "-I", out, FIXTURES / "compare.cpp", *objects, "-o", out / "compare")
     command(out / "compare")
 
 

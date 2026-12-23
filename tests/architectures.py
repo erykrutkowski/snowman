@@ -42,6 +42,29 @@ def check(nocode, expected, path):
     path.write_bytes(bytes.fromhex("48c7c0f9ffffff 4801f8 c3"))
     assert "return rdi - 7;" in run(nocode, "--raw=x86-64", "--base=1000", path)
 
+    # Check incoming versus outgoing carry, zero, sign and overflow.
+    for mode in ("i386", "x86-64"):
+        for code, result in (
+                ("b82a000000 f8 83d82b", "0xffffffff"),  # 42 - 43 with no incoming borrow
+                ("b82a000000 f9 83d801", "40"),
+                ("b82a000000 f9 83d0ff 0f92c0 0fb6c0", "1"),  # Same value with carry out
+                ("b8ffffff7f f9 83d000 0f90c0 0fb6c0", "1"),
+                ("b800000080 f9 83d800 0f90c0 0fb6c0", "1"),
+                ("b82a000000 f9 83d829 0f94c0 0fb6c0", "1"),
+                ("b800400000 9e 0f94c0 0fb6c0", "1"),  # SAHF takes ZF from AH bit 6
+                ("b800800000 9e 0f98c0 0fb6c0", "1"),
+                ("b800040000 9e 0f9ac0 0fb6c0", "1")):
+            path.write_bytes(bytes.fromhex(code + " c3"))
+            text = run(nocode, "--raw=" + mode, "--base=1000", path)
+            if mode == "i386" and result == "0xffffffff":
+                result = "-1"
+            assert f"return {result};" in text, (mode, code, text)
+    path.write_bytes(bytes.fromhex("a5 c3"))
+    assert "*rdi = *rsi;" in run(nocode, "--raw=x86-64", path)
+    path.write_bytes(bytes.fromhex("f20fc2c101 c3"))
+    text = run(nocode, "--raw=x86-64", path)
+    assert "cmpsd xmm0" in text and "rdi" not in text and "rsi" not in text, text
+
     # Thumb is an encoding mode of ARM32. IT predicates must survive
     # re-decoding for both display and analysis.
     thumb = ["--raw=thumb-le", "--base=1000"]
