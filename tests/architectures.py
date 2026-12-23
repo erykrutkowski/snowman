@@ -67,6 +67,14 @@ def check(nocode, expected, path):
     # A packed zero operation alone does not establish a scalar return.
     path.write_bytes(bytes.fromhex("0f57c0 c3"))
     assert "int128_t fun_1000()" in run(nocode, "--raw=x86-64", "--base=1000", path)
+    # Clang at -O0 spills a double before converting it in place. The
+    # untouched high half of the source is not part of the float result.
+    path.write_bytes(bytes.fromhex("f20f114424f8 f20f104424f8 f20f5ac0 c3"))
+    text = run(nocode, "--raw=x86-64", "--base=1000", path)
+    assert "float fun_1000(double a1)" in text and "return static_cast<float>(a1);" in text, text
+    # Converting a different register does not consume those upper bits.
+    path.write_bytes(bytes.fromhex("f20f1007 f20f5ac1 c3"))
+    assert "int128_t fun_1000(" in run(nocode, "--raw=x86-64", "--base=1000", path)
 
     # Thumb is an encoding mode of ARM32. IT predicates must survive
     # re-decoding for both display and analysis.

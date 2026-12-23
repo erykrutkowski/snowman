@@ -484,7 +484,8 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUsedReturnValueLocations(const
 // A legacy scalar SSE load or calculation can leave zeroes above its
 // result in XMM0. Do not treat those zeroes as part of the return value.
 // Keep packed results and mixed definitions at their original width.
-static bool hasScalarResult(const MemoryLocation &reg, const dflow::ReachingDefinitions &defs) {
+static bool hasScalarResult(const MemoryLocation &reg, const dflow::ReachingDefinitions &defs,
+                            const dflow::Dataflow &flow) {
     const auto &chunks = defs.chunks();
     if (reg.size() != 128 || chunks.size() < 2 || chunks.front().location().addr() != reg.addr() ||
         chunks.front().definitions().size() != 1) {
@@ -508,8 +509,22 @@ static bool hasScalarResult(const MemoryLocation &reg, const dflow::ReachingDefi
                     unary->operatorKind() == UnaryOperator::FLOAT_SQRT))) {
         return false;
     }
+    // CVTSD2SS in place preserves bits 32..63 of the input double.
+    // Only ignore that fragment if this conversion read its exact definition.
+    const Term *converted = nullptr;
+    if (unary && unary->operatorKind() == UnaryOperator::FLOAT_CONVERT && low->size() == 32 &&
+        flow.getMemoryLocation(unary->operand()) == reg.resized(64)) {
+        const auto &input = flow.getDefinitions(unary->operand()).chunks();
+        if (input.size() == 1 && input.front().definitions().size() == 1 &&
+            input.front().location() == reg.resized(64) && input.front().definitions().front()->size() == 64) {
+            converted = input.front().definitions().front();
+        }
+    }
     for (std::size_t i = 1; i < chunks.size(); ++i) {
         foreach (const Term *definition, chunks[i].definitions()) {
+            if (definition == converted && chunks[i].location() == reg.shifted(32).resized(32)) {
+                continue;
+            }
             const auto *upper = definition->statement() ? definition->statement()->asAssignment() : nullptr;
             if (!upper || upper->left() != definition || !upper->right()->asConstant() ||
                 upper->right()->asConstant()->value().value() != 0) {
@@ -537,7 +552,7 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
         MemoryLocation unusedPart;
 
         const auto &defs = dataflow.getDefinitions(locationAndTerm.second);
-        const bool scalarResult = hasScalarResult(locationAndTerm.first, defs);
+        const bool scalarResult = hasScalarResult(locationAndTerm.first, defs, dataflow);
         foreach (const auto &chunk, defs.chunks()) {
             if (scalarResult && chunk.location().addr() != locationAndTerm.first.addr()) {
                 break;
