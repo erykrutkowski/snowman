@@ -22,7 +22,15 @@ int main() {
     TEST_CHECK(demangler.demangle("_Z3fooi") == "foo(int)");
 
     Tree tree;
+    tree.setIntSize(32);
     const auto *number = tree.makeIntegerType(32, false);
+    const auto *byte = tree.makeIntegerType(8, true);
+    const auto *half = tree.makeIntegerType(16, true);
+    const auto *word = tree.makeIntegerType(32, true);
+    TEST_CHECK(tree.integerPromotion(byte) == number);
+    TEST_CHECK(tree.integerPromotion(half) == number);
+    TEST_CHECK(tree.usualArithmeticConversion(number, half) == number);
+    TEST_CHECK(tree.usualArithmeticConversion(word, half) == word);
     auto value = [=](int n) { return std::make_unique<IntegerConstant>(n, number); };
     BinaryOperator flags(BinaryOperator::BITWISE_XOR,
         std::make_unique<BinaryOperator>(BinaryOperator::LT, value(1), value(2)),
