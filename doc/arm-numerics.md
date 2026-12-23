@@ -1,8 +1,8 @@
 # Recovering arithmetic from ARM binaries
 
-The [RC2 release](release.md) introduced scalar floating-point recovery
+The [RC2 release](https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.2) introduced scalar floating-point recovery
 on ARM. This guide also covers the later extend-and-add fixes, CLS and
-AArch64 rounding operations on `recovered`. Open a native library or
+AArch64 rounding and scalar integer operations in RC3. Open a native library or
 executable in the desktop application or run `nocode` on the host.
 An Android device is unnecessary.
 
@@ -102,6 +102,12 @@ registers do not always reveal the source declaration or parameter order.
   exact [FEAT_CSSC CTZ](https://www.scs.stanford.edu/~zyedidia/arm64/ctz.html)
   decoder for the bundled Capstone revision. High products occur in
   optimized division by constants.
+* **Scalar integer operations in D registers.** AArch64 uses the same
+  registers for doubles and 64-bit integer lanes. Snowman preserves the
+  bits across transfers and recovers wrapping sums, differences, shifts,
+  shift-and-adds and byte masks. For example, `ushr d0, d1, #64` clears
+  the result, while `sshr d0, d1, #64` replicates the sign bit. The
+  separate packed vector encodings remain explicit assembly.
 * **Extension and sign bits.** A32 and T32 rotate a full word before
   extending a byte or halfword. UXTAB, UXTAH, SXTAB and SXTAH add the
   result to the original 32-bit accumulator. The generated unsigned
@@ -153,7 +159,7 @@ All six configurations run when AArch64 is enabled. Disabling it retains
 the four ARM32 configurations.
 
 The [C source](../tests/fixtures/arm_numeric.c) has 38 common functions
-and 60 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
+and 69 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
 compares unedited generated functions with the known source or explicit
 machine results. Identical outputs in a configuration reuse the comparison.
 Each run covers 289 integer boundary pairs, 2,744 floating-point boundary

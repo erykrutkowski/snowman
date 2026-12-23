@@ -38,6 +38,12 @@ paired loads and [stores](https://mikhailarkhipov.github.io/ARM-doc/A32/strd_i.h
 it uses both encoded registers and preserves the original address when
 a load overwrites an input to the address calculation.
 
+For ADC and SBC, Snowman reads the old carry before writing a result
+or updating flags. RSC reverses the order of subtraction in A32. The
+encoded S bit distinguishes a carry read from a flag update. Compact
+Thumb uses its position in an IT block. Shifted operands and writes to
+the PC remain explicit assembly in these cases.
+
 The [A64 analyzer](../src/nc/arch/arm64/Arm64InstructionAnalyzer.cpp)
 preserves the comparison and fallback flags for CCMP and CCMN. For example,
 Clang 21 lowered `x < 10 && y > 5` to a conditional compare in the optimized
@@ -101,7 +107,7 @@ Java declaration requires additional information.
 
 ## JNIEnv table calls
 
-The development branch recognizes 28 fixed-signature methods in named
+RC3 recognizes 28 fixed-signature methods in named
 little-endian ARM, Thumb and AArch64 JNI functions. For example, in the
 [array length fixture](../tests/fixtures/arm_jni_table.c) the first
 argument is the environment, the second is unused and the third is the
@@ -159,6 +165,12 @@ build/nocode/nocode --print-symbols --demangle "$samples/arm/symbols/stripped.so
 The [driver](../tests/android_arm.py) compiles the same
 [C source](../tests/fixtures/android_arm.c) at `-O0`, `-O2` and `-Os`.
 Each combination produces a normal and a stripped shared object.
+
+The driver also builds [carry chains](../tests/fixtures/arm_chain.S)
+in both symbol variants. The [reference](../tests/fixtures/compare_arm_chain.cpp)
+checks ten A32 functions and nine Thumb functions on 81 boundary pairs
+and 4,096 generated pairs with both incoming carry values. Wider arithmetic
+computes the expected flags independently of Snowman's implementation.
 
 | Directory | Target and mode | Functions |
 |---|---|---:|

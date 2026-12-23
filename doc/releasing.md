@@ -131,8 +131,11 @@ ctest --test-dir "$work/export" --output-on-failure | tee "$work/export.log"
 
 The source archive has no Git history, so omit only the historical suite
 and expect fourteen suites.
-Check that the exported version matches the tag. The verifier compares
-the source archive with Git, checks installed executable paths and notices,
+Check that the exported version matches the tag.
+Use a separate distribution directory containing only the two archives
+and `SHA256SUMS`. The verifier compares the source archive with Git,
+checks the Linux archive against the expected file list, rejects links
+and duplicate entries, checks installed executable paths and notices,
 and substitutes the extracted programs into the integration tests. Each
 of `8086`, `i386`, `x86-64`, `arm-le`, `arm-be`, `aarch64`, `mips-le` and
 `mips-be` must produce `return 42;` on its matching sample.
@@ -173,7 +176,8 @@ authenticated, the pre-release workflow is as follows.
 ```bash
 gh release create "$tag" --verify-tag --draft --prerelease \
   --title "Snowman $tag" --notes-file doc/release.md \
-  "$work/dist/"*.tar.gz "$work/dist/SHA256SUMS"
+  "$work/dist/snowman-${tag#v}-linux-x86_64.tar.gz" \
+  "$work/dist/snowman-${tag#v}-source.tar.gz" "$work/dist/SHA256SUMS"
 gh release view "$tag" --json isDraft,isPrerelease,tagName,assets
 ```
 

@@ -427,3 +427,42 @@ behavior. All new examples were written for this repository.
   caught a zero-flag error after C++ integer promotion. The test compares
   both incoming carry values and checks the result, carry, zero, sign
   and overflow independently.
+
+## RC3 instruction review and package checks
+
+The [Ghidra SLEIGH guide](https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/Features/Decompiler/src/main/doc/sleigh.xml)
+and [Remill's instruction guide](https://github.com/lifting-bits/remill/blob/master/docs/ADD_AN_INSTRUCTION.md)
+informed the review of encoded operands, side effects and independent
+reference checks. [Scalable Validation of Binary Lifters](https://sushant94.me/publications/20pldi.pdf)
+motivated testing individual outputs and flags as well as composed
+operations. These are differential tests with finite inputs. The changes
+below are local implementations in Snowman's existing IR.
+
+* `44c1f40` keeps integer zero distinct from a function at address zero.
+  Direct calls still resolve. A floating-point constant returned as raw
+  bits now uses its exact representation. `8a84976` checks the two zero
+  arguments in Yegor Derevenets's historical structure-call example.
+* `b966ae2` models 64-bit scalar integer instructions in AArch64 D
+  registers. [SSHR](https://www.scs.stanford.edu/~zyedidia/arm64/sshr_advsimd.html)
+  and [USHR](https://www.scs.stanford.edu/~zyedidia/arm64/ushr_advsimd.html)
+  allow a shift by 64. The IR handles this at decode time to keep C++
+  shifts defined. [MOVI](https://www.scs.stanford.edu/~zyedidia/arm64/movi_advsimd.html)
+  expands each bit of the immediate to a byte. Nine [machine examples](../tests/fixtures/arm_numeric.c)
+  exercise masks, shifts, accumulations and wrapping sums and differences.
+* `3a20d95` separates the carry input from flag writes in the original
+  A32 and Thumb analyzer. The bundled decoder can indicate a flag write
+  on an A32 ADC whose S bit is clear. See [Arm's ADC encodings](https://support.arm.com/documentation/ddi0597/2025-12/Base-Instructions/ADC--ADCS--register---Add-with-Carry--register--)
+  and the [ARMv7 reference](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e#page=300).
+  Consecutive instructions now distinguish a preserved carry from an
+  updated one. Both cases are in the [carry tests](../tests/fixtures/arm_chain.S).
+* `96a3600` reuses the AArch64 high-product IR for one-operand x86
+  [MUL](https://www.felixcloutier.com/x86/mul) and
+  [IMUL](https://www.felixcloutier.com/x86/imul). The upper result used
+  to be an opaque intrinsic. A separate low-word operation wraps without
+  signed C++ overflow. The native [assembly checks](../tests/fixtures/lanes.S)
+  observe both halves, overlapping inputs, CF and OF. The 32-bit and
+  64-bit [BSWAP](https://www.felixcloutier.com/x86/bswap) forms now
+  use the shared byte-swap operation. The 16-bit result stays undefined.
+* `a2c0fbc` checks the three distribution filenames and the Linux
+  archive contents before extraction. The source archive must still
+  match the tagged Git export byte for byte.

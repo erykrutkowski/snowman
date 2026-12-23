@@ -48,6 +48,8 @@ They have no normal process startup code. Do not launch them as programs.
 * link:../tests/fixtures/lanes.S[lanes.S] checks a constant byte, a variable
   byte, a one-bit dependency, a 32-bit write that clears upper bits,
   scalar and vector transfers, and carry, borrow and overflow flags.
+  It also checks one-operand MUL and IMUL at four widths, including
+  overlapping registers, plus BSWAP on 32-bit and 64-bit words.
 * link:../tests/fixtures/scalar_sse.cpp[scalar_sse.cpp] covers single and
   double addition, subtraction, multiplication, division, square roots
   and conversion between the two precisions.
@@ -62,8 +64,10 @@ The test includes the generated `folding.cpp`, `lanes.cpp` and
 `recovered_sse.cpp` unchanged in link:../tests/fixtures/compare.cpp[compare.cpp].
 The original C and assembly use separate reference symbols and the
 floating-point references use a separate namespace. At each optimization
-level 16 functions are compared on 81 integer boundary pairs and 4,096
+level 37 functions are compared on 324 integer boundary pairs and 4,096
 deterministic pairs. Two constant functions are checked separately.
+The host supplies signed and unsigned 128-bit aliases for the high
+word of a 64-bit product.
 The 12 scalar SSE functions use 144 floating-point boundary pairs and
 4,096 deterministic pairs. Both signs of zero must be preserved and
 two NaNs may have different payloads. Run this test only on the fixed, trusted

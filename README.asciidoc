@@ -10,7 +10,7 @@ SmartDec authors' work. The original source archive matched all 1,032 files
 at commit `6fed71c`. The branch `recovered` continues its 730-commit history.
 The tag `recovered-20221208171505` marks the unmodified snapshot.
 
-Download https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.2[Snowman v0.2.0-rc.2]
+Download https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.3[Snowman v0.2.0-rc.3]
 or follow the build instructions below. The Linux x86-64 package includes
 the desktop application and CLI with all eight input architectures enabled.
 See the link:doc/release.md[release notes and runtime requirements].
@@ -65,7 +65,7 @@ link:doc/arm64.md[ARM64 coverage and validation] for its limits.
 === Decompile Android native libraries
 
 Open an extracted `.so` in the desktop application or pass it to `nocode`.
-RC2 follows ARM and Thumb-2 transitions in `armeabi-v7a` ELF files
+Snowman follows ARM and Thumb-2 transitions in `armeabi-v7a` ELF files
 and uses the AArch64 backend for `arm64-v8a`. It also fixes a crash
 when analyzing compact Thumb instructions.
 
@@ -82,7 +82,7 @@ and validated overload suffixes to recover skipped positions and the order
 of mixed integer and floating-point arguments. See
 link:doc/android-arm.md[Android ARM analysis, examples and limitations].
 
-The development branch also identifies 28 fixed-signature JNI table
+RC3 identifies 28 fixed-signature JNI table
 methods in supported ARM and AArch64 call patterns. For example, an
 indirect call can now show `/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)`.
 The link:doc/arm-source-study.md[ARM source study] compares this with RC2,
@@ -90,8 +90,9 @@ credits the projects reviewed and shows how to verify the changes.
 
 On AArch64, the recognizer also handles wrappers beginning with a
 supported branch-protection marker. Snowman retains the instruction in
-the output. The development branch recovers carry chains and directed
-rounding on AArch64, and scalar SSE arithmetic and conversions on x86-64.
+the output. RC3 recovers carry chains on ARM, Thumb and AArch64,
+directed rounding and scalar integer shifts on AArch64, and scalar
+SSE arithmetic, full products and byte swaps on x86-64.
 See the link:doc/recovery-review.md[examples and test results] for the
 patterns checked and the remaining limits.
 

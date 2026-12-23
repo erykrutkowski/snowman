@@ -56,7 +56,10 @@ instruction assembly and logical-immediate decoding.
   comparisons (including FCCMP and FCCMPE), selects, bit transfers,
   explicit rounding, conversions to and from integers, indexed loads,
   pairs and literals.
-  The scalar `movi dN, #0` idiom clears the low 64 bits.
+* Scalar Advanced SIMD integer operations on D registers include ADD,
+  SUB, SHL, SSHR, USHR, SSRA, USRA and MOVI byte masks. The shift-and-add
+  forms read the previous destination. Right shifts by 64 produce zero
+  or a sign mask without a C++ shift by the register width.
   See [the numeric examples and test matrix](arm-numerics.md).
 * Unmodeled instructions retain their assembly text. An undecodable
   aligned word is displayed as `.inst` with its raw value. A short
