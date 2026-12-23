@@ -43,6 +43,29 @@ double widen(float x) { return (double)x; }
 float narrow(double x) { return (float)x; }
 
 #if defined(__aarch64__) || defined(TEST_A64)
+float floor_f(float x) { return __builtin_floorf(x); }
+double floor_d(double x) { return __builtin_floor(x); }
+float ceil_f(float x) { return __builtin_ceilf(x); }
+double ceil_d(double x) { return __builtin_ceil(x); }
+float trunc_f(float x) { return __builtin_truncf(x); }
+double trunc_d(double x) { return __builtin_trunc(x); }
+float round_f(float x) { return __builtin_roundf(x); }
+double round_d(double x) { return __builtin_round(x); }
+
+// The machine conversion saturates outside the range of a C cast.
+// Force each instruction and check against a separate host reference.
+#if defined(__aarch64__) && !defined(TEST_A64)
+#define CONVERSION(type, name, input, instruction) \
+    type name(input x) { type r; __asm__(instruction : "=r"(r) : "w"(x)); return r; }
+CONVERSION(int, floor_i32, float, "fcvtms %w0, %s1")
+CONVERSION(W, floor_u64, double, "fcvtmu %0, %d1")
+CONVERSION(long long, ceil_i64, float, "fcvtps %0, %s1")
+CONVERSION(U, ceil_u32, double, "fcvtpu %w0, %d1")
+CONVERSION(long long, round_i64, double, "fcvtas %0, %d1")
+CONVERSION(U, round_u32, float, "fcvtau %w0, %s1")
+#undef CONVERSION
+#endif
+
 // Clang sometimes implements __builtin_clrsb as EOR, CLZ, SUB. Force
 // the single-instruction form only on the foreign side of this test.
 U sign_bits(int x) {

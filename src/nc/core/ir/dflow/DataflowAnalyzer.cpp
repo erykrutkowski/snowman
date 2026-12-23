@@ -571,6 +571,10 @@ AbstractValue DataflowAnalyzer::apply(const UnaryOperator *unary, const Abstract
         case UnaryOperator::FLOAT_NEGATE:
         case UnaryOperator::FLOAT_ABS:
         case UnaryOperator::FLOAT_SQRT:
+        case UnaryOperator::FLOAT_FLOOR:
+        case UnaryOperator::FLOAT_CEIL:
+        case UnaryOperator::FLOAT_TRUNC:
+        case UnaryOperator::FLOAT_ROUND:
         case UnaryOperator::FLOAT_CONVERT:
         case UnaryOperator::FLOAT_FROM_SIGNED:
         case UnaryOperator::FLOAT_FROM_UNSIGNED:

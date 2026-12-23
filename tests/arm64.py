@@ -123,9 +123,17 @@ def check(nocode, path):
     output = run(nocode, path)
     assert "prfm " in output and "ldr q0," in output and "fadd v0.4s," in output, output
     # Fixed-point, packed and different rounding modes cannot reuse FCVTZS.
-    write(0x1e18e000, 0x0ea1b800, 0x1e280000, 0x9e640000, RET)
+    write(0x1e18e000, 0x0ea1b800, 0x1e200000, 0x9e610000, 0x1e244000, 0x1e67c000, RET)
     output = run(nocode, path)
-    assert output.count("__asm__") == 4 and "std::isnan(" not in output, output
+    assert output.count("__asm__") == 6 and "std::isnan(" not in output, output
+    for op, rounding in ((0x1e300000, "floor"), (0x1e280000, "ceil"), (0x1e240000, "round")):
+        for wide in (0, 1 << 31):
+            for double in (0, 1 << 22):
+                for unsigned in (0, 1 << 16):
+                    write(op | wide | double | unsigned, RET)
+                    output = run(nocode, path)
+                    assert f"std::{rounding}(" in output and "__asm__" not in output, output
+                    assert ("std::isnan(" in output) == (not unsigned), output
     write(0xffffffff, RET)
     assert ".inst 0xffffffff" in run(nocode, path)
     write(MOV42, RET)

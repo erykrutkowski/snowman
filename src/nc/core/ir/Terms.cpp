@@ -95,6 +95,7 @@ UnaryOperator::UnaryOperator(int operatorKind, std::unique_ptr<Term> operand, Sm
         case BIT_REVERSE: case BYTE_SWAP:
         case BITS_TO_FLOAT: case FLOAT_TO_BITS:
         case FLOAT_VALUE: case FLOAT_NEGATE: case FLOAT_ABS: case FLOAT_SQRT:
+        case FLOAT_FLOOR: case FLOAT_CEIL: case FLOAT_TRUNC: case FLOAT_ROUND:
             assert(size == operand_->size());
             break;
         case FLOAT_IS_NAN:
@@ -149,6 +150,10 @@ void UnaryOperator::print(QTextStream &out) const {
         case FLOAT_NEGATE: out << "fneg "; break;
         case FLOAT_ABS: out << "fabs "; break;
         case FLOAT_SQRT: out << "fsqrt "; break;
+        case FLOAT_FLOOR: out << "floor "; break;
+        case FLOAT_CEIL: out << "ceil "; break;
+        case FLOAT_TRUNC: out << "trunc "; break;
+        case FLOAT_ROUND: out << "round "; break;
         case FLOAT_CONVERT: out << "fcvt "; break;
         case FLOAT_FROM_SIGNED: out << "scvtf "; break;
         case FLOAT_FROM_UNSIGNED: out << "ucvtf "; break;

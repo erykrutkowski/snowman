@@ -901,9 +901,22 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
         case UnaryOperator::FLOAT_NEGATE:
             return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::NEGATION, std::move(operand));
         case UnaryOperator::FLOAT_SQRT:
-        case UnaryOperator::FLOAT_ABS: {
-            auto call = makeIntrinsicCall(QLatin1String(unary->operatorKind() == UnaryOperator::FLOAT_SQRT ?
-                                          "std::sqrt" : "std::fabs"), tree().makeFloatType(unary->size()));
+        case UnaryOperator::FLOAT_ABS:
+        case UnaryOperator::FLOAT_FLOOR:
+        case UnaryOperator::FLOAT_CEIL:
+        case UnaryOperator::FLOAT_TRUNC:
+        case UnaryOperator::FLOAT_ROUND: {
+            const char *name;
+            switch (unary->operatorKind()) {
+                case UnaryOperator::FLOAT_SQRT: name = "std::sqrt"; break;
+                case UnaryOperator::FLOAT_ABS: name = "std::fabs"; break;
+                case UnaryOperator::FLOAT_FLOOR: name = "std::floor"; break;
+                case UnaryOperator::FLOAT_CEIL: name = "std::ceil"; break;
+                case UnaryOperator::FLOAT_TRUNC: name = "std::trunc"; break;
+                case UnaryOperator::FLOAT_ROUND: name = "std::round"; break;
+                default: unreachable();
+            }
+            auto call = makeIntrinsicCall(QLatin1String(name), tree().makeFloatType(unary->size()));
             call->addArgument(std::move(operand));
             return call;
         }

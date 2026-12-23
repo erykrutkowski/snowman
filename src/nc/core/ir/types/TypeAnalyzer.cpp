@@ -225,6 +225,10 @@ void TypeAnalyzer::analyze(const UnaryOperator *unary) {
         case UnaryOperator::FLOAT_NEGATE:
         case UnaryOperator::FLOAT_ABS:
         case UnaryOperator::FLOAT_SQRT:
+        case UnaryOperator::FLOAT_FLOOR:
+        case UnaryOperator::FLOAT_CEIL:
+        case UnaryOperator::FLOAT_TRUNC:
+        case UnaryOperator::FLOAT_ROUND:
         case UnaryOperator::FLOAT_CONVERT:
             operandType->makeFloat();
             type->makeFloat();

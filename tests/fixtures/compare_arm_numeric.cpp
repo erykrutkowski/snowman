@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <limits>
 #include <type_traits>
 
@@ -123,6 +124,12 @@ static void conversions(double a) {
     CONVERT(uint64_t, to_wide_f, x);
     CONVERT(int64_t, to_long_d, a);
     CONVERT(uint64_t, to_wide_d, a);
+    check("floor_i32", expectedInteger<int32_t>(std::floor(x)), int32_t(recovered::floor_i32(x)));
+    check("floor_u64", expectedInteger<uint64_t>(std::floor(a)), uint64_t(recovered::floor_u64(a)));
+    check("ceil_i64", expectedInteger<int64_t>(std::ceil(x)), int64_t(recovered::ceil_i64(x)));
+    check("ceil_u32", expectedInteger<uint32_t>(std::ceil(a)), uint32_t(recovered::ceil_u32(a)));
+    check("round_i64", expectedInteger<int64_t>(std::round(a)), int64_t(recovered::round_i64(a)));
+    check("round_u32", expectedInteger<uint32_t>(std::round(x)), uint32_t(recovered::round_u32(x)));
 #endif
 #undef CONVERT
 }
@@ -144,6 +151,14 @@ static void scalars(double a, double b, double c) {
     FP(widen(x));
     FP(narrow(a));
 #ifdef TEST_A64
+    FP(floor_f(x));
+    FP(floor_d(a));
+    FP(ceil_f(x));
+    FP(ceil_d(a));
+    FP(trunc_f(x));
+    FP(trunc_d(a));
+    FP(round_f(x));
+    FP(round_d(a));
     FP(abs_f(x));
     FP(choose_f(x, y));
     FP(fused_f(x, y, z));
@@ -175,6 +190,13 @@ int main() {
         0x1.fffffep127, 0x1.000002p0, 0x1.fffffcp-1, INFINITY, -INFINITY, NAN};
     for (double a : values) for (double b : values) for (double c : values) scalars(a, b, c);
     scalars(1. + 0x1p-52, 1. - 0x1p-52, 1.);
+    for (double tie : {-2.5, -1.5, -0.5, 0.5, 1.5, 2.5}) {
+        scalars(tie, 1., 1.);
+        scalars(std::nextafter(tie, -INFINITY), 1., 1.);
+        scalars(std::nextafter(tie, INFINITY), 1., 1.);
+        scalars(std::nextafter(float(tie), -INFINITY), 1., 1.);
+        scalars(std::nextafter(float(tie), INFINITY), 1., 1.);
+    }
     const double limits[] = {-0x1p63, -0x1p31, -1., 0., 1., 0x1p31, 0x1p32, 0x1p63, 0x1p64};
     for (double limit : limits) {
         conversions(limit);

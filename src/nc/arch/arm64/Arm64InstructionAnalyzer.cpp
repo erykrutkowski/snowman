@@ -444,20 +444,37 @@ class Lifter {
         const unsigned size = (word & (1u << 22)) ? 64 : 32;
         // The masks fix ftype<1> to zero, excluding FP16 and reserved forms.
         auto put = [&](TermExpression value) { writeFloat(append, rd, std::move(value)); };
+        const auto conversion = word & 0x7fbefc00; // Ignore sf, S/D, signedness and registers.
+        const auto rounding = word & 0xffbffc00;
         if ((word & 0xfffffc00) == 0x1e270000 || (word & 0xfffffc00) == 0x9e670000) {
             put(unary(U::BITS_TO_FLOAT, read(rn, size)));
         } else if ((word & 0xfffffc00) == 0x1e260000 || (word & 0xfffffc00) == 0x9e660000) {
             write(rd, unary(U::FLOAT_TO_BITS, fp(rn, size)));
         } else if ((word & 0xdfbffc00) == 0x5e21d800) { // Integer in S or D (scalar form).
             put(unary(word & (1u << 29) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, fp(rn, size)));
-        } else if ((word & 0x7fbefc00) == 0x1e380000) { // FCVTZS, FCVTZU to W/X
+        } else if (conversion == 0x1e380000 || conversion == 0x1e300000 ||
+                   conversion == 0x1e280000 || conversion == 0x1e240000) {
+            // FCVT{Z,M,P,A}{S,U} to W/X. Apply directed rounding before
+            // checking saturation. Leave nearest-even and fixed-point distinct.
             if (rd != 31) {
-                truncateAndSaturate(factory, program, instruction, append, fp(rn, size), width,
+                auto input = fp(rn, size);
+                if (conversion == 0x1e300000) input = unary(U::FLOAT_FLOOR, std::move(input));
+                if (conversion == 0x1e280000) input = unary(U::FLOAT_CEIL, std::move(input));
+                if (conversion == 0x1e240000) input = unary(U::FLOAT_ROUND, std::move(input));
+                truncateAndSaturate(factory, program, instruction, append, std::move(input), width,
                     word & (1u << 16), [&](const Block &out, TermExpression result) {
                         writeTo(out, rd, std::move(result));
                     });
             }
-        } else if ((word & 0x7fbefc00) == 0x1e220000) { // SCVTF, UCVTF
+        } else if (rounding == 0x1e254000) { // FRINTM
+            put(unary(U::FLOAT_FLOOR, fp(rn, size)));
+        } else if (rounding == 0x1e24c000) { // FRINTP
+            put(unary(U::FLOAT_CEIL, fp(rn, size)));
+        } else if (rounding == 0x1e25c000) { // FRINTZ
+            put(unary(U::FLOAT_TRUNC, fp(rn, size)));
+        } else if (rounding == 0x1e264000) { // FRINTA
+            put(unary(U::FLOAT_ROUND, fp(rn, size)));
+        } else if (conversion == 0x1e220000) { // SCVTF, UCVTF
             put(unary(word & (1u << 16) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, read(rn, width), size));
         } else if ((word & 0xffa01fe0) == 0x1e201000) { // FMOV immediate, VFPExpandImm
             const unsigned imm = (word >> 13) & 255;
