@@ -709,6 +709,7 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::doMakeStatement(const Sta
             auto callOperator = std::make_unique<likec::CallOperator>(std::move(target));
 
             if (auto callSignature = parent().signatures().getSignature(call)) {
+                callOperator->setComment(callSignature->comment());
                 if (auto callHook = parent().hooks().getCallHook(call)) {
                     foreach (const auto &argument, callSignature->arguments()) {
                         callOperator->addArgument(makeExpression(callHook->getArgumentTerm(argument.get())));
@@ -892,6 +893,12 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
             return call;
         }
         case UnaryOperator::FLOAT_TO_BITS: {
+            if (const auto *literal = operand->as<likec::FloatingConstant>()) {
+                if (literal->bits().size() == unary->size()) {
+                    return std::make_unique<likec::IntegerConstant>(literal->bits(),
+                        tree().makeIntegerType(unary->size(), true));
+                }
+            }
             auto call = makeIntrinsicCall(QLatin1String(unary->size() == 32 ?
                 "std::bit_cast<uint32_t>" : "std::bit_cast<uint64_t>"), tree().makeIntegerType(unary->size(), true));
             call->addArgument(std::move(operand));
@@ -900,9 +907,22 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
         case UnaryOperator::FLOAT_NEGATE:
             return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::NEGATION, std::move(operand));
         case UnaryOperator::FLOAT_SQRT:
-        case UnaryOperator::FLOAT_ABS: {
-            auto call = makeIntrinsicCall(QLatin1String(unary->operatorKind() == UnaryOperator::FLOAT_SQRT ?
-                                          "std::sqrt" : "std::fabs"), tree().makeFloatType(unary->size()));
+        case UnaryOperator::FLOAT_ABS:
+        case UnaryOperator::FLOAT_FLOOR:
+        case UnaryOperator::FLOAT_CEIL:
+        case UnaryOperator::FLOAT_TRUNC:
+        case UnaryOperator::FLOAT_ROUND: {
+            const char *name;
+            switch (unary->operatorKind()) {
+                case UnaryOperator::FLOAT_SQRT: name = "std::sqrt"; break;
+                case UnaryOperator::FLOAT_ABS: name = "std::fabs"; break;
+                case UnaryOperator::FLOAT_FLOOR: name = "std::floor"; break;
+                case UnaryOperator::FLOAT_CEIL: name = "std::ceil"; break;
+                case UnaryOperator::FLOAT_TRUNC: name = "std::trunc"; break;
+                case UnaryOperator::FLOAT_ROUND: name = "std::round"; break;
+                default: unreachable();
+            }
+            auto call = makeIntrinsicCall(QLatin1String(name), tree().makeFloatType(unary->size()));
             call->addArgument(std::move(operand));
             return call;
         }
@@ -1102,15 +1122,30 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                                                   tree().makeIntegerType(rightType->size(), rightType->isUnsigned()),
                                                   std::move(right)));
 
-        case BinaryOperator::ADD:
+        case BinaryOperator::ADD: {
+            // C++ promotes narrow integers to signed int. A register ADD
+            // with an extended operand wraps even at INT_MAX + 1.
+            auto narrowExtension = [](const likec::Expression *expr) {
+                const auto *op = expr->term() ? expr->term()->asUnaryOperator() : nullptr;
+                return op && (op->operatorKind() == UnaryOperator::ZERO_EXTEND ||
+                              op->operatorKind() == UnaryOperator::SIGN_EXTEND) &&
+                       (op->operand()->size() == 8 || op->operand()->size() == 16);
+            };
+            const auto &arch = parent().image().platform().architecture()->name();
+            const bool wrap = (binary->size() == 32 || binary->size() == 64) &&
+                !leftType->isPointer() && !rightType->isPointer() &&
+                (arch == QLatin1String("arm-le") || arch == QLatin1String("arm-be") ||
+                 arch == QLatin1String("aarch64")) &&
+                (narrowExtension(left.get()) || narrowExtension(right.get()));
             return std::make_unique<likec::BinaryOperator>(
                 likec::BinaryOperator::ADD,
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
-                                                  tree().makeIntegerType(leftType->size(), leftType->isUnsigned()),
+                                                  tree().makeIntegerType(leftType->size(), wrap || leftType->isUnsigned()),
                                                   std::move(left)),
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
                                                   tree().makeIntegerType(rightType->size(), rightType->isUnsigned()),
                                                   std::move(right)));
+        }
 
         case BinaryOperator::SUB:
             return std::make_unique<likec::BinaryOperator>(
@@ -1132,6 +1167,16 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                                                   tree().makeIntegerType(rightType->size(), rightType->isUnsigned()),
                                                   std::move(right)));
 
+        case BinaryOperator::MUL_LOW: {
+            // Use unsigned arithmetic even for the low half of IMUL.
+            // Widen 16-bit operands so C++ promotions cannot overflow int.
+            auto arithmetic = tree().makeIntegerType(std::max<int>(32, binary->size()), true);
+            auto product = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::MUL,
+                std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, arithmetic, std::move(left)),
+                std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, arithmetic, std::move(right)));
+            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                tree().makeIntegerType(binary->size(), true), std::move(product));
+        }
         case BinaryOperator::SIGNED_MUL_HIGH:
         case BinaryOperator::UNSIGNED_MUL_HIGH: {
             // Only the generated expression needs double precision. Keep
@@ -1179,10 +1224,31 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
                                                   tree().makeIntegerType(rightType->size(), true), std::move(right)));
 
-        case BinaryOperator::EQUAL:
-            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::EQ,
-                std::move(left),
-                std::move(right));
+        case BinaryOperator::EQUAL: {
+            // C++ promotes byte and halfword sums to int. A machine
+            // equality (including the zero flag) observes the wrapped
+            // result. For example, 0 - 1 - 255 is zero in eight bits.
+            const auto width = binary->left()->size();
+            auto sumOrDifference = [](const likec::Expression *expr) {
+                const auto *op = expr->as<likec::BinaryOperator>();
+                return op && (op->operatorKind() == likec::BinaryOperator::ADD ||
+                              op->operatorKind() == likec::BinaryOperator::SUB);
+            };
+            if ((width == 8 || width == 16) && width == binary->right()->size() &&
+                !leftType->isPointer() && !rightType->isPointer() &&
+                (sumOrDifference(left.get()) || sumOrDifference(right.get()))) {
+                auto narrow = [&](std::unique_ptr<likec::Expression> &operand) {
+                    const auto *constant = operand->as<likec::IntegerConstant>();
+                    if (!constant || constant->value().value() != 0) {
+                        operand = std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                            tree().makeIntegerType(width, true), std::move(operand));
+                    }
+                };
+                narrow(left);
+                narrow(right);
+            }
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::EQ, std::move(left), std::move(right));
+        }
 
         case BinaryOperator::SIGNED_LESS:
             return std::make_unique<likec::BinaryOperator>(
@@ -1258,6 +1324,12 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
     const types::Type *type = parent().types().getType(term);
     if (type->isFloat() && !type->isInteger() && (value.size() == 32 || value.size() == 64)) {
         return std::make_unique<likec::FloatingConstant>(value, tree().makeFloatType(value.size()));
+    }
+
+    // Flat inputs commonly start at address zero. A numeric zero is not
+    // a reference to their first function. Calls resolve targets separately.
+    if (!value.value() && !type->isPointer()) {
+        return std::make_unique<likec::IntegerConstant>(value, tree().makeIntegerType(value.size(), type->isUnsigned()));
     }
 
 #ifdef NC_PREFER_FUNCTIONS_TO_CONSTANTS

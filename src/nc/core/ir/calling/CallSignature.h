@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <vector>
+#include <QString>
 
 #include <nc/core/ir/Term.h>
 
@@ -19,10 +20,14 @@ namespace calling {
  * Signature of a function: arguments, return value, name.
  */
 class CallSignature {
+    QString comment_; ///< Optional identification of an indirect callee.
     std::vector<std::shared_ptr<const Term>> arguments_; ///< Terms representing the arguments.
     std::shared_ptr<const Term> returnValue_; ///< Terms representing the return value.
 
 public:
+    const QString &comment() const { return comment_; }
+    void setComment(const QString &comment) { comment_ = comment; }
+
     /**
      * \return List of terms representing the arguments.
      */

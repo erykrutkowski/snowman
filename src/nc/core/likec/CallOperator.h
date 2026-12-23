@@ -28,6 +28,7 @@
 #include <vector>
 #include <memory>
 
+#include "Commentable.h"
 #include "Expression.h"
 
 namespace nc {
@@ -37,7 +38,7 @@ namespace likec {
 /**
  * Function call.
  */
-class CallOperator: public Expression {
+class CallOperator: public Expression, public Commentable {
     std::unique_ptr<Expression> callee_; ///< Callee.
     std::vector<std::unique_ptr<Expression> > arguments_; ///< Function arguments.
 

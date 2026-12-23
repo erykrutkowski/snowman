@@ -178,6 +178,34 @@ class Lifter {
         write(rd, std::move(result), allowStack && !flags);
     }
 
+    void arithmeticWithCarry() const {
+        const bool sub = word & (1u << 30);
+        const auto left = read(rn, width);
+        const auto right = read(rm, width);
+        const auto carry = regizter(Registers::cf());
+        // A64 C means no borrow on subtraction. Keep the incoming bit
+        // separate from the outgoing carry, even if Rd aliases Rn or Rm.
+        auto value = sub ? factory.value(left - zero_extend(~carry, width) - right)
+                         : factory.value(left + zero_extend(carry, width) + right);
+        if (!(word & (1u << 29))) {
+            write(rd, std::move(value));
+            return;
+        }
+        const MemoryLocationExpression saved(core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 0, width));
+        append[saved ^= std::move(value)];
+        const auto result = factory.value(saved);
+        signAndZero(append, result);
+        if (sub) {
+            append[regizter(Registers::vf()) ^= signed_((left ^ right) & (left ^ result)) < constant(0)];
+            append[carry ^= (unsigned_(right) < left) | (carry & (left == right))];
+        } else {
+            append[regizter(Registers::vf()) ^= signed_((left ^ result) & (right ^ result)) < constant(0)];
+            append[carry ^= (unsigned_(result) < left) | (carry & (result == left))];
+        }
+        comparisonsFromFlags(append);
+        write(rd, result);
+    }
+
     void conditionalCompare(bool floating = false) {
         // CCMP, CCMN and FCCMP(E) read the old flags before setting a fresh
         // comparison or the four literal NZCV bits. No GPR is written.
@@ -397,6 +425,42 @@ class Lifter {
         }
     }
 
+    // Scalar Advanced SIMD integer instructions use the same D registers
+    // as doubles. Transfer the bits, without a numeric FP conversion.
+    bool scalarInteger() const {
+        using U = core::ir::UnaryOperator;
+        auto bits = [&](unsigned reg) { return unary(U::FLOAT_TO_BITS, fp(reg, 64)); };
+        auto put = [&](TermExpression value) {
+            writeFloat(append, rd, unary(U::BITS_TO_FLOAT, std::move(value)));
+        };
+        if ((word & 0xfff8fc00) == 0x2f00e400) { // MOVI Dd, each bit selects a byte of ones.
+            const unsigned mask = ((word >> 11) & 0xe0) | ((word >> 5) & 31);
+            Bits value = 0;
+            for (unsigned byte = 0; byte < 8; ++byte) {
+                if (mask & (1u << byte)) value |= Bits(0xff) << (byte * 8);
+            }
+            writeFloat(append, rd, factory.value(constant(value, 64)));
+        } else if ((word & 0xdfe0fc00) == 0x5ee08400) { // ADD/SUB Dd, Dn, Dm
+            if (word & (1u << 29)) put(factory.value(bits(rn) - bits(rm)));
+            else put(factory.value(bits(rn) + bits(rm)));
+        } else if ((word & 0xffc0fc00) == 0x5f405400) { // SHL by 0..63
+            put(factory.value(bits(rn) << constant((word >> 16) & 63, 64)));
+        } else if ((word & 0xdfc0ec00) == 0x5f400400) { // SSHR, USHR, SSRA, USRA
+            const unsigned amount = 64 - ((word >> 16) & 63);
+            const bool logical = word & (1u << 29);
+            // Right shifts permit 64. Use zero or the sign mask in that case.
+            auto value = logical ?
+                (amount == 64 ? factory.value(constant(0, 64)) :
+                                factory.value(unsigned_(bits(rn)) >> constant(amount, 64))) :
+                factory.value(signed_(bits(rn)) >> constant(amount == 64 ? 63 : amount, 64));
+            if (word & (1u << 12)) value = factory.value(bits(rd) + value);
+            put(std::move(value));
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     void floatFlags(const Block &out, const TermExpression &left, const TermExpression &right) const {
         using B = core::ir::BinaryOperator;
         // Unordered is NZCV = 0011. Integer signed LT includes unordered.
@@ -416,20 +480,37 @@ class Lifter {
         const unsigned size = (word & (1u << 22)) ? 64 : 32;
         // The masks fix ftype<1> to zero, excluding FP16 and reserved forms.
         auto put = [&](TermExpression value) { writeFloat(append, rd, std::move(value)); };
+        const auto conversion = word & 0x7fbefc00; // Ignore sf, S/D, signedness and registers.
+        const auto rounding = word & 0xffbffc00;
         if ((word & 0xfffffc00) == 0x1e270000 || (word & 0xfffffc00) == 0x9e670000) {
             put(unary(U::BITS_TO_FLOAT, read(rn, size)));
         } else if ((word & 0xfffffc00) == 0x1e260000 || (word & 0xfffffc00) == 0x9e660000) {
             write(rd, unary(U::FLOAT_TO_BITS, fp(rn, size)));
         } else if ((word & 0xdfbffc00) == 0x5e21d800) { // Integer in S or D (scalar form).
             put(unary(word & (1u << 29) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, fp(rn, size)));
-        } else if ((word & 0x7fbefc00) == 0x1e380000) { // FCVTZS, FCVTZU to W/X
+        } else if (conversion == 0x1e380000 || conversion == 0x1e300000 ||
+                   conversion == 0x1e280000 || conversion == 0x1e240000) {
+            // FCVT{Z,M,P,A}{S,U} to W/X. Apply directed rounding before
+            // checking saturation. Leave nearest-even and fixed-point distinct.
             if (rd != 31) {
-                truncateAndSaturate(factory, program, instruction, append, fp(rn, size), width,
+                auto input = fp(rn, size);
+                if (conversion == 0x1e300000) input = unary(U::FLOAT_FLOOR, std::move(input));
+                if (conversion == 0x1e280000) input = unary(U::FLOAT_CEIL, std::move(input));
+                if (conversion == 0x1e240000) input = unary(U::FLOAT_ROUND, std::move(input));
+                truncateAndSaturate(factory, program, instruction, append, std::move(input), width,
                     word & (1u << 16), [&](const Block &out, TermExpression result) {
                         writeTo(out, rd, std::move(result));
                     });
             }
-        } else if ((word & 0x7fbefc00) == 0x1e220000) { // SCVTF, UCVTF
+        } else if (rounding == 0x1e254000) { // FRINTM
+            put(unary(U::FLOAT_FLOOR, fp(rn, size)));
+        } else if (rounding == 0x1e24c000) { // FRINTP
+            put(unary(U::FLOAT_CEIL, fp(rn, size)));
+        } else if (rounding == 0x1e25c000) { // FRINTZ
+            put(unary(U::FLOAT_TRUNC, fp(rn, size)));
+        } else if (rounding == 0x1e264000) { // FRINTA
+            put(unary(U::FLOAT_ROUND, fp(rn, size)));
+        } else if (conversion == 0x1e220000) { // SCVTF, UCVTF
             put(unary(word & (1u << 16) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, read(rn, width), size));
         } else if ((word & 0xffa01fe0) == 0x1e201000) { // FMOV immediate, VFPExpandImm
             const unsigned imm = (word >> 13) & 255;
@@ -570,14 +651,16 @@ public:
 
     void lift() {
         if (word == 0xd503201f) return; // NOP
+        if (instruction->entryMarker()) {
+            using Assembly = core::ir::InlineAssembly;
+            append(std::make_unique<Assembly>(Assembly::Role::EntryMarker));
+            return;
+        }
         if ((word & 0xffffffe0) == 0xd53bd040 && rd != 31) { // MRS Xt, TPIDR_EL0
             write(rd, term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::ARM_THREAD_ID, 64)));
             return;
         }
-        if ((word & 0xffffffe0) == 0x2f00e400) { // MOVI Dd, #0
-            writeFloat(append, rd, factory.value(constant(0, 64)));
-            return;
-        }
+        if (scalarInteger()) return;
         if (((word & 0x7e000000) == 0x1e000000 || (word & 0xdfbffc00) == 0x5e21d800) && scalarFloat()) return;
         if ((word & 0xfffffc1f) == 0xd65f0000 || (word & 0xfffffc1f) == 0xd61f0000) {
             append[jump(read(rn, 64))]; // RET, BR
@@ -624,6 +707,8 @@ public:
             arithmetic(shifted((word >> 22) & 3, (word >> 10) & 63), false);
         } else if ((word & 0x1fe00000) == 0x0b200000 && ((word >> 10) & 7) <= 4) {
             arithmetic(extended(), true);
+        } else if ((word & 0x1fe0fc00) == 0x1a000000) {
+            arithmeticWithCarry();
         } else if ((word & 0x1f000000) == 0x0a000000) {
             logical(false);
         } else if ((word & 0x1f800000) == 0x12000000 && logical(true)) {
@@ -664,6 +749,12 @@ public:
             write(rd, (unsigned_(swapped) >> constant(32, 64)) | (swapped << constant(32, 64)));
         } else if ((word & 0x7ffffc00) == 0x5ac01000) {
             write(rd, count_leading_zeros(read(rn, width)));
+        } else if ((word & 0x7ffffc00) == 0x5ac01400) {
+            // CLS counts matching bits below the sign. Normalize the sign
+            // to zero so CLZ also handles zero and all-ones correctly.
+            auto value = read(rn, width);
+            auto sign = signed_(value) >> constant(width - 1, width);
+            write(rd, count_leading_zeros(value ^ sign) - constant(1, width));
         } else if (instruction->isCtz()) {
             write(rd, count_leading_zeros(unary(core::ir::UnaryOperator::BIT_REVERSE, read(rn, width))));
         } else if ((word & 0x7fe0f000) == 0x1ac02000) {

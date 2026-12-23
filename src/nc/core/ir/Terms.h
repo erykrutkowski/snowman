@@ -194,6 +194,10 @@ public:
         FLOAT_NEGATE,
         FLOAT_ABS,
         FLOAT_SQRT,
+        FLOAT_FLOOR,
+        FLOAT_CEIL,
+        FLOAT_TRUNC,
+        FLOAT_ROUND, ///< Nearest integer with ties away from zero.
         FLOAT_CONVERT, ///< Change floating-point precision.
         FLOAT_FROM_SIGNED,
         FLOAT_FROM_UNSIGNED,
@@ -280,6 +284,7 @@ public:
         FLOAT_LESS,
         FLOAT_LESS_OR_EQUAL,
         FLOAT_UNORDERED,
+        MUL_LOW, ///< Low half of a full product, with modular arithmetic.
     };
 
 private:

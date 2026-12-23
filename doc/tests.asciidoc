@@ -25,9 +25,9 @@ ctest --test-dir build --output-on-failure -R 'images|corpus'
 |`gui` |Native Linux, Python, Qt 5 Widgets and the offscreen plugin |Start the desktop application empty and with generated fixtures. Check the displayed source against CLI output and close the test window.
 |`images` |Python |Deterministic ELF and PE images, x86 and both ARM byte orders, bounds, range mapping, PE padding, COFF names and relocations.
 |`arm64` |Python, `NC_ENABLE_ARM64=ON` |W and X registers, flags, stack pairs, branches, alignment, unsupported words and image classes.
-|`arm64-corpus` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang C++ on Unix |Cross-compile C to AArch64 ELF, recompile the resulting pseudocode and compare it with reference functions on the host.
+|`arm64-corpus` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang C++ on Unix |Cross-compile C and carry-chain assembly to AArch64 ELF, recompile the resulting pseudocode and compare it with reference functions on the host.
 |`android-arm` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Build ARM, Thumb-2 and optionally AArch64 shared libraries. Check mixed code and data, C++ and JNI exports, stripped symbols and arithmetic results at three optimization levels.
-|`arm-jni` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare named JNI arguments and values in normal and stripped libraries. Check descriptor escapes, register gaps, mixed floating-point and integer order, prefix-free layouts, aliases and table offsets.
+|`arm-jni` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare named JNI arguments and values in normal and stripped libraries. Check descriptor escapes, register gaps, mixed floating-point and integer order, prefix-free layouts, aliases, table call arguments and rejected lookalikes. The optional `--ndk` run checks 28 slots against Android's `jni.h`.
 |`arm-numeric` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare scalar floating-point, bit transfers and integer results from Android and Linux ELF libraries and PIEs, including base and hard-float ARM32.
 |`mips` |Python, `NC_ENABLE_MIPS=ON` |Return values, pre-slot branch inputs, slot execution order, invalid transfers and unsupported ABI flags in both byte orders.
 |`corpus` |Python, native Linux x86-64 LP64, GCC or Clang |Compile included C, C++ and assembly at two optimization levels. Inspect symbols, source and spans. Recompile selected output and compare behavior.
@@ -46,8 +46,13 @@ They have no normal process startup code. Do not launch them as programs.
   comparison, rotation and unsigned arithmetic. A compiler can eliminate
   an unused argument when it proves the result constant.
 * link:../tests/fixtures/lanes.S[lanes.S] checks a constant byte, a variable
-  byte, a one-bit dependency, a 32-bit write that clears upper bits and a
-  vector-register round trip.
+  byte, a one-bit dependency, a 32-bit write that clears upper bits,
+  scalar and vector transfers, and carry, borrow and overflow flags.
+  It also checks one-operand MUL and IMUL at four widths, including
+  overlapping registers, plus BSWAP on 32-bit and 64-bit words.
+* link:../tests/fixtures/scalar_sse.cpp[scalar_sse.cpp] covers single and
+  double addition, subtraction, multiplication, division, square roots
+  and conversion between the two precisions.
 * link:../tests/fixtures/control.c[control.c] covers a record, a loop with
   early exits, a sparse switch, a repeated argument and a quoted string.
 * link:../tests/fixtures/classes.cpp[classes.cpp] provides C++ overloads,
@@ -55,13 +60,24 @@ They have no normal process startup code. Do not launch them as programs.
   symbols side by side. These checks do not assume recovery of a class
   definition or a correct prototype for every indirect call.
 
-The test includes the generated `folding.cpp` and `lanes.cpp` unchanged
-in link:../tests/fixtures/compare.cpp[compare.cpp]. It links separately
-compiled reference functions under different names. At each optimization
-level seven input-dependent or argument-taking functions are compared
-on 81 boundary pairs and 4,096 deterministic pairs. Two constant functions
-are checked separately. Run this execution test only on the fixed, trusted
+The test includes the generated `folding.cpp`, `lanes.cpp` and
+`recovered_sse.cpp` unchanged in link:../tests/fixtures/compare.cpp[compare.cpp].
+The original C and assembly use separate reference symbols and the
+floating-point references use a separate namespace. At each optimization
+level 37 functions are compared on 324 integer boundary pairs and 4,096
+deterministic pairs. Two constant functions are checked separately.
+The host supplies signed and unsigned 128-bit aliases for the high
+word of a 64-bit product.
+The 12 scalar SSE functions use 144 floating-point boundary pairs and
+4,096 deterministic pairs. Both signs of zero must be preserved and
+two NaNs may have different payloads. Run this test only on the fixed, trusted
 repository fixtures. Keep arbitrary files out of the recompilation path.
+
+The same driver also creates `narrow/8/` and `narrow/16/` in the corpus
+directory. Each contains 20 short assembly functions for ADC and SBB,
+including an explicit incoming carry bit and separate flag reads.
+link:../tests/fixtures/compare_flags.cpp[The flag harness] checks all
+65,536 byte pairs and 121 halfword boundary pairs against native code.
 
 [source,sh]
 ----

@@ -77,6 +77,20 @@ def symbols(nocode, tools, directory, mode, flags):
         assert re.search(r"\b[rw][23] \^ [rw][23]\b", text), text
 
 
+def carry_chains(nocode, tools, cxx, directory, mode, flags):
+    build(tools, flags, "arm_chain.S", directory)
+    options = ["-DTEST_A32"] if mode == "arm" else []
+    if "--ubsan" in sys.argv:
+        options += ["-fsanitize=undefined", "-fno-sanitize-recover=all"]
+    for kind in ("normal", "stripped"):
+        text = run(nocode, directory / (kind + ".so"))
+        assert "__asm__" not in text and "chain_borrow(" in text, text
+        (directory / "chain.cpp").write_text(text, encoding="utf-8")
+        command(cxx, "-std=c++11", "-O1", *options, "-iquote", directory,
+                FIXTURES / "compare_arm_chain.cpp", "-o", directory / "compare")
+        command(directory / "compare")
+
+
 def arm_ranges(listing):
     """Use known A32 code boundaries from the companion image with mapping symbols."""
     ranges = []
@@ -136,5 +150,7 @@ if __name__ == "__main__":
     mapping(cli, tools, root, "aarch64" in modes)
     for mode, flags in modes.items():
         symbols(cli, tools, root / mode / "symbols", mode, flags)
+        if mode in ("arm", "thumb"):
+            carry_chains(cli, tools, host, root / mode / "chain", mode, flags)
         for level in ("-O0", "-O2", "-Os"):
             check(cli, tools, host, root, mode, flags, level)

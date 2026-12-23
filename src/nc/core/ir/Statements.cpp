@@ -36,7 +36,7 @@ namespace core {
 namespace ir {
 
 std::unique_ptr<Statement> InlineAssembly::doClone() const {
-    return std::make_unique<InlineAssembly>();
+    return std::make_unique<InlineAssembly>(role());
 }
 
 void InlineAssembly::print(QTextStream &out) const {

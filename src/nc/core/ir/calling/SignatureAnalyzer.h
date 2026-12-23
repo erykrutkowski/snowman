@@ -85,6 +85,9 @@ class SignatureAnalyzer {
     /** Validated ARM JNI exports. A conflicting alias disables the hint. */
     boost::unordered_map<ByteAddr, boost::optional<ArmJni>> jniMethods_;
 
+    /** Fixed JNIEnv calls proven at individual indirect call sites. */
+    boost::unordered_map<const Call *, ArmJni::TableCall> jniCalls_;
+
     /** Mapping from a call to the list of factual arguments not included into the list of
      *  formal arguments of the respective callee id. */
     boost::unordered_map<const Call *, std::vector<MemoryLocation>> call2extraArguments_;

@@ -16,6 +16,12 @@ check history and run the optional historical tests. A source archive
 without Git metadata reads its version from link:../VERSION[VERSION].
 Use `nocode --version` to check the resulting binary.
 
+In a Git checkout, CMake uses the nearest reachable annotated version
+tag and the commit ID for development builds. Release tags are on
+`master` merge commits. A build from `recovered` can therefore show an
+older tag prefix such as `v0.1.3`. Compare the trailing hash with
+`git rev-parse --short HEAD` after configuring and building.
+
 Run from the root of the checkout.
 
 [source,sh]

@@ -225,6 +225,10 @@ void TypeAnalyzer::analyze(const UnaryOperator *unary) {
         case UnaryOperator::FLOAT_NEGATE:
         case UnaryOperator::FLOAT_ABS:
         case UnaryOperator::FLOAT_SQRT:
+        case UnaryOperator::FLOAT_FLOOR:
+        case UnaryOperator::FLOAT_CEIL:
+        case UnaryOperator::FLOAT_TRUNC:
+        case UnaryOperator::FLOAT_ROUND:
         case UnaryOperator::FLOAT_CONVERT:
             operandType->makeFloat();
             type->makeFloat();
@@ -301,6 +305,17 @@ void TypeAnalyzer::analyze(const BinaryOperator *binary) {
     const dflow::Value *value = dataflow.getValue(binary->left());
     const dflow::Value *leftValue = dataflow.getValue(binary->left());
     const dflow::Value *rightValue = dataflow.getValue(binary->right());
+
+    // The first step of a carry/borrow chain can wrap even when the flag
+    // is constant. Keep the arithmetic unsigned when that flag folds to 1.
+    if (binary->operatorKind() == BinaryOperator::ADD || binary->operatorKind() == BinaryOperator::SUB) {
+        const auto *extension = binary->right()->asUnaryOperator();
+        if (extension && extension->operatorKind() == UnaryOperator::ZERO_EXTEND &&
+            extension->operand()->size() == 1 && !leftType->isPointer()) {
+            leftType->makeUnsigned();
+            type->makeUnsigned();
+        }
+    }
 
     switch (binary->operatorKind()) {
         case BinaryOperator::FLOAT_ADD:
@@ -528,6 +543,14 @@ void TypeAnalyzer::analyze(const BinaryOperator *binary) {
             }
             break;
 
+        case BinaryOperator::MUL_LOW:
+            // The low word has the same bits for both signednesses.
+            // Let the high product determine the input types.
+            leftType->makeInteger();
+            rightType->makeInteger();
+            type->makeInteger();
+            type->makeUnsigned();
+            break;
         case BinaryOperator::MUL:
             type->makeInteger();
             leftType->makeInteger();

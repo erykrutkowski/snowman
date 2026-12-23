@@ -38,11 +38,72 @@ def check(nocode, expected, path):
     for name in set(SAMPLES) - set(available):
         run(nocode, "--raw=" + name, path, error=True)
 
+    # Flat input defaults to base zero. Numeric zeros must remain numbers.
+    for mode, code in (("x86-64", "31c0c3"), ("i386", "31c0c3"), ("thumb-le", "00207047"),
+                       ("arm-le", "0000a0e31eff2fe1"), ("aarch64", "00008052c0035fd6")):
+        if mode == "aarch64" and mode not in available:
+            continue
+        path.write_bytes(bytes.fromhex(code))
+        text = run(nocode, "--raw=" + mode, path)
+        assert "return 0;" in text and "return fun_0;" not in text, text
+    # A direct call to a function at zero still resolves as a call.
+    path.write_bytes(bytes.fromhex("e8fbffffff c3"))
+    assert "    fun_0();" in run(nocode, "--raw=x86-64", path)
+
+    # MOV RAX,-7 then ADD RAX,RDI. The input is the minuend.
+    path.write_bytes(bytes.fromhex("48c7c0f9ffffff 4801f8 c3"))
+    assert "return rdi - 7;" in run(nocode, "--raw=x86-64", "--base=1000", path)
+
+    # Check incoming versus outgoing carry, zero, sign and overflow.
+    for mode in ("i386", "x86-64"):
+        for code, result in (
+                ("b82a000000 f8 83d82b", "0xffffffff"),  # 42 - 43 with no incoming borrow
+                ("b82a000000 f9 83d801", "40"),
+                ("b82a000000 f9 83d0ff 0f92c0 0fb6c0", "1"),  # Same value with carry out
+                ("b8ffffff7f f9 83d000 0f90c0 0fb6c0", "1"),
+                ("b800000080 f9 83d800 0f90c0 0fb6c0", "1"),
+                ("b82a000000 f9 83d829 0f94c0 0fb6c0", "1"),
+                ("b800400000 9e 0f94c0 0fb6c0", "1"),  # SAHF takes ZF from AH bit 6
+                ("b800800000 9e 0f98c0 0fb6c0", "1"),
+                ("b800040000 9e 0f9ac0 0fb6c0", "1")):
+            path.write_bytes(bytes.fromhex(code + " c3"))
+            text = run(nocode, "--raw=" + mode, "--base=1000", path)
+            if mode == "i386" and result == "0xffffffff":
+                result = "-1"
+            assert f"return {result};" in text, (mode, code, text)
+    path.write_bytes(bytes.fromhex("a5 c3"))
+    assert "*rdi = *rsi;" in run(nocode, "--raw=x86-64", path)
+    path.write_bytes(bytes.fromhex("f20fc2c101 c3"))
+    text = run(nocode, "--raw=x86-64", path)
+    assert "cmpsd xmm0" in text and "rdi" not in text and "rsi" not in text, text
+    # A packed zero operation alone does not establish a scalar return.
+    path.write_bytes(bytes.fromhex("0f57c0 c3"))
+    assert "int128_t fun_1000()" in run(nocode, "--raw=x86-64", "--base=1000", path)
+    # Clang at -O0 spills a double before converting it in place. The
+    # untouched high half of the source is not part of the float result.
+    path.write_bytes(bytes.fromhex("f20f114424f8 f20f104424f8 f20f5ac0 c3"))
+    text = run(nocode, "--raw=x86-64", "--base=1000", path)
+    assert "float fun_1000(double a1)" in text and "return static_cast<float>(a1);" in text, text
+    # Converting a different register does not consume those upper bits.
+    path.write_bytes(bytes.fromhex("f20f1007 f20f5ac1 c3"))
+    assert "int128_t fun_1000(" in run(nocode, "--raw=x86-64", "--base=1000", path)
+
     # Thumb is an encoding mode of ARM32. IT predicates must survive
     # re-decoding for both display and analysis.
     thumb = ["--raw=thumb-le", "--base=1000"]
     path.write_bytes(bytes.fromhex("2320 0730 7047"))
     assert "return 42;" in run(nocode, *thumb, path)
+    # Rotate a full register before extracting its field. The first
+    # operand of an accumulating extend retains all 32 bits.
+    for code, result in (
+            ("4ff02c00 4ff60061 40fa91f0 7047", "42"),     # SXTAB ROR 8
+            ("40f20010 4ff40031 10faa1f0 7047", "0x102"),  # UXTAH ROR 16
+            ("4ff02851 5ffab1f0 7047", "42"),              # UXTB ROR 24
+            ("4ff02c00 6ff48071 00fa91f0 7047", "42"),     # SXTAH ROR 8
+            ("40f20010 4ff00071 50fab1f0 7047", "0x102")):  # UXTAB ROR 24
+        path.write_bytes(bytes.fromhex(code))
+        text = run(nocode, *thumb, path)
+        assert f"return {result};" in text and "__asm__" not in text, text
     # ADR uses a word-aligned PC, even for wide instructions at 2 mod 4.
     for code, target in (("00bf 01a0 7047", "0x1008"), ("00bf aff20800 7047", "0xffc"),
                          ("00bf 0ff20400 7047", "0x1008")):
@@ -76,12 +137,33 @@ def check(nocode, expected, path):
         assert "return 42;" in text and "__asm__" not in text, text
     path.write_bytes(bytes.fromhex("1dee700f 7047"))
     assert '__arm_rsr("cp15:0:c13:c0:3")' in run(nocode, *thumb, path)
+    # CMP seeds C. The first wide ADC consumes C and updates it only
+    # with S set. A compact ADC in an IT block preserves it.
+    for first, result in (("40eb0100", 2), ("50eb0100", 1)):
+        path.write_bytes(bytes.fromhex("0020 0021 0028 " + first + " 40eb0100 7047"))
+        assert f"return {result};" in run(nocode, *thumb, path)
+    path.write_bytes(bytes.fromhex("0020 0021 0028 08bf 4841 40eb0100 7047"))
+    text = run(nocode, *thumb, path)
+    assert "if (1)" in text and " + 1;" in text and "__asm__" not in text, text
     for endian in ("<", ">"):
         def arm32(*words, flags=0):
             body = b"".join(struct.pack(endian + "I", w) for w in (*words, 0xe12fff1e))
             path.write_bytes(elf(body, bits=32, machine=40, address=0x1000, endian=endian, machine_flags=flags))
             return run(nocode, path)
 
+        for first, result in ((0xe0a00001, 2), (0xe0b00001, 1)):
+            text = arm32(0xe3a00000, 0xe3a01000, 0xe3500000, first, 0xe0a00001)
+            assert f"return {result};" in text, text
+        # A shifted carry input must stay explicit until the full shifter is modeled.
+        assert "adc r0, r0, r1, lsl #1" in arm32(0xe0a00081)
+        for words, result in (
+                ((0xe3a0002c, 0xe3a01cfe, 0xe6a00471), "42"),
+                ((0xe3a00c01, 0xe3a01802, 0xe6f00871), "0x102"),
+                ((0xe3a0142a, 0xe6ef0c71), "42"),
+                ((0xe3a0002c, 0xe3e01c01, 0xe6b00471), "42"),
+                ((0xe3a00c01, 0xe3a01402, 0xe6e00c71), "0x102")):
+            text = arm32(*words)
+            assert f"return {result};" in text and "__asm__" not in text, (endian, words, text)
         # Exercise writeback, an overwritten base, and an overwritten offset.
         for words in (
             (0xe3a00011, 0xe3a01019, 0xe16d00f8, 0xe0cd20d8, 0xe0820003),  # STRD/LDRD

@@ -37,8 +37,16 @@ def check(nocode, path):
         ((0xdac01be0, RET), "64"),  # CTZ X0, XZR
         ((MOV42, 0xdac00800, RET), "0x2a000000"),  # REV32 preserves word order
         ((0xdac013e0, RET), "64"),  # CLZ X0, XZR
+        ((0x5ac017e0, RET), "31"),  # CLS W0, WZR
+        ((0x92800000, 0xdac01400, RET), "63"),  # CLS X0, X0 for -1
+        ((0xd2f00000, 0xdac01400, RET), "0"),  # INT64_MIN has no redundant sign bits
         ((MOV7, 0x52800041, 0x9b210000, RET), "21"),  # SMADDL with Rd == Ra
         ((MOV7, 0x52800041, 0x9ba18000, RET), "-7"),  # UMSUBL with Rd == Ra
+        ((0xeb1f03ff, 0x9a1f03e0, RET), "1"),  # CMP ZR,ZR seeds C for ADC
+        ((0xab1f03ff, 0xda1f03e0, RET), "-1"),  # CMN clears C, NGC X0,XZR
+        ((0x92800000, 0xeb1f03ff, 0x9a000000, 0x9a9f37e0, RET), "1"),  # ADC preserves C
+        ((0x92800000, 0xeb1f03ff, 0xba1f001f, 0x9a9f37e0, RET), "1"),  # ADCS XZR still sets C
+        ((0x92800000, 0xab1f03ff, 0xfa000000, 0x9a9f37e0, RET), "0"),  # SBCS equal with borrow
         ((MOV42, 0x52800041, 0xb8215be0, 0xb9400be0, RET), "42"),  # STR UXTW #2
         ((MOV42, 0x52800041, 0xf9000be0, 0xf8617be0, RET), "42"),  # LDR LSL #3
         ((0x92800000, 0x52800041, 0x38216be0, 0x38a1cbe0, RET), "-1"),  # STRB, LDRSB
@@ -73,6 +81,11 @@ def check(nocode, path):
         write(*words)
         result_text = run(nocode, path)
         assert f"return {result};" in result_text and "__asm__" not in result_text, (words, result_text)
+    # X1 = -7. Only ADD allows the simplifier to swap the operands.
+    for op, expression in ((0x8b000020, "x0 - 7"), (0x8b010000, "x0 - 7"),
+                           (0xcb010000, "x0 + 7"), (0xcb000020, "-7 - x0")):
+        write(0x928000c1, op, RET)
+        assert f"return {expression};" in run(nocode, path)
     write(0x92800000, 0xd2800001, 0xf100003f, 0x1a810000, RET)  # CSEL W0, W0, W1, EQ
     output = run(nocode, path)
     assert "0xffffffff" in output and "__asm__" not in output, output
@@ -100,6 +113,19 @@ def check(nocode, path):
     assert "float " in output and "return 0.5f;" in output, output
     write(0x9e6703e0, RET)  # FMOV D0, XZR
     assert "return 0.0;" in run(nocode, path)
+    # Scalar D-register integer operations. A shift by 64 must never
+    # turn into an out-of-range C++ shift or a wrapped shift by zero.
+    for op, result in ((0x7f400400, "return 0;"), (0x5f400400, ">> 63"),
+                       (0x7f401400, "return static_cast<uint64_t>(x0);"),
+                       (0x5f405400, "return static_cast<uint64_t>(x0);"),
+                       (0x2f07e7e0, "return 0xffffffffffffffff;"),
+                       (0x2f04e6a0, "return 0xff0000ff00ff00ff;")):
+        write(0x9e670000, op, 0x9e660000, RET)
+        output = run(nocode, path)
+        assert result in output and "__asm__" not in output and ">> 64" not in output, output
+    # Packed ADD and SSHR operate on multiple lanes. Keep them explicit.
+    write(0x4ee08400, 0x4f400400, 0x0f3f0400, RET)
+    assert run(nocode, path).count("__asm__") == 3
     write(0xdac01800, RET)
     assert "ctz x0, x0" in run(nocode, "--print-instructions", path)
     assert "std::countr_zero(x0)" in run(nocode, path)
@@ -110,9 +136,17 @@ def check(nocode, path):
     output = run(nocode, path)
     assert "prfm " in output and "ldr q0," in output and "fadd v0.4s," in output, output
     # Fixed-point, packed and different rounding modes cannot reuse FCVTZS.
-    write(0x1e18e000, 0x0ea1b800, 0x1e280000, 0x9e640000, RET)
+    write(0x1e18e000, 0x0ea1b800, 0x1e200000, 0x9e610000, 0x1e244000, 0x1e67c000, RET)
     output = run(nocode, path)
-    assert output.count("__asm__") == 4 and "std::isnan(" not in output, output
+    assert output.count("__asm__") == 6 and "std::isnan(" not in output, output
+    for op, rounding in ((0x1e300000, "floor"), (0x1e280000, "ceil"), (0x1e240000, "round")):
+        for wide in (0, 1 << 31):
+            for double in (0, 1 << 22):
+                for unsigned in (0, 1 << 16):
+                    write(op | wide | double | unsigned, RET)
+                    output = run(nocode, path)
+                    assert f"std::{rounding}(" in output and "__asm__" not in output, output
+                    assert ("std::isnan(" in output) == (not unsigned), output
     write(0xffffffff, RET)
     assert ".inst 0xffffffff" in run(nocode, path)
     write(MOV42, RET)

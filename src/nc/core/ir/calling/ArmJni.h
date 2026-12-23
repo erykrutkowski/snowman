@@ -14,7 +14,11 @@
 
 namespace nc { namespace core {
 namespace image { class Symbol; }
-namespace ir { namespace calling {
+namespace ir {
+class Call;
+class Statement;
+namespace dflow { class Dataflow; }
+namespace calling {
 
 class Convention;
 
@@ -26,7 +30,16 @@ class ArmJni {
     std::vector<std::size_t> floatArguments_;
 
 public:
+    struct TableCall {
+        QString comment;
+        std::vector<MemoryLocation> arguments;
+    };
+
     static boost::optional<ArmJni> parse(const image::Symbol *symbol);
+
+    /** Resolve a fixed-arity JNIEnv call from the incoming environment pointer. */
+    static boost::optional<TableCall> tableCall(const Call *call, const Statement *snapshot,
+        const Convention &abi, const dflow::Dataflow &flow);
 
     bool sameLayout(const ArmJni &other) const {
         return overloaded_ == other.overloaded_ && kinds_ == other.kinds_;

@@ -34,6 +34,7 @@
 #include <nc/core/ir/Terms.h>
 #include <nc/core/irgen/Expressions.h>
 #include <nc/core/irgen/InvalidInstructionException.h>
+#include <nc/core/irgen/Numeric.h>
 
 #include "X86Architecture.h"
 #include "X86Instruction.h"
@@ -137,15 +138,28 @@ public:
 
         /* Describing semantics */
         switch (ud_obj_.mnemonic) {
-            case UD_Iadc: {
+            case UD_Iadc: case UD_Isbb: {
+                // Both the result and the new flags depend on the incoming
+                // carry. Keep the old operands live until all three are read.
+                const auto result = temporary(operand(0).size());
+                if (ud_obj_.mnemonic == UD_Iadc) {
+                    _[
+                        result ^= operand(0) + zero_extend(cf) + operand(1),
+                        of ^= signed_((operand(0) ^ result) & (operand(1) ^ result)) < constant(0),
+                        cf ^= (unsigned_(result) < operand(0)) | (cf & (result == operand(0)))
+                    ];
+                } else {
+                    _[
+                        result ^= operand(0) - zero_extend(cf) - operand(1),
+                        of ^= signed_((operand(0) ^ operand(1)) & (operand(0) ^ result)) < constant(0),
+                        cf ^= (unsigned_(operand(0)) < operand(1)) | (cf & (operand(0) == operand(1)))
+                    ];
+                }
                 _[
-                    temporary(operand(0).size()) ^= operand(0) + operand(1) + zero_extend(cf),
-                    cf ^= unsigned_(temporary(operand(0).size())) < unsigned_(operand(0)),
-                    operand(0) ^= temporary(operand(0).size()),
+                    operand(0) ^= result,
                     pf ^= intrinsic(),
-                    zf ^= operand(0) == constant(0),
-                    sf ^= signed_(operand(0)) < constant(0),
-                    of ^= intrinsic(),
+                    zf ^= result == constant(0),
+                    sf ^= signed_(result) < constant(0),
                     af ^= intrinsic(),
                     less ^= ~(sf == of),
                     less_or_equal ^= less | zf,
@@ -196,10 +210,10 @@ public:
                 };
                 _[
                     cf ^= extractFlag(0),
-                    pf ^= extractFlag(1),
-                    af ^= extractFlag(3),
-                    zf ^= extractFlag(5),
-                    sf ^= extractFlag(6),
+                    pf ^= extractFlag(2),
+                    af ^= extractFlag(4),
+                    zf ^= extractFlag(6),
+                    sf ^= extractFlag(7),
                     less ^= ~(sf == of),
                     less_or_equal ^= less | zf,
                     below_or_equal ^= cf | zf
@@ -213,26 +227,11 @@ public:
                 break;
             }
             case UD_Ibswap: {
-                if (operand(0).size() == 32) {
-                    _[
-                        operand(0) ^= ((unsigned_(operand(0)) >> constant(24))) |
-                                      ((unsigned_(operand(0)) >> constant(8)) & constant(0xFF00)) |
-                                      ((operand(0) << constant(8)) & constant(0xFF0000)) |
-                                      ((operand(0) << constant(24)))
-                    ];
-                } else if (operand(0).size() == 64) {
-                    _[
-                        temporary(64) ^= ((operand(0) & constant(0xFFFFFFFFUL)) << constant(32))
-                            | (unsigned_(operand(0) & constant(0xFFFFFFFF00000000UL)) >> constant(32)),
-                        temporary(64) ^= (temporary(64) & constant(0x0000FFFF0000FFFFUL)) << constant(16)
-                            | unsigned_(temporary(64) & constant(0xFFFF0000FFFF0000UL)) >> constant(16),
-                        operand(0) ^= (temporary(64) & constant(0x00FF00FF00FF00FFUL)) << constant(8)
-                            | unsigned_(temporary(64) & constant(0xFF00FF00FF00FF00UL)) >> constant(8)
-                    ];
-                } else if (operand(0).size() == 16) {
-                    operand(0) ^= undefined();
+                const auto size = operand(0).size();
+                if (size == 32 || size == 64) {
+                    _[operand(0) ^= unary(core::ir::UnaryOperator::BYTE_SWAP, operand(0))];
                 } else {
-                    unreachable();
+                    _[operand(0) ^= undefined()];
                 }
                 break;
             }
@@ -329,10 +328,74 @@ public:
                 ];
                 break;
             }
-            case UD_Icmpsb: case UD_Icmpsw: case UD_Icmpsd: case UD_Icmpsq:
-            case UD_Imovsb: case UD_Imovsw: case UD_Imovsd: case UD_Imovsq:
+            case UD_Iaddss: case UD_Iaddsd:
+            case UD_Isubss: case UD_Isubsd:
+            case UD_Imulss: case UD_Imulsd:
+            case UD_Idivss: case UD_Idivsd:
+            case UD_Isqrtss: case UD_Isqrtsd:
+            case UD_Icvtss2sd: case UD_Icvtsd2ss: {
+                if (!isXmm(0) || (!isXmm(1) && ud_obj_.operand[1].type != UD_OP_MEM)) {
+                    _(std::make_unique<core::ir::InlineAssembly>());
+                    break;
+                }
+                // Legacy scalar SSE writes the low lane only. A memory source
+                // has the scalar input width even when decoded as packed.
+                using B = core::ir::BinaryOperator;
+                using U = core::ir::UnaryOperator;
+                const auto op = ud_obj_.mnemonic;
+                const int width = op == UD_Iaddss || op == UD_Isubss || op == UD_Imulss ||
+                                  op == UD_Idivss || op == UD_Isqrtss || op == UD_Icvtss2sd ? 32 : 64;
+                auto source = isXmm(1)
+                    ? term(std::make_unique<core::ir::MemoryLocationAccess>(xmmPart(1, 0, width).memoryLocation()))
+                    : term(std::make_unique<core::ir::Dereference>(createDereferenceAddress(ud_obj_.operand[1]),
+                                                                  core::ir::MemoryDomain::MEMORY, width));
+                if (op == UD_Icvtss2sd || op == UD_Icvtsd2ss) {
+                    const int output = op == UD_Icvtss2sd ? 64 : 32;
+                    _[xmmPart(0, 0, output) ^= unary(U::FLOAT_CONVERT, std::move(source), output)];
+                } else if (op == UD_Isqrtss || op == UD_Isqrtsd) {
+                    _[xmmPart(0, 0, width) ^= unary(U::FLOAT_SQRT, std::move(source))];
+                } else {
+                    const auto kind = op == UD_Iaddss || op == UD_Iaddsd ? B::FLOAT_ADD :
+                                      op == UD_Isubss || op == UD_Isubsd ? B::FLOAT_SUB :
+                                      op == UD_Imulss || op == UD_Imulsd ? B::FLOAT_MUL : B::FLOAT_DIV;
+                    const auto dest = xmmPart(0, 0, width);
+                    auto left = term(std::make_unique<core::ir::MemoryLocationAccess>(dest.memoryLocation()));
+                    _[dest ^= binary(kind, std::move(left), std::move(source))];
+                }
+                break;
+            }
+            case UD_Imovss: case UD_Imovsd: case UD_Icmpsd:
+            case UD_Icmpsb: case UD_Icmpsw: case UD_Icmpsq:
+            case UD_Imovsb: case UD_Imovsw: case UD_Imovsq:
             case UD_Iscasb: case UD_Iscasw: case UD_Iscasd: case UD_Iscasq:
             case UD_Istosb: case UD_Istosw: case UD_Istosd: case UD_Istosq: {
+                // udis86 shares MOVSD and CMPSD between string and SSE
+                // operations. Only the string forms use implicit SI and DI.
+                if (ud_obj_.mnemonic == UD_Imovss || isXmm(0) || isXmm(1)) {
+                    if (ud_obj_.mnemonic == UD_Icmpsd) {
+                        _(std::make_unique<core::ir::InlineAssembly>());
+                        break;
+                    }
+                    const int width = ud_obj_.mnemonic == UD_Imovss ? 32 : 64;
+                    if (isXmm(0) && isXmm(1)) {
+                        // Register transfers preserve all bits above the scalar.
+                        _[xmmPart(0, 0, width) ^= xmmPart(1, 0, width)];
+                    } else if (isXmm(0) && ud_obj_.operand[1].type == UD_OP_MEM) {
+                        // A legacy memory load clears the rest of the XMM register.
+                        // udis86 reports a packed operand size for these opcodes.
+                        auto address = term(createDereferenceAddress(ud_obj_.operand[1]));
+                        _[xmmPart(0, 0, width) ^= dereference(address, width)];
+                        if (width == 32) _[xmmPart(0, 32, 32) ^= constant(0)];
+                        _[xmmPart(0, 64, 64) ^= constant(0)];
+                    } else if (isXmm(1) && ud_obj_.operand[0].type == UD_OP_MEM) {
+                        auto address = term(createDereferenceAddress(ud_obj_.operand[0]));
+                        _[dereference(address, width) ^= xmmPart(1, 0, width)];
+                    } else {
+                        _(std::make_unique<core::ir::InlineAssembly>());
+                    }
+                    break;
+                }
+
                 SmallBitSize accessSize;
 
                 switch (ud_obj_.mnemonic) {
@@ -567,52 +630,38 @@ public:
                 break;
             }
             case UD_Iimul: case UD_Imul: {
-                /* All compilers always use IMUL, not MUL. Even for unsigned operands.
-                 * See http://stackoverflow.com/questions/4039378/x86-mul-instruction-from-vs-2008-2010
-                 *
-                 * So, there is no such thing as signed or unsigned multiplication.
-                 */
                 if (!hasOperand(1)) {
-                    /* One operand. */
-                    /* result2:result1 = arg0 * op0 */
-                    const core::arch::Register *arg0;
-                    const core::arch::Register *result1;
-                    const core::arch::Register *result2;
-
-                    auto operand0 = operand(0);
-                    switch (operand0.size()) {
-                        case 8:
-                            arg0 = X86Registers::al();
-                            result1 = X86Registers::ax();
-                            result2 = 0;
-                            break;
-                        case 16:
-                            arg0 = X86Registers::ax();
-                            result1 = X86Registers::ax();
-                            result2 = X86Registers::dx();
-                            break;
-                        case 32:
-                            arg0 = X86Registers::eax();
-                            result1 = X86Registers::eax();
-                            result2 = X86Registers::edx();
-                            break;
-                        case 64:
-                            arg0 = X86Registers::rax();
-                            result1 = X86Registers::rax();
-                            result2 = X86Registers::rdx();
-                            break;
-                        default:
-                            throw core::irgen::InvalidInstructionException(tr("Strange argument size"));
-                    }
-
-                    if (result1->size() == arg0->size()) {
-                        _[regizter(result1) ^= regizter(arg0) * std::move(operand0)];
+                    using B = core::ir::BinaryOperator;
+                    const bool uns = ud_obj_.mnemonic == UD_Imul;
+                    const auto size = operand(0).size();
+                    if (size == 8) {
+                        // AL times r/m8 defines all of AX.
+                        const auto al = regizter(X86Registers::al());
+                        const auto ax = regizter(X86Registers::ax());
+                        if (uns) {
+                            _[ax ^= zero_extend(al, 16) * zero_extend(operand(0), 16),
+                              cf ^= ~(ax == zero_extend(al, 16))];
+                        } else {
+                            _[ax ^= sign_extend(al, 16) * sign_extend(operand(0), 16),
+                              cf ^= ~(ax == sign_extend(al, 16))];
+                        }
+                    } else if (size == 16 || size == 32 || size == 64) {
+                        // Snapshot the upper word before either output is
+                        // written. The source can alias AX, DX or both via
+                        // its address. No 128-bit IR arithmetic is required.
+                        const auto low = resizedRegister(X86Registers::ax(), size);
+                        const auto high = resizedRegister(X86Registers::dx(), size);
+                        const auto upper = temporary(size);
+                        auto input = term(std::make_unique<core::ir::MemoryLocationAccess>(low.memoryLocation()));
+                        _[upper ^= binary(uns ? B::UNSIGNED_MUL_HIGH : B::SIGNED_MUL_HIGH, input, operand(0)),
+                          low ^= binary(B::MUL_LOW, input, operand(0)),
+                          high ^= upper];
+                        if (uns) _[cf ^= ~(upper == constant(0))];
+                        else _[cf ^= ~(upper == (signed_(low) >> constant(size - 1, size)))];
                     } else {
-                        _[regizter(result1) ^= sign_extend(regizter(arg0)) * sign_extend(std::move(operand0))];
+                        throw core::irgen::InvalidInstructionException(tr("Unexpected multiply operand size"));
                     }
-                    if (result2) {
-                        _[regizter(result2) ^= intrinsic()];
-                    }
+                    _[of ^= cf];
                 } else if (!hasOperand(2)) {
                     /* Two operands. */
                     _[operand(0) ^= operand(0) * operand(1)];
@@ -621,9 +670,10 @@ public:
                     _[operand(0) ^= operand(1) * operand(2)];
                 }
 
+                if (hasOperand(1)) {
+                    _[cf ^= intrinsic(), of ^= intrinsic()];
+                }
                 _[
-                    cf ^= intrinsic(),
-                    of ^= intrinsic(),
                     sf ^= undefined(),
                     zf ^= undefined(),
                     af ^= undefined(),
@@ -1131,23 +1181,6 @@ public:
                     less ^= ~(sf == of),
                     less_or_equal ^= less | zf,
                     below_or_equal ^= cf | zf
-                ];
-                break;
-            }
-            case UD_Isbb: {
-                _[
-                    less             ^= signed_(operand(0))   <  operand(1) + zero_extend(cf),
-                    less_or_equal    ^= signed_(operand(0))   <= operand(1) + zero_extend(cf),
-                    cf               ^= unsigned_(operand(0)) <  operand(1) + zero_extend(cf),
-                    below_or_equal   ^= unsigned_(operand(0)) <= operand(1) + zero_extend(cf),
-
-                    operand(0) ^= operand(0) - (operand(1) + zero_extend(cf)),
-
-                    pf ^= intrinsic(),
-                    zf ^= operand(0) == constant(0) + zero_extend(cf),
-                    sf ^= signed_(operand(0)) < constant(0) + zero_extend(cf),
-                    of ^= intrinsic(),
-                    af ^= intrinsic()
                 ];
                 break;
             }

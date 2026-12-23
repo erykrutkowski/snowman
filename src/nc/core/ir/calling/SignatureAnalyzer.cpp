@@ -65,12 +65,23 @@ void SignatureAnalyzer::computeMappings() {
         auto function = functionAndDataflow.first;
         auto &dataflow = *functionAndDataflow.second;
 
-        id2referrers_[getCalleeId(function)].functions.push_back(function);
+        const auto functionId = getCalleeId(function);
+        id2referrers_[functionId].functions.push_back(function);
+        const bool jni = functionId.entryAddress() && nc::find(jniMethods_, *functionId.entryAddress());
 
         foreach (auto basicBlock, function->basicBlocks()) {
             foreach (auto statement, basicBlock->statements()) {
                 if (auto call = statement->asCall()) {
                     auto id = getCalleeId(call, dataflow);
+
+                    if (jni && id.callAddress() && basicBlock == function->entry()) {
+                        if (auto convention = hooks_.conventions().getConvention(id)) {
+                            auto snapshot = hooks_.getCallHook(call)->snapshotStatement();
+                            if (auto target = ArmJni::tableCall(call, snapshot, *convention, dataflow)) {
+                                jniCalls_.emplace(call, std::move(*target));
+                            }
+                        }
+                    }
 
                     id2referrers_[id].calls.push_back(call);
                     function2calls_[function].push_back(call);
@@ -155,6 +166,18 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
     }
 
     const auto &referrers = nc::find(id2referrers_, calleeId);
+
+    // Give the ordinary dataflow and liveness passes the exact register
+    // reads. In particular, env can pass through without a local write.
+    if (calleeId.callAddress() && referrers.calls.size() == 1) {
+        auto it = jniCalls_.find(referrers.calls.front());
+        if (it != jniCalls_.end()) {
+            auto &args = id2arguments_[calleeId];
+            if (args == it->second.arguments) return false;
+            args = it->second.arguments;
+            return true;
+        }
+    }
 
     struct Placement {
         MemoryLocation inFunctions;
@@ -458,6 +481,60 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUsedReturnValueLocations(const
     return result;
 }
 
+// A legacy scalar SSE load or calculation can leave zeroes above its
+// result in XMM0. Do not treat those zeroes as part of the return value.
+// Keep packed results and mixed definitions at their original width.
+static bool hasScalarResult(const MemoryLocation &reg, const dflow::ReachingDefinitions &defs,
+                            const dflow::Dataflow &flow) {
+    const auto &chunks = defs.chunks();
+    if (reg.size() != 128 || chunks.size() < 2 || chunks.front().location().addr() != reg.addr() ||
+        chunks.front().definitions().size() != 1) {
+        return false;
+    }
+    const auto *low = chunks.front().definitions().front();
+    const auto *assignment = low->statement() ? low->statement()->asAssignment() : nullptr;
+    if (!assignment || assignment->left() != low || (low->size() != 32 && low->size() != 64) ||
+        chunks.front().location().size() != low->size()) {
+        return false;
+    }
+    const auto *value = assignment->right();
+    const auto *binary = value->asBinaryOperator();
+    const auto *unary = value->asUnaryOperator();
+    if (!value->asDereference() &&
+        !(binary && (binary->operatorKind() == BinaryOperator::FLOAT_ADD ||
+                     binary->operatorKind() == BinaryOperator::FLOAT_SUB ||
+                     binary->operatorKind() == BinaryOperator::FLOAT_MUL ||
+                     binary->operatorKind() == BinaryOperator::FLOAT_DIV)) &&
+        !(unary && (unary->operatorKind() == UnaryOperator::FLOAT_CONVERT ||
+                    unary->operatorKind() == UnaryOperator::FLOAT_SQRT))) {
+        return false;
+    }
+    // CVTSD2SS in place preserves bits 32..63 of the input double.
+    // Only ignore that fragment if this conversion read its exact definition.
+    const Term *converted = nullptr;
+    if (unary && unary->operatorKind() == UnaryOperator::FLOAT_CONVERT && low->size() == 32 &&
+        flow.getMemoryLocation(unary->operand()) == reg.resized(64)) {
+        const auto &input = flow.getDefinitions(unary->operand()).chunks();
+        if (input.size() == 1 && input.front().definitions().size() == 1 &&
+            input.front().location() == reg.resized(64) && input.front().definitions().front()->size() == 64) {
+            converted = input.front().definitions().front();
+        }
+    }
+    for (std::size_t i = 1; i < chunks.size(); ++i) {
+        foreach (const Term *definition, chunks[i].definitions()) {
+            if (definition == converted && chunks[i].location() == reg.shifted(32).resized(32)) {
+                continue;
+            }
+            const auto *upper = definition->statement() ? definition->statement()->asAssignment() : nullptr;
+            if (!upper || upper->left() != definition || !upper->right()->asConstant() ||
+                upper->right()->asConstant()->value().value() != 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(const Jump *jump) {
     assert(jump != nullptr);
 
@@ -474,7 +551,12 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
     foreach (const auto &locationAndTerm, returnHook->speculativeReturnValueTerms()) {
         MemoryLocation unusedPart;
 
-        foreach (const auto &chunk, dataflow.getDefinitions(locationAndTerm.second).chunks()) {
+        const auto &defs = dataflow.getDefinitions(locationAndTerm.second);
+        const bool scalarResult = hasScalarResult(locationAndTerm.first, defs, dataflow);
+        foreach (const auto &chunk, defs.chunks()) {
+            if (scalarResult && chunk.location().addr() != locationAndTerm.first.addr()) {
+                break;
+            }
             foreach (const Term *definition, chunk.definitions()) {
                 if (auto intersection = intersect(definition, chunk.location())) {
                     bool used = false;
@@ -620,6 +702,11 @@ void SignatureAnalyzer::computeSignatures(const CalleeId &calleeId) {
 
     foreach (auto call, referrers.calls) {
         auto callSignature = std::make_shared<CallSignature>();
+
+        auto jni = jniCalls_.find(call);
+        if (jni != jniCalls_.end() && referrers.calls.size() == 1) {
+            callSignature->setComment(jni->second.comment);
+        }
 
         callSignature->arguments() = functionSignature->arguments();
         foreach (const auto &memoryLocation, nc::find(call2extraArguments_, call)) {

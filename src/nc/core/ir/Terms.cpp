@@ -95,6 +95,7 @@ UnaryOperator::UnaryOperator(int operatorKind, std::unique_ptr<Term> operand, Sm
         case BIT_REVERSE: case BYTE_SWAP:
         case BITS_TO_FLOAT: case FLOAT_TO_BITS:
         case FLOAT_VALUE: case FLOAT_NEGATE: case FLOAT_ABS: case FLOAT_SQRT:
+        case FLOAT_FLOOR: case FLOAT_CEIL: case FLOAT_TRUNC: case FLOAT_ROUND:
             assert(size == operand_->size());
             break;
         case FLOAT_IS_NAN:
@@ -149,6 +150,10 @@ void UnaryOperator::print(QTextStream &out) const {
         case FLOAT_NEGATE: out << "fneg "; break;
         case FLOAT_ABS: out << "fabs "; break;
         case FLOAT_SQRT: out << "fsqrt "; break;
+        case FLOAT_FLOOR: out << "floor "; break;
+        case FLOAT_CEIL: out << "ceil "; break;
+        case FLOAT_TRUNC: out << "trunc "; break;
+        case FLOAT_ROUND: out << "round "; break;
         case FLOAT_CONVERT: out << "fcvt "; break;
         case FLOAT_FROM_SIGNED: out << "scvtf "; break;
         case FLOAT_FROM_UNSIGNED: out << "ucvtf "; break;
@@ -170,7 +175,7 @@ BinaryOperator::BinaryOperator(int operatorKind, std::unique_ptr<Term> left, std
 
     switch (operatorKind) {
         case AND: case OR: case XOR:
-        case ADD: case SUB: case MUL:
+        case ADD: case SUB: case MUL: case MUL_LOW:
         case SIGNED_MUL_HIGH: case UNSIGNED_MUL_HIGH:
         case FLOAT_ADD: case FLOAT_SUB: case FLOAT_MUL: case FLOAT_DIV: case FLOAT_FMA:
         case SIGNED_DIV: case SIGNED_REM:
@@ -232,6 +237,7 @@ void BinaryOperator::print(QTextStream &out) const {
         case MUL:
             out << '*';
             break;
+        case MUL_LOW: out << "mul_low"; break;
         case SIGNED_MUL_HIGH: out << "smulh"; break;
         case UNSIGNED_MUL_HIGH: out << "umulh"; break;
         case SIGNED_DIV:

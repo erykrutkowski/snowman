@@ -106,7 +106,10 @@ const ErroneousType *Tree::makeErroneousType() {
 
 const IntegerType *Tree::integerPromotion(const IntegerType *integerType) {
     if (integerType->size() < intSize()) {
-        return makeIntegerType(intSize(), integerType->isUnsigned());
+        // Even an unsigned narrower integer fits in int. Treating its
+        // promotion as unsigned can discard an essential unsigned cast
+        // on the other operand and introduce signed overflow in C++.
+        return makeIntegerType(intSize(), false);
     } else {
         return integerType;
     }

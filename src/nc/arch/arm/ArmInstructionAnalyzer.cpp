@@ -404,6 +404,48 @@ private:
             // T1 carries a byte displacement from Align(PC, 4).
             _[operand(0) ^= (pc & constant(0xfffffffcu, 32)) + operand(1)];
             break;
+        case ARM_INS_ADC:
+        case ARM_INS_SBC:
+        case ARM_INS_RSC: {
+            // T1 updates its first operand in place. PC writes can instead
+            // return from an exception. Leave unusual shifter forms explicit.
+            const auto count = detail_->op_count;
+            if ((count != 2 && count != 3) || getOperandRegister(0) == ARM_REG_PC ||
+                detail_->operands[count - 1].shift.type != ARM_SFT_INVALID) {
+                _(std::make_unique<core::ir::InlineAssembly>());
+                break;
+            }
+            auto left = operand(count - 2);
+            auto right = operand(count - 1);
+            if (instr_->id == ARM_INS_RSC) std::swap(left, right);
+            const bool add = instr_->id == ARM_INS_ADC;
+            // Read the incoming carry before overwriting either an operand
+            // or CPSR. For subtraction, C clear means a borrow of one.
+            const MemoryLocationExpression result(core::ir::MemoryLocation(
+                core::ir::MemoryDomain::LAST_REGISTER, 0, 32));
+            if (add) _[result ^= left + zero_extend(c, 32) + right];
+            else _[result ^= left - zero_extend(~c, 32) - right];
+            // Bundled Capstone can report an A32 carry read as a flag
+            // write even with S clear. Read the actual S bit in A32 and
+            // wide Thumb. Compact Thumb sets flags only outside IT.
+            const bool thumb = instruction_->csMode() & CS_MODE_THUMB;
+            const bool big = instruction_->csMode() & CS_MODE_BIG_ENDIAN;
+            const bool setFlags = thumb && instruction_->size() == 2 ? detail_->cc == ARM_CC_AL :
+                (instruction_->bytes()[thumb ? (big ? 1 : 0) : (big ? 1 : 2)] & 0x10) != 0;
+            if (setFlags) {
+                if (add) {
+                    _[v ^= signed_((left ^ result) & (right ^ result)) < constant(0),
+                      c ^= (unsigned_(result) < left) | (c & (result == left))];
+                } else {
+                    _[v ^= signed_((left ^ right) & (left ^ result)) < constant(0),
+                      c ^= (unsigned_(right) < left) | (c & (left == right))];
+                }
+                _[n ^= signed_(result) < constant(0), z ^= result == constant(0),
+                  less ^= n ^ v, less_or_equal ^= less | z, below_or_equal ^= ~c | z];
+            }
+            _[operand(0) ^= result];
+            break;
+        }
         case ARM_INS_ADD:
         case ARM_INS_ADDW:
         case ARM_INS_SUB:
@@ -589,12 +631,29 @@ private:
             }
             break;
         }
-        case ARM_INS_SXTB:
-            _[operand(0) ^= sign_extend(operand(1, 8))];
+        case ARM_INS_SXTB: case ARM_INS_SXTH:
+        case ARM_INS_UXTB: case ARM_INS_UXTH:
+        case ARM_INS_SXTAB: case ARM_INS_SXTAH:
+        case ARM_INS_UXTAB: case ARM_INS_UXTAH: {
+            const auto op = instr_->id;
+            const bool add = op == ARM_INS_SXTAB || op == ARM_INS_SXTAH ||
+                             op == ARM_INS_UXTAB || op == ARM_INS_UXTAH;
+            const bool uns = op == ARM_INS_UXTB || op == ARM_INS_UXTH ||
+                             op == ARM_INS_UXTAB || op == ARM_INS_UXTAH;
+            const bool byte = op == ARM_INS_SXTB || op == ARM_INS_UXTB ||
+                              op == ARM_INS_SXTAB || op == ARM_INS_UXTAB;
+            // Rm rotates at full width before narrowing. Rn is a separate
+            // 32-bit accumulator, even when it aliases Rd or Rm.
+            auto field = truncate(operand(add ? 2 : 1), byte ? 8 : 16);
+            if (add) {
+                if (uns) _[operand(0) ^= operand(1) + zero_extend(field, 32)];
+                else _[operand(0) ^= operand(1) + sign_extend(field, 32)];
+            } else {
+                if (uns) _[operand(0) ^= zero_extend(field, 32)];
+                else _[operand(0) ^= sign_extend(field, 32)];
+            }
             break;
-        case ARM_INS_SXTH:
-            _[operand(0) ^= sign_extend(operand(1, 16))];
-            break;
+        }
         case ARM_INS_MOV: {
             // This Capstone version reports A32 register-controlled shifts
             // as three-operand MOV aliases. Bits 6:5 select the operation.
@@ -740,25 +799,9 @@ private:
             ];
             break;
         }
-        case ARM_INS_UXTAB: {
-            _[operand(0) ^= zero_extend(operand(1, 8)) + operand(2)];
-            break;
-        }
-        case ARM_INS_UXTB: {
-            _[operand(0) ^= zero_extend(operand(1, 8))];
-            break;
-        }
         case ARM_INS_UXTB16:
             _[operand(0) ^= operand(1) & constant(0x00ff00ff, 32)];
             break;
-        case ARM_INS_UXTAH: {
-            _[operand(0) ^= zero_extend(operand(1, 16)) + operand(2)];
-            break;
-        }
-        case ARM_INS_UXTH: {
-            _[operand(0) ^= zero_extend(operand(1, 16))];
-            break;
-        }
         default: {
             if (!scalarFloat(_)) _(std::make_unique<core::ir::InlineAssembly>());
             break;

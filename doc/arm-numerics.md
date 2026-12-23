@@ -1,8 +1,10 @@
 # Recovering arithmetic from ARM binaries
 
-These features are included in v0.2.0-rc.2. Open a native library or
-executable in the desktop application or run `nocode`
-on the host. An Android device is unnecessary.
+The [RC2 release](https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.2) introduced scalar floating-point recovery
+on ARM. This guide also covers the later extend-and-add fixes, CLS and
+AArch64 rounding and scalar integer operations in RC3. Open a native library or
+executable in the desktop application or run `nocode` on the host.
+An Android device is unnecessary.
 
 ## What changed in the output
 
@@ -59,6 +61,11 @@ registers do not always reveal the source declaration or parameter order.
   subtracts the product from the accumulator. VFP VMLA and VMLS remain
   separate arithmetic, while VFMA and VFMS use a fused result. An S write
   in A64 invalidates stale high bits of the previous D value.
+* **Rounding to an integral floating-point value.** AArch64 scalar
+  [FRINTM](https://www.scs.stanford.edu/~zyedidia/arm64/frintm_float.html),
+  FRINTP, FRINTZ and [FRINTA](https://www.scs.stanford.edu/~zyedidia/arm64/frinta_float.html)
+  use `std::floor`, `std::ceil`, `std::trunc` and `std::round` respectively.
+  FRINTA rounds halfway cases away from zero. The result keeps its S or D precision.
 * **Conversion to integers.** Scalar VFP [VCVT](https://support.arm.com/documentation/dui0646/c/The-Cortex-M7-Instruction-Set/Floating-point-instructions/VCVT-and-VCVTR-between-floating-point-and-integer)
   to a 32-bit integer and A64 [FCVTZS](https://www.scs.stanford.edu/~zyedidia/arm64/fcvtzs_float_int.html)
   and [FCVTZU](https://www.scs.stanford.edu/~zyedidia/arm64/fcvtzu_float_int.html)
@@ -69,7 +76,12 @@ registers do not always reveal the source declaration or parameter order.
   For instance, converting `INT32_MAX` to a float can round up to
   2³¹, and converting that float straight back to a signed 32-bit
   integer has [undefined behavior in C++](https://eel.is/c++draft/conv.fpint).
-  Scaled conversions, VCVTR and other rounding modes stay separate.
+  AArch64 FCVTMS/MU, FCVTPS/PU and FCVTAS/AU apply floor, ceiling or
+  nearest with ties away from zero before checking the range. See
+  [FCVTMS](https://www.scs.stanford.edu/~zyedidia/arm64/fcvtms_float.html)
+  and [FCVTAS](https://www.scs.stanford.edu/~zyedidia/arm64/fcvtas_float.html).
+  Fixed-point scaling, ties-to-even, VCVTR and modes depending on the
+  floating-point control register stay outside these rules.
 * **Comparisons.** A64 FCMP/FCMPE and FCSEL can recover a scalar choice.
   For [FCCMP](https://www.scs.stanford.edu/~zyedidia/arm64/fccmp_float.html)
   and [FCCMPE](https://www.scs.stanford.edu/~zyedidia/arm64/fccmpe_float.html)
@@ -90,6 +102,18 @@ registers do not always reveal the source declaration or parameter order.
   exact [FEAT_CSSC CTZ](https://www.scs.stanford.edu/~zyedidia/arm64/ctz.html)
   decoder for the bundled Capstone revision. High products occur in
   optimized division by constants.
+* **Scalar integer operations in D registers.** AArch64 uses the same
+  registers for doubles and 64-bit integer lanes. Snowman preserves the
+  bits across transfers and recovers wrapping sums, differences, shifts,
+  shift-and-adds and byte masks. For example, `ushr d0, d1, #64` clears
+  the result, while `sshr d0, d1, #64` replicates the sign bit. The
+  separate packed vector encodings remain explicit assembly.
+* **Extension and sign bits.** A32 and T32 rotate a full word before
+  extending a byte or halfword. UXTAB, UXTAH, SXTAB and SXTAH add the
+  result to the original 32-bit accumulator. The generated unsigned
+  arithmetic preserves wraparound when C++ promotes a narrow operand to
+  `int`. A64 CLS counts redundant sign bits in W and X registers. See
+  the [operand examples and references](arm-source-study.md).
 * **Stripped literal pools.** A linked ARM32 ELF with only dynamic
   symbols may still give an exported function's size. For an aligned
   A32 function up to 4 KiB, Snowman checks a limited straight-line pattern.
@@ -134,15 +158,20 @@ position-independent executables at `-O2`. Extended mode adds `-O1`,
 All six configurations run when AArch64 is enabled. Disabling it retains
 the four ARM32 configurations.
 
-The [C source](../tests/fixtures/arm_numeric.c) has 34 common functions
-and 26 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
+The [C source](../tests/fixtures/arm_numeric.c) has 38 common functions
+and 69 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
 compares unedited generated functions with the known source or explicit
 machine results. Identical outputs in a configuration reuse the comparison.
 Each run covers 289 integer boundary pairs, 2,744 floating-point boundary
 triples, a cancellation case and 4,096 deterministic generated inputs.
-The conversion reference truncates in extended precision and checks
+The conversion reference applies the specified rounding and checks
 integer endpoints, including values adjacent to each limit in both source
-precisions. The sanitizer mode also enables `float-cast-overflow`.
+precisions. The tests include six positive and negative halfway cases and
+their neighbors. The raw instruction test checks all 24 additional signed
+and unsigned conversion encodings. The host checks all 24 results by
+using the sign and magnitude of the fractional part to choose the
+rounded integer independently. The sanitizer mode also enables
+`float-cast-overflow`.
 Floating-point arithmetic is checked bitwise except that two NaN results
 match regardless of payload. Bit transfers must preserve all bits. The host
 build disables implicit contraction. It supplies headers, one-bit aliases,

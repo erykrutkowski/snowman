@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <limits>
 #include <type_traits>
 
@@ -55,6 +56,10 @@ static void integers(uint64_t a, uint64_t b) {
     WORD(reverse_bits(x));
     WORD(insert_field(x, y));
     WORD(clear_field(x));
+    WORD(add_u8(x, y));
+    WORD(add_u16(x, y));
+    WORD(add_s8(x, y));
+    WORD(add_s16(x, y));
     WORD(tenth(x));
 #undef WORD
     // Neither undefined operation may be evaluated by the reference C.
@@ -66,6 +71,8 @@ static void integers(uint64_t a, uint64_t b) {
 #ifdef TEST_A64
 #define WIDE(expr) check(#expr, original::expr, recovered::expr)
     WIDE(swap_wide(a));
+    WIDE(sign_bits(int32_t(x)));
+    WIDE(wide_sign_bits(int64_t(a)));
     WIDE(trailing_wide(a));
     WIDE(reverse_wide(a));
     WIDE(tenth_wide(a));
@@ -73,6 +80,15 @@ static void integers(uint64_t a, uint64_t b) {
     WIDE(high_unsigned(a, b));
     WIDE(high_signed(int64_t(a), int64_t(b)));
 #undef WIDE
+    check("d_shl", a << 63, recovered::d_shl(a));
+    check("d_sshr", uint64_t(int64_t(a) >> 11), recovered::d_sshr(a));
+    check("d_ushr", a >> 9, recovered::d_ushr(a));
+    check("d_sign", a >> 63 ? UINT64_MAX : 0, recovered::d_sign(a));
+    check("d_add", a + b, recovered::d_add(a, b));
+    check("d_sub", b - a, recovered::d_sub(a, b));
+    check("d_ssra", a + uint64_t(int64_t(b) >> 13), recovered::d_ssra(a, b));
+    check("d_usra", a + (b >> 7), recovered::d_usra(a, b));
+    check("d_mask", UINT64_C(0xff0000ff00ff00ff), recovered::d_mask());
     // Reinterpret all bits, including the payload of a signaling NaN.
     check("word_as_float", x, std::bit_cast<uint32_t>(recovered::word_as_float(x)));
     check("float_as_word", x, recovered::float_as_word(std::bit_cast<float>(x)));
@@ -117,6 +133,28 @@ static void conversions(double a) {
     CONVERT(uint64_t, to_wide_f, x);
     CONVERT(int64_t, to_long_d, a);
     CONVERT(uint64_t, to_wide_d, a);
+    // Derive each direction from the signed fraction, independently of
+    // the floor, ceil and round functions used in the generated source.
+#define DIRECTIONS(type, suffix, arg) do { \
+    const long double v = arg; \
+    const long double whole = std::trunc(v); \
+    const long double fraction = std::isfinite(v) ? v - whole : 0; \
+    check("floor_" #suffix, expectedInteger<type>(whole - (fraction < 0)), \
+          type(recovered::floor_##suffix(arg))); \
+    check("ceil_" #suffix, expectedInteger<type>(whole + (fraction > 0)), \
+          type(recovered::ceil_##suffix(arg))); \
+    check("round_" #suffix, expectedInteger<type>(whole + (fraction >= 0.5L) - (fraction <= -0.5L)), \
+          type(recovered::round_##suffix(arg))); \
+} while (false)
+    DIRECTIONS(int32_t, i32_f, x);
+    DIRECTIONS(uint32_t, u32_f, x);
+    DIRECTIONS(int64_t, i64_f, x);
+    DIRECTIONS(uint64_t, u64_f, x);
+    DIRECTIONS(int32_t, i32_d, a);
+    DIRECTIONS(uint32_t, u32_d, a);
+    DIRECTIONS(int64_t, i64_d, a);
+    DIRECTIONS(uint64_t, u64_d, a);
+#undef DIRECTIONS
 #endif
 #undef CONVERT
 }
@@ -138,6 +176,14 @@ static void scalars(double a, double b, double c) {
     FP(widen(x));
     FP(narrow(a));
 #ifdef TEST_A64
+    FP(floor_f(x));
+    FP(floor_d(a));
+    FP(ceil_f(x));
+    FP(ceil_d(a));
+    FP(trunc_f(x));
+    FP(trunc_d(a));
+    FP(round_f(x));
+    FP(round_d(a));
     FP(abs_f(x));
     FP(choose_f(x, y));
     FP(fused_f(x, y, z));
@@ -169,6 +215,13 @@ int main() {
         0x1.fffffep127, 0x1.000002p0, 0x1.fffffcp-1, INFINITY, -INFINITY, NAN};
     for (double a : values) for (double b : values) for (double c : values) scalars(a, b, c);
     scalars(1. + 0x1p-52, 1. - 0x1p-52, 1.);
+    for (double tie : {-2.5, -1.5, -0.5, 0.5, 1.5, 2.5}) {
+        scalars(tie, 1., 1.);
+        scalars(std::nextafter(tie, -INFINITY), 1., 1.);
+        scalars(std::nextafter(tie, INFINITY), 1., 1.);
+        scalars(std::nextafter(float(tie), -INFINITY), 1., 1.);
+        scalars(std::nextafter(float(tie), INFINITY), 1., 1.);
+    }
     const double limits[] = {-0x1p63, -0x1p31, -1., 0., 1., 0x1p31, 0x1p32, 0x1p63, 0x1p64};
     for (double limit : limits) {
         conversions(limit);
