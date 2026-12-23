@@ -44,9 +44,18 @@ instruction assembly and logical-immediate decoding.
 * Paired loads without writeback preserve the original base even if one
   of the destinations overlaps it. A read of TPIDR_EL0 is represented
   by `__arm_rsr64("3:3:13:0:2")`.
+* [ADC](https://www.scs.stanford.edu/~zyedidia/arm64/adc.html), ADCS, SBC
+  and [SBCS](https://www.scs.stanford.edu/~zyedidia/arm64/sbcs.html) read
+  the old carry bit. Subtraction borrows one when C is clear. Only the
+  flag-setting forms update NZCV. The result is calculated before any
+  flag or overlapping destination is overwritten.
+* The disassembler names BTI variants, PACIASP, PACIBSP, AUTIASP and
+  AUTIBSP even when the bundled decoder reports a HINT. They remain
+  visible as assembly. See [JNI entry handling](android-arm.md#jnienv-table-calls).
 * Scalar single and double precision, including fused multiply-add,
   comparisons (including FCCMP and FCCMPE), selects, bit transfers,
-  conversions to and from integers, indexed loads, pairs and literals.
+  explicit rounding, conversions to and from integers, indexed loads,
+  pairs and literals.
   The scalar `movi dN, #0` idiom clears the low 64 bits.
   See [the numeric examples and test matrix](arm-numerics.md).
 * Unmodeled instructions retain their assembly text. An undecodable
@@ -85,9 +94,12 @@ The [differential test](../tests/arm64_corpus.py) cross-compiles
 [24 C functions](../tests/fixtures/arm64.c) to AArch64 ELF at `-O0`
 and `-O2`. It recompiles unedited pseudocode on the build host and
 [compares it](../tests/fixtures/compare_arm64.cpp) with the original C
-on that same host. The 23 argument-taking functions use 196 boundary pairs
+on that same host. The 23 argument-taking functions use 256 boundary pairs
 and 4,096 deterministic input pairs at each optimization level. One
-constant function is checked separately. For example, the original
+constant function is checked separately. The test also lifts
+[ten Android assembly functions](../tests/fixtures/arm64_chain.S) and
+checks the results and flags for both incoming carry values on every pair.
+For example, the original
 expression `(x >> 8) & 255` became a single UBFX instruction at `-O2`,
 then decompiled to `return x0 >> 8 & 0xff;` with Clang 21 input.
 

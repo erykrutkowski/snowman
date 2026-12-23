@@ -18,6 +18,7 @@ See the link:doc/release.md[release notes and runtime requirements].
 * link:AUTHORS.md[Original authors and contributors]
 * link:doc/recovery.md[Archive evidence and branch inventory]
 * link:doc/engineering.md[Improvements, research and author credits]
+* link:doc/recovery-review.md[Commit review and ARM64 and x86-64 regression results]
 * link:doc/github-fork.md[Publish a GitHub fork with the complete history]
 * link:doc/releasing.md[Build, test and publish a release]
 * link:doc/licenses.asciidoc[License and third-party notices]
@@ -86,6 +87,13 @@ methods in supported ARM and AArch64 call patterns. For example, an
 indirect call can now show `/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)`.
 The link:doc/arm-source-study.md[ARM source study] compares this with RC2,
 credits the projects reviewed and shows how to verify the changes.
+
+On AArch64, the recognizer also handles wrappers beginning with a
+supported branch-protection marker. Snowman retains the instruction in
+the output. The development branch recovers carry chains and directed
+rounding on AArch64, and scalar SSE arithmetic and conversions on x86-64.
+See the link:doc/recovery-review.md[examples and test results] for the
+patterns checked and the remaining limits.
 
 On supported scalar code, Snowman recovers expressions such as
 `std::fma(s0, s1, s2)` and `std::countr_zero(r0)`. It distinguishes the

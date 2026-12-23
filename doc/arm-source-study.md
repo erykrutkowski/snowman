@@ -85,10 +85,11 @@ are bundled.
 The [optional NDK check](../tests/arm_jni.py) generated C and C++ callers
 with Android's `jni.h`. With 28 methods, three instruction modes, two
 languages and two symbol variants, RC2 produced 336 empty argument lists.
-The development build identified all 336 calls and passed the argument
+The build at `3769acc` identified all 336 calls and passed the argument
 checks. The [seven negative examples](../tests/fixtures/arm_jni_calls.c)
 received no JNI labels across 252 function instances at six optimization
-levels. These numbers measure those generated patterns only.
+levels. These numbers measure those generated patterns only. The
+[later review](recovery-review.md) adds branch-protected builds.
 
 The [numeric matrix](arm-numerics.md) compared 108 images against host
 references. In the other regression checks, 224 additional x86 and MIPS

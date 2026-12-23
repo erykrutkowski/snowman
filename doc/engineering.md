@@ -380,3 +380,50 @@ existing SmartDec and Snowman analyses and independently written fixtures.
   JNI specification, angr, Ghidra, JNIAnalyzer and radare2 informed the
   design. Tests compare C and C++ calls with Android NDK headers and
   exercise misleading offsets and receivers.
+
+## Protected JNI entries, arithmetic and scalar SSE
+
+These are new changes built on the SmartDec and Snowman code credited
+in [AUTHORS.md](../AUTHORS.md). The [review](recovery-review.md) records
+the baseline and test results. The references below describe instruction
+behavior. All new examples were written for this repository.
+
+* `22b2bf3` recognizes specific A64 HINT encodings in the bundled
+  Capstone path. The earlier JNI recognizer stopped at a signing
+  instruction in Android NDK wrappers. [BTI and PAC entry handling](android-arm.md#jnienv-table-calls)
+  keeps the instruction visible and allows validation of the original
+  arguments only when the marker is first.
+* `8a003d7` corrects operand order when LikeC simplifies `(-7) + x`.
+  The earlier rewrite could emit `7 - x`. Tests on two architectures
+  now require `x - 7`. The most negative signed value is left alone.
+* `c9a3ae8` separates incoming and outgoing carry in the original x86
+  analyzer. [ADC](https://www.felixcloutier.com/x86/adc) can produce
+  carry even if the result equals the left operand. [SBB](https://www.felixcloutier.com/x86/sbb)
+  must read the old borrow. [SAHF](https://www.felixcloutier.com/x86/sahf)
+  takes PF, AF, ZF and SF from bits 2, 4, 6 and 7. The udis86 mnemonic
+  for [MOVSD](https://www.felixcloutier.com/x86/movsd) can denote either
+  a string copy or a scalar XMM transfer. Scalar [MOVSS](https://www.felixcloutier.com/x86/movss)
+  and MOVSD memory loads clear the remaining XMM bits. Register transfers
+  preserve them. Scalar CMPSD stays explicit assembly. `627c1cd` checks
+  the operands before creating a memory access and removes an implicit
+  fallthrough warning from the shared string and SSE instruction cases.
+* `32c31f4` extends the recovered [A64 analyzer](arm64.md) with both
+  widths of ADC, ADCS, SBC and SBCS. The reference harness checks the
+  opposite borrow conventions of ARM and x86 independently.
+* `8c25dd7` adds [scalar rounding operations](arm-numerics.md) to
+  Snowman's numeric IR. Rounding happens before saturation to keep
+  negative fractions, ties and integer limits correct. `0dbed9e` exercises
+  every signedness and precision combination against an independent
+  reference using the signed fractional part.
+* `b81d8e9` uses that numeric IR for twelve legacy SSE instructions,
+  including [ADDSD](https://www.felixcloutier.com/x86/addsd) and
+  [SQRTSS](https://www.felixcloutier.com/x86/sqrtss). The original
+  historical double addition now has a scalar signature and expression.
+  `42a9ef0` handles Clang's in-place [CVTSD2SS](https://www.felixcloutier.com/x86/cvtsd2ss)
+  when the untouched fragment belongs to the exact input definition.
+  A mixed or unrelated upper lane can still require the full register.
+* `2785383` restores the machine width of byte and halfword additions
+  and subtractions before equality tests. The native [flag comparisons](../tests/fixtures/compare_flags.cpp)
+  caught a zero-flag error after C++ integer promotion. The test compares
+  both incoming carry values and checks the result, carry, zero, sign
+  and overflow independently.

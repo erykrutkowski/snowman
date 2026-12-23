@@ -1,0 +1,144 @@
+# Recovery review and regression results
+
+## What changed
+
+The baseline is `054b420` on `recovered`, four commits after the RC2
+development tree. Code and test changes end at `2785383`.
+The [engineering notes](engineering.md#protected-jni-entries-arithmetic-and-scalar-sse)
+identify each follow-up patch and its sources. All behavioral comparisons
+use the repository's controlled C, C++ and assembly examples. The foreign
+executables are inputs to Snowman. Only the host references and recompiled
+output run on the test machine.
+
+| Check | Observation |
+| --- | --- |
+| [Android NDK calls](android-arm.md#jnienv-table-calls) | The baseline recognized 336 ordinary calls. It printed empty argument lists at all 112 branch-protected sites. All 448 sites now pass name, slot and argument checks. All 252 negative cases remain unlabelled. |
+| [ARM64 integer arithmetic](arm64.md) | Ten new functions check 32-bit and 64-bit results and NZCV conditions. Each gets both initial carry values for 4,352 input pairs at each of two host optimization levels. The original 24 C functions still pass. |
+| [ARM numerics](arm-numerics.md) | All 108 Android and Linux images passed across ARM, Thumb and AArch64. AArch64 now includes 98 functions. All 24 new conversions are compared with an independent reference. |
+| [x86-64](tests.asciidoc) | Recompiled integer, transfer and flag expressions agree with native code at `-O0` and `-O2`. Additional flag checks cover every pair of bytes and 121 halfword pairs. Twelve scalar SSE functions match on 4,240 pairs per level. Clang input also passed across Android and Linux at six optimization levels with both symbol variants. |
+| [Desktop, CLI and history](releasing.md) | The Qt build passed 15 suites, the instrumented CLI passed 14 and the ARM64-disabled CLI passed 12. Five Qt document checks matched CLI text. Repeated CLI checks include the earlier Thumb crash case. |
+
+An example of the protected AArch64 case is the compiler-generated
+`GetArrayLength` wrapper. Snowman used to print `(*x0)->f558()` after the
+entry hint. It now retains `paciasp` and prints
+`/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)`. This depends on
+the actual table and argument reads. An unrelated hint or receiver
+prevents the match.
+
+For the historical x86-64 double addition, scalar MOVSD previously
+produced a spurious memory copy and ADDSD remained assembly. The output
+now includes the full expression.
+
+```cpp
+double f(double a1, double a2) {
+    return a1 + a2;
+}
+```
+
+The exhaustive 8-bit test exposed a second issue. With a borrow of one,
+`0 - 255 - 1` wraps to zero in a byte. C++ promotes the calculation to
+`int`, so comparing the unconverted expression with zero got the flag
+wrong. The new comparison narrows to the original width. Testing both
+incoming carry values, both operations and five outputs gives 1,310,720
+native byte comparisons plus 2,420 halfword comparisons.
+
+## Baseline comparison and limits
+
+Of 23 generated test images, 19 produced byte-identical pseudocode.
+The four changes were the new SSE and expanded register fixtures at two
+optimization levels. All 68 instruction listings in that comparison
+matched, including the 45 historical cases. An additional 96 x86 and
+128 MIPS comparisons of pseudocode and listings matched.
+
+Of 45 historical results, 40 were identical, including the expected
+rejection. Case 030 changed the grouping of carry arithmetic. Case 031
+changed borrow expressions and scalar moves, with resulting differences
+in declarations and numbering. Case 053 is the double addition above.
+In cases 011 and 033, repeated runs of each build already differed in
+control-flow layout. Those two remain an open reproducibility issue.
+The comparison covers output and selected functions. It cannot establish
+whole-program equivalence.
+
+The ARM backend still has gaps in packed vector instructions, floating-point
+control state and authentication semantics. JNI recognition is limited
+to supported entry-block patterns. The SSE tests cover legacy scalar
+operations in the ordinary floating-point environment. They do not verify
+packed arithmetic, AVX, floating-point exception flags or a complete C++
+class reconstruction.
+
+## Prior commits reviewed
+
+This inventory covers Eryk Dawid Rutkowski's commits through `054b420`
+and the publication history through `be36a0c`. Both identity fields were
+checked. Replaying all 57 single-parent diffs against their parents in
+a temporary Git index reproduced each recorded tree. Each of the three
+merges was compared with the development tree selected for publication.
+The [recovery verifier](../tools/verify_recovery.py) also matched the
+original 975 historical commits, 29 author counts and 1,032 ZIP paths.
+
+The table maps each earlier patch to its review focus or follow-up.
+Runtime tests cover the integrated baseline and updated checkout.
+Individual historical revisions were not separately built or released.
+
+| Commit | Area | Check or remaining consideration |
+| --- | --- | --- |
+| `04abb14` | Build compatibility | Qt Widgets and Core-only configurations both compile with CMake 4. |
+| `296410f` | Partial values | The dataflow suite checks known bits and bounds. Carry-in still needed separate lifting in the x86 backend. |
+| `987655b` | C++ declarations | Printer tests cover nested declarators. Negative addition needed the independent fix in `8a003d7`. |
+| `aef2249` | Source mapping | Check command-line ranges and the Qt document against the same instructions. |
+| `c485f2d` | ELF segments | The image suite covers stripped section headers and boundary failures. A load segment alone cannot recover symbols. |
+| `b6dfc7a` | Function boundaries and x86 | The corpus checks function entries and compiler output. XMM transfers still needed disambiguation. |
+| `cd02985` | MIPS32 | Delay-slot tests and 128 additional comparisons cover both byte orders. Keep the O32 scope. |
+| `0f3cc2a` | Capstone input bytes | The ARM and MIPS decoders ran with sanitizers and both input byte orders. |
+| `1c411e5` | x86 rotates | The integer corpus compares the rotate expression against compiled C. Variable rotate coverage remains separate. |
+| `f418795` | Host comparisons | The original two optimization levels now include scalar and carry cases. |
+| `369622b` | Instruction lookup | The instruction and image tests check address containment and range limits. |
+| `6636787` | Subregister reads | Check shifts and casts against the byte and bit extraction cases. Preserve XMM lane widths separately. |
+| `2a18ffb` | Build-specific targets | The configurations register 15, 14 and 12 tests. The CLI target list is also checked. |
+| `921ee86` | Archive pins | The recovery verifier compares ZIP contents and modes and checks the eight source clones. |
+| `4a28a3c` | PE section sizes | The generated image tests cover virtual bounds and 64-bit addresses. |
+| `cbda2b6` | Foreign formats | Clang and LLD generated ELF, Mach-O and PE test images for the targets suite. |
+| `3ef10bd` | Empty symbol names | Keep empty names out of the demangler. Retain the C++ overload checks for valid names. |
+| `795f442` | Packed COFF records | The image suite ran under sanitizers to check alignment and address width. |
+| `4118f56` | Historical tests | The 45 cases still include one deliberate rejection. The double-addition case now also checks the expression. |
+| `a1446e0` | Lineage and fork instructions | Check archive references against the recovery verifier. Preserve the original contributor index. |
+| `cd4a427` | Callee IDs and one-bit casts | Sanitizer, comparison and printer tests exercise signature lookup and condition emission. |
+| `7e94176` | A64 decoder arithmetic | The raw A64 and instrumented image tests exercise encoded bytes and bit counts. |
+| `a0f0d68` | Initial A64 backend | Check all three image families and the separate ARM64-disabled build. |
+| `18c5d77` | A64 reference C | The original 24 functions still match. Added carry cases and integer boundaries. |
+| `d29792d` | Contributor index | All 29 historical names and their commit counts match the pinned objects. |
+| `18bfdc0` | A64 documentation | Retain the partial-backend warning and distinguish decoding from semantic recovery. |
+| `191e7f3` | Initial publication merge | Its tree matches `18bfdc0`. |
+| `d1d5340` | Conditional selects | Compare signed and unsigned choices against the host C functions. |
+| `94d767f` | Bit fields and extensions | The A64 tests cover field extraction, variable shift limits and register width changes. |
+| `0dcc4c6` | Unsigned shifts | Check output for redundant masks and run the compiled examples under UBSan. |
+| `7b8e3f6` | Release assertions | The release build runs the native dataflow, printer and instruction tests with their checks active. |
+| `bf40653` | Version reporting | The CLI reports the reachable tag and development hash. See the [build note](build.asciidoc) on branch ancestry. |
+| `8234541` | Flat input | All eight enabled targets recover 42. A disabled backend is excluded from the command-line list. |
+| `ac001af` | RC1 packaging | The runbook retains the archive and checksum checks. Distribution files are outside this review. |
+| `92cc93f` | GUI and package tests | Replayed the Qt text comparison locally. Desktop packaging remains a release-time check. |
+| `e8732f7` | Release runbook | Updated the NDK report count to include branch protection. |
+| `68718ab` | RC1 merge | Its tree matches `e8732f7`. |
+| `06cfbe6` | ARM and Thumb | Test mode transitions, IT predicates, pool boundaries and the previous Thumb abort case. |
+| `c3fcff7` | A64 conditional compare and division | Android tests exercise signed indices, short-circuit conditions and division edge cases. |
+| `4da5d17` | Leading JNI arguments | Keep skipped environment and receiver positions when supported by the signature and actual reads. |
+| `da82c5a` | Android comparisons | Normal and stripped outputs are tested across ARM, Thumb and A64. |
+| `2ac1578` | Android documentation | Retain the cautions about missing mapping symbols and incomplete type recovery. |
+| `18779f9` | Shared numeric IR | Reused scalar operations for SSE. The new rounding operations have separate type, dataflow and code generation handling. |
+| `bc10f03` | VFP and ARM32 register pairs | The matrix covers ARM and Thumb with Android and Linux hard-float conventions. |
+| `343c31e` | A64 scalar FP and integer products | Compare arithmetic, bit transfers, fused expressions and high products with host references. |
+| `095910b` | Numeric comparison driver | Run six modes at six optimization levels across three image variants. |
+| `c30f34d` | Numeric coverage notes | Updated the function count and documented which modes remain opaque. |
+| `2a95239` | Saturating conversions | Check NaN, infinity and neighboring values at each integer bound. Apply directed rounding before the range tests. |
+| `0bc6c85` | Conversion provenance | Keep the machine result distinct from an out-of-range C cast in the reference program. |
+| `e1c3481` | Negative displacements | The sanitizer suite exercises backwards branches and high addresses. |
+| `ad82930` | ARM address updates and conditional FP | Check base overlap, writeback and unordered comparison behavior separately. |
+| `fe7dc5e` | JNI descriptors | The JNI suite exercises escaped names, aliases, argument gaps and independent float registers. |
+| `ce088bd` | Comparison precedence | Printer tests and recompiled flag expressions cover comparisons combined by bitwise operators. |
+| `29b6ef3` | ARM and JNI validation notes | The current guides retain the distinction between name hints and proven argument flow. |
+| `829e321` | RC2 preparation | The release tree remains pinned. The new tests and code follow RC2 on the development branch. |
+| `be36a0c` | RC2 merge | Its tree matches `829e321` and the RC2 tag resolves to this merge. |
+| `8e31ee8` | Integer promotion | Keep the unsigned cast when a promoted narrow operand participates in wrapping arithmetic. |
+| `b6eaeca` | Extend-and-add and CLS | Tests cover rotation before extension, accumulator order and sign-bit counts at both A64 widths. |
+| `3769acc` | JNI table recognition | Verified the initial 336 call sites. The entry-marker exception now recovers another 112. |
+| `054b420` | Source comparison | The original RC2 comparison remains dated to its baseline. The new comparison below starts at this commit. |

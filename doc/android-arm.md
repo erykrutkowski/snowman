@@ -119,7 +119,12 @@ call in the entry block. The function pointer must come from the table
 loaded through the incoming environment. The first call argument must
 still be that environment. It follows unambiguous full-width copies and
 local stack spills with a bounded search. An earlier opaque instruction
-or a store outside the known stack prevents a match.
+or a store outside the known stack prevents a match. At the exact entry
+address only, an AArch64 [BTI](https://www.scs.stanford.edu/~zyedidia/arm64/bti.html)
+variant, [PACIASP](https://www.scs.stanford.edu/~zyedidia/arm64/pacia.html)
+or PACIBSP can precede this pattern. These instructions preserve the
+incoming argument registers. The recognizer still needs the same table
+and receiver evidence. Authentication and possible traps are not simulated.
 
 The annotation is a hint. A misleadingly named function that imitates
 this exact pattern can still match. Indirect tail jumps, variadic methods,
@@ -200,7 +205,10 @@ python3 tests/arm_jni.py build/nocode/nocode "$LLVM_BIN" "$(command -v c++)" \
 
 The compiler checks every member offset at compile time. The driver
 then checks names and arguments in C and C++ callers built at `-O2`.
-All three modes together produce 12 extra images and 336 call sites.
+The three ordinary modes produce 12 images and 336 call sites. AArch64
+adds four more images with `-mbranch-protection=standard` for a total of
+16 images and 448 sites. The [assembly cases](../tests/fixtures/arm64_entries.S)
+test both signing keys, a BTI landing pad and two rejected entry sequences.
 These checks inspect pseudocode. They never call the Android runtime.
 
 ## Limits
