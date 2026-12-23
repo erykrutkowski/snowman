@@ -380,9 +380,13 @@ public:
                 break;
             }
             case UD_Imovss: case UD_Imovsd: case UD_Icmpsd:
+            case UD_Icmpsb: case UD_Icmpsw: case UD_Icmpsq:
+            case UD_Imovsb: case UD_Imovsw: case UD_Imovsq:
+            case UD_Iscasb: case UD_Iscasw: case UD_Iscasd: case UD_Iscasq:
+            case UD_Istosb: case UD_Istosw: case UD_Istosd: case UD_Istosq: {
                 // udis86 shares MOVSD and CMPSD between string and SSE
                 // operations. Only the string forms use implicit SI and DI.
-                if (isXmm(0) || isXmm(1)) {
+                if (ud_obj_.mnemonic == UD_Imovss || isXmm(0) || isXmm(1)) {
                     if (ud_obj_.mnemonic == UD_Icmpsd) {
                         _(std::make_unique<core::ir::InlineAssembly>());
                         break;
@@ -391,24 +395,22 @@ public:
                     if (isXmm(0) && isXmm(1)) {
                         // Register transfers preserve all bits above the scalar.
                         _[xmmPart(0, 0, width) ^= xmmPart(1, 0, width)];
-                    } else if (isXmm(0)) {
+                    } else if (isXmm(0) && ud_obj_.operand[1].type == UD_OP_MEM) {
                         // A legacy memory load clears the rest of the XMM register.
                         // udis86 reports a packed operand size for these opcodes.
                         auto address = term(createDereferenceAddress(ud_obj_.operand[1]));
                         _[xmmPart(0, 0, width) ^= dereference(address, width)];
                         if (width == 32) _[xmmPart(0, 32, 32) ^= constant(0)];
                         _[xmmPart(0, 64, 64) ^= constant(0)];
-                    } else {
+                    } else if (isXmm(1) && ud_obj_.operand[0].type == UD_OP_MEM) {
                         auto address = term(createDereferenceAddress(ud_obj_.operand[0]));
                         _[dereference(address, width) ^= xmmPart(1, 0, width)];
+                    } else {
+                        _(std::make_unique<core::ir::InlineAssembly>());
                     }
                     break;
                 }
-                // Fall through to the implicit string forms.
-            case UD_Icmpsb: case UD_Icmpsw: case UD_Icmpsq:
-            case UD_Imovsb: case UD_Imovsw: case UD_Imovsq:
-            case UD_Iscasb: case UD_Iscasw: case UD_Iscasd: case UD_Iscasq:
-            case UD_Istosb: case UD_Istosw: case UD_Istosd: case UD_Istosq: {
+
                 SmallBitSize accessSize;
 
                 switch (ud_obj_.mnemonic) {
