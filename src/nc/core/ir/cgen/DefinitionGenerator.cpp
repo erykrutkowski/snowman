@@ -1208,10 +1208,31 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
                                                   tree().makeIntegerType(rightType->size(), true), std::move(right)));
 
-        case BinaryOperator::EQUAL:
-            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::EQ,
-                std::move(left),
-                std::move(right));
+        case BinaryOperator::EQUAL: {
+            // C++ promotes byte and halfword sums to int. A machine
+            // equality (including the zero flag) observes the wrapped
+            // result. For example, 0 - 1 - 255 is zero in eight bits.
+            const auto width = binary->left()->size();
+            auto sumOrDifference = [](const likec::Expression *expr) {
+                const auto *op = expr->as<likec::BinaryOperator>();
+                return op && (op->operatorKind() == likec::BinaryOperator::ADD ||
+                              op->operatorKind() == likec::BinaryOperator::SUB);
+            };
+            if ((width == 8 || width == 16) && width == binary->right()->size() &&
+                !leftType->isPointer() && !rightType->isPointer() &&
+                (sumOrDifference(left.get()) || sumOrDifference(right.get()))) {
+                auto narrow = [&](std::unique_ptr<likec::Expression> &operand) {
+                    const auto *constant = operand->as<likec::IntegerConstant>();
+                    if (!constant || constant->value().value() != 0) {
+                        operand = std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                            tree().makeIntegerType(width, true), std::move(operand));
+                    }
+                };
+                narrow(left);
+                narrow(right);
+            }
+            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::EQ, std::move(left), std::move(right));
+        }
 
         case BinaryOperator::SIGNED_LESS:
             return std::make_unique<likec::BinaryOperator>(

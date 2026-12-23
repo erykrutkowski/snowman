@@ -16,6 +16,41 @@ def command(*args):
     subprocess.run(args, check=True, timeout=60)
 
 
+def narrow_flags(nocode, cc, cxx, out):
+    """Compare native ADC/SBB results and flags with the emitted C++."""
+    out.mkdir(parents=True, exist_ok=True)
+    for bits, dst, src, extend in ((8, "%dil", "%sil", "movzbl"), (16, "%di", "%si", "movzwl")):
+        asm, names = [".text"], []
+        for op in ("adc", "sbb"):
+            for seed in ("clc", "stc"):
+                for flag in ("result", "setc", "setz", "sets", "seto"):
+                    name = f"{op}_{seed}_{flag}"
+                    names.append(name)
+                    asm.extend([f".globl {name}", f".type {name}, @function", name + ":",
+                                seed, f"{op} {src}, {dst}"])
+                    if flag == "result":
+                        asm.append(f"{extend} {dst}, %eax")
+                    else:
+                        asm.extend([flag + " %dil", "movzbl %dil, %eax"])
+                    asm.extend(["ret", f".size {name}, .-{name}"])
+        asm.append('.section .note.GNU-stack,"",@progbits')
+        directory = out / str(bits)
+        directory.mkdir(exist_ok=True)
+        source = directory / "flags.S"
+        source.write_text("\n".join(asm) + "\n", encoding="utf-8")
+        image, obj = directory / "flags.elf", directory / "ref.o"
+        command(cc, "-nostdlib", "-shared", source, "-o", image)
+        command(cc, "-c", *[f"-D{name}=ref_{name}" for name in names], source, "-o", obj)
+        text = run(nocode, image)
+        assert "__asm__" not in text, text
+        (directory / "flags.cpp").write_text(text, encoding="utf-8")
+        (directory / "cases.inc").write_text("".join(f"CASE({name})\n" for name in names), encoding="utf-8")
+        sanitize = ["-fsanitize=undefined", "-fno-sanitize-recover=all"] if "--ubsan" in sys.argv else []
+        command(cxx, "-std=c++11", "-O1", *sanitize, f"-DBITS={bits}", "-iquote", directory,
+                FIXTURES / "compare_flags.cpp", obj, "-o", directory / "compare")
+        command(directory / "compare")
+
+
 def corpus(nocode, cc, cxx, out, optimization):
     out.mkdir(parents=True, exist_ok=True)
     flags = [optimization, "-fno-stack-protector", "-fcf-protection=branch"]
@@ -73,5 +108,6 @@ def corpus(nocode, cc, cxx, out, optimization):
 
 
 if __name__ == "__main__":
+    narrow_flags(*sys.argv[1:4], Path(sys.argv[4]).resolve() / "narrow")
     for level in ("-O0", "-O2"):
         corpus(*sys.argv[1:4], Path(sys.argv[4]).resolve() / level[1:], level)
