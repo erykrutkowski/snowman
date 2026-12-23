@@ -16,6 +16,7 @@ ARMv7. A single ARM32 library can contain both ARM and Thumb code.
 | Thumb-2 | Instruction width and the preceding IT block | Keep predicated assignments conditional and allow a wide instruction at address 2 modulo 4. |
 | AArch64 ELF | `$x` and `$d` transitions and the A64 instruction fields | Distinguish integer literal loads from the bytes they read. |
 | Named ARM JNI function | A defined `Java_…_…` function in executable code, argument reads and an optional overload suffix | Keep skipped register positions and recover mixed argument order where the evidence agrees. |
+| Indirect JNI call | The incoming environment supplies both the table and the first call argument | Recover the name, slot and arguments of a supported method such as `GetArrayLength`. |
 
 Explicit mappings take precedence over a hint at the same address. When
 working with raw Thumb bytes use `--raw=thumb-le --base=1000` with the
@@ -98,13 +99,42 @@ layout is ambiguous. Short names have no descriptor and provide weaker
 evidence. The result estimates the native signature. Recovering a full
 Java declaration requires additional information.
 
+## JNIEnv table calls
+
+The development branch recognizes 28 fixed-signature methods in named
+little-endian ARM, Thumb and AArch64 JNI functions. For example, in the
+[array length fixture](../tests/fixtures/arm_jni_table.c) the first
+argument is the environment, the second is unused and the third is the
+array. The [JNI function table](https://docs.oracle.com/en/java/javase/26/docs/specs/jni/functions.html#getarraylength)
+places this call at index 171. The recovered expression keeps the
+displacement and identifies the inputs.
+
+```cpp
+/* JNIEnv[171] GetArrayLength */ (*r0)->f2ac(r0, r2)
+/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)
+```
+
+The [recognizer](../src/nc/core/ir/calling/ArmJni.cpp) checks the first
+call in the entry block. The function pointer must come from the table
+loaded through the incoming environment. The first call argument must
+still be that environment. It follows unambiguous full-width copies and
+local stack spills with a bounded search. An earlier opaque instruction
+or a store outside the known stack prevents a match.
+
+The annotation is a hint. A misleadingly named function that imitates
+this exact pattern can still match. Indirect tail jumps, variadic methods,
+outlined helpers and later calls need additional analysis. Recognizing
+`RegisterNatives` recovers the call and its four arguments, including the
+32-bit count. Identifying the registered Java methods is a separate task.
+See the [source comparison](arm-source-study.md) for design and credit.
+
 ## Reproduce the comparisons
 
 Use a native Unix build with Python 3.8 or later and a GNU or Clang C++20
 host toolchain for the comparison program. Set `LLVM_BIN` to the directory
 containing Clang and LLD with the ARM and AArch64 targets. The
 [NDK compiler layout](https://developer.android.com/ndk/guides/other_build_systems)
-works. The compiler builds freestanding test inputs without Android headers,
+works. The default tests build freestanding inputs without Android headers,
 libraries, a connected device or an emulator.
 
 ```sh
@@ -154,9 +184,24 @@ and optimization levels. Extended mode adds `-O1`, `-O3` and `-Oz` for
 36 normal and stripped images. Twelve additional images check malformed
 names, aliases and an address collision. The [table fixture](../tests/fixtures/arm_jni_table.c)
 puts a string at the numeric offset of [GetArrayLength, slot 171](https://docs.oracle.com/en/java/javase/24/docs/specs/jni/functions.html#getarraylength).
-The member access must keep the offset even though the same number
-also names a string in the image. This test checks the address expression,
-without assuming the decompiler identifies the API by name.
+The test checks the offset, method name and both arguments even when
+the same number names a string in the image. Another
+[fixture](../tests/fixtures/arm_jni_calls.c) checks one to four outgoing
+arguments and seven negative cases, including a different receiver and
+an unrelated table. Extended mode adds 72 images for this fixture.
+
+To cross-check the 28 slots against Android's actual `jni.h`, point
+`LLVM_BIN` at the NDK's LLVM `bin` directory and run the optional check.
+
+```sh
+python3 tests/arm_jni.py build/nocode/nocode "$LLVM_BIN" "$(command -v c++)" \
+  build/tests/extended-jni --extended --ubsan --ndk
+```
+
+The compiler checks every member offset at compile time. The driver
+then checks names and arguments in C and C++ callers built at `-O2`.
+All three modes together produce 12 extra images and 336 call sites.
+These checks inspect pseudocode. They never call the Android runtime.
 
 ## Limits
 

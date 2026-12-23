@@ -36,7 +36,7 @@ instruction assembly and logical-immediate decoding.
   condition flags, variable shifts, rotates, EXTR, signed and unsigned
   bit-field operations, extended register arithmetic, integer
   multiply-add/subtract including widening products, SMULH/UMULH,
-  RBIT, REV, REV16, REV32, CLZ, CTZ and SDIV/UDIV,
+  RBIT, REV, REV16, REV32, CLZ, CLS, CTZ and SDIV/UDIV,
   conditional compares (CCMP and CCMN), common loads and stores including
   extended register offsets, PC-relative integer literals and LDPSW,
   direct and register branches and calls, CBZ/CBNZ, TBZ/TBNZ, conditional

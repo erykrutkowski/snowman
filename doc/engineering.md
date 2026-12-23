@@ -363,3 +363,20 @@ SmartDec and Snowman analyses and independently written tests.
   comparison operands of bitwise flag expressions explicit for readers
   and compilers. This affects formatting on any target and preserves
   the original expression tree.
+
+## ARM extensions and JNI calls after RC2
+
+The [source study](arm-source-study.md) records the reviewed revisions,
+authors, examples, validation results and limits. These changes use the
+existing SmartDec and Snowman analyses and independently written fixtures.
+
+* `8e31ee8` corrects LikeC integer promotion across targets. UBSan exposed
+  a signed overflow when the simplifier discarded a required unsigned cast.
+* `b6eaeca` fixes the accumulator and rotation order in Yegor Derevenets's
+  ARM backend, adds signed extend-and-add and models AArch64 CLS. Ghidra,
+  Rizin and Relic provided independent instruction references.
+* `3769acc` traces the incoming environment, table loads and receiver to
+  recover fixed JNI argument reads and annotate the original call. The
+  JNI specification, angr, Ghidra, JNIAnalyzer and radare2 informed the
+  design. Tests compare C and C++ calls with Android NDK headers and
+  exercise misleading offsets and receivers.

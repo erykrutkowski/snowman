@@ -109,6 +109,11 @@ python3 tests/arm_numeric.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command 
   "$work/extended-numeric" --extended --ubsan | tee "$work/extended-numeric.log"
 ```
 
+When using the Android NDK toolchain, add `--ndk` to the extended JNI
+command. Check for six reports of 28 slots in both symbol variants, one
+for C and one for C++ in each mode. Record whether this optional header
+check ran. See [JNI validation](android-arm.md#reproduce-the-comparisons).
+
 ## 3. Verify what users will download
 
 ```bash

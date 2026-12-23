@@ -90,6 +90,12 @@ registers do not always reveal the source declaration or parameter order.
   exact [FEAT_CSSC CTZ](https://www.scs.stanford.edu/~zyedidia/arm64/ctz.html)
   decoder for the bundled Capstone revision. High products occur in
   optimized division by constants.
+* **Extension and sign bits.** A32 and T32 rotate a full word before
+  extending a byte or halfword. UXTAB, UXTAH, SXTAB and SXTAH add the
+  result to the original 32-bit accumulator. The generated unsigned
+  arithmetic preserves wraparound when C++ promotes a narrow operand to
+  `int`. A64 CLS counts redundant sign bits in W and X registers. See
+  the [operand examples and references](arm-source-study.md).
 * **Stripped literal pools.** A linked ARM32 ELF with only dynamic
   symbols may still give an exported function's size. For an aligned
   A32 function up to 4 KiB, Snowman checks a limited straight-line pattern.
@@ -134,8 +140,8 @@ position-independent executables at `-O2`. Extended mode adds `-O1`,
 All six configurations run when AArch64 is enabled. Disabling it retains
 the four ARM32 configurations.
 
-The [C source](../tests/fixtures/arm_numeric.c) has 34 common functions
-and 26 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
+The [C source](../tests/fixtures/arm_numeric.c) has 38 common functions
+and 28 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
 compares unedited generated functions with the known source or explicit
 machine results. Identical outputs in a configuration reuse the comparison.
 Each run covers 289 integer boundary pairs, 2,744 floating-point boundary

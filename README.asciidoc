@@ -81,6 +81,12 @@ and validated overload suffixes to recover skipped positions and the order
 of mixed integer and floating-point arguments. See
 link:doc/android-arm.md[Android ARM analysis, examples and limitations].
 
+The development branch also identifies 28 fixed-signature JNI table
+methods in supported ARM and AArch64 call patterns. For example, an
+indirect call can now show `/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)`.
+The link:doc/arm-source-study.md[ARM source study] compares this with RC2,
+credits the projects reviewed and shows how to verify the changes.
+
 On supported scalar code, Snowman recovers expressions such as
 `std::fma(s0, s1, s2)` and `std::countr_zero(r0)`. It distinguishes the
 Android ARM32 calling convention from explicitly marked Linux hard-float
