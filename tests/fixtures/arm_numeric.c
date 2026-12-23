@@ -57,12 +57,19 @@ double round_d(double x) { return __builtin_round(x); }
 #if defined(__aarch64__) && !defined(TEST_A64)
 #define CONVERSION(type, name, input, instruction) \
     type name(input x) { type r; __asm__(instruction : "=r"(r) : "w"(x)); return r; }
-CONVERSION(int, floor_i32, float, "fcvtms %w0, %s1")
-CONVERSION(W, floor_u64, double, "fcvtmu %0, %d1")
-CONVERSION(long long, ceil_i64, float, "fcvtps %0, %s1")
-CONVERSION(U, ceil_u32, double, "fcvtpu %w0, %d1")
-CONVERSION(long long, round_i64, double, "fcvtas %0, %d1")
-CONVERSION(U, round_u32, float, "fcvtau %w0, %s1")
+#define CONVERSIONS(name, op) \
+    CONVERSION(int,       name##_i32_f, float,  op "s %w0, %s1") \
+    CONVERSION(U,         name##_u32_f, float,  op "u %w0, %s1") \
+    CONVERSION(long long, name##_i64_f, float,  op "s %0, %s1")  \
+    CONVERSION(W,         name##_u64_f, float,  op "u %0, %s1")  \
+    CONVERSION(int,       name##_i32_d, double, op "s %w0, %d1") \
+    CONVERSION(U,         name##_u32_d, double, op "u %w0, %d1") \
+    CONVERSION(long long, name##_i64_d, double, op "s %0, %d1")  \
+    CONVERSION(W,         name##_u64_d, double, op "u %0, %d1")
+CONVERSIONS(floor, "fcvtm")
+CONVERSIONS(ceil, "fcvtp")
+CONVERSIONS(round, "fcvta")
+#undef CONVERSIONS
 #undef CONVERSION
 #endif
 

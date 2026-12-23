@@ -124,12 +124,28 @@ static void conversions(double a) {
     CONVERT(uint64_t, to_wide_f, x);
     CONVERT(int64_t, to_long_d, a);
     CONVERT(uint64_t, to_wide_d, a);
-    check("floor_i32", expectedInteger<int32_t>(std::floor(x)), int32_t(recovered::floor_i32(x)));
-    check("floor_u64", expectedInteger<uint64_t>(std::floor(a)), uint64_t(recovered::floor_u64(a)));
-    check("ceil_i64", expectedInteger<int64_t>(std::ceil(x)), int64_t(recovered::ceil_i64(x)));
-    check("ceil_u32", expectedInteger<uint32_t>(std::ceil(a)), uint32_t(recovered::ceil_u32(a)));
-    check("round_i64", expectedInteger<int64_t>(std::round(a)), int64_t(recovered::round_i64(a)));
-    check("round_u32", expectedInteger<uint32_t>(std::round(x)), uint32_t(recovered::round_u32(x)));
+    // Derive each direction from the signed fraction, independently of
+    // the floor, ceil and round functions used in the generated source.
+#define DIRECTIONS(type, suffix, arg) do { \
+    const long double v = arg; \
+    const long double whole = std::trunc(v); \
+    const long double fraction = std::isfinite(v) ? v - whole : 0; \
+    check("floor_" #suffix, expectedInteger<type>(whole - (fraction < 0)), \
+          type(recovered::floor_##suffix(arg))); \
+    check("ceil_" #suffix, expectedInteger<type>(whole + (fraction > 0)), \
+          type(recovered::ceil_##suffix(arg))); \
+    check("round_" #suffix, expectedInteger<type>(whole + (fraction >= 0.5L) - (fraction <= -0.5L)), \
+          type(recovered::round_##suffix(arg))); \
+} while (false)
+    DIRECTIONS(int32_t, i32_f, x);
+    DIRECTIONS(uint32_t, u32_f, x);
+    DIRECTIONS(int64_t, i64_f, x);
+    DIRECTIONS(uint64_t, u64_f, x);
+    DIRECTIONS(int32_t, i32_d, a);
+    DIRECTIONS(uint32_t, u32_d, a);
+    DIRECTIONS(int64_t, i64_d, a);
+    DIRECTIONS(uint64_t, u64_d, a);
+#undef DIRECTIONS
 #endif
 #undef CONVERT
 }
