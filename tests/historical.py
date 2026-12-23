@@ -48,6 +48,11 @@ def check(nocode, paths):
             raise RuntimeError(f"{path.name} failed with status {result.returncode}: {result.stderr}")
         if path.name == "053_a_plus_b.o" and "return a1 + a2;" not in result.stdout:
             raise RuntimeError("The scalar double addition was not recovered")
+        # This relocatable object's first function starts at address zero.
+        # The masked argument words are numeric zeros, independent of how
+        # the call target itself is named or relocated.
+        if path.name == "056_call_struct.o" and ", 0, 0);" not in result.stdout:
+            raise RuntimeError("Zero argument words were confused with a function address")
         for token in metrics:
             metrics[token] += result.stdout.count(token)
     print(f"{nocode}: 44 inputs produced text, 1 invalid image rejected. Text counts: {metrics}")
