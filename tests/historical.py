@@ -36,7 +36,8 @@ def collect(directory):
 def check(nocode, paths):
     metrics = dict.fromkeys(("reinterpret_cast<", "static_cast<", "goto ", "__asm__"), 0)
     expected = {"002_gcd": "gcd(", "003_gcd_m32": "gcd(",
-                "048_bit_precise": "= 0x102;", "049_implicit_zero_extend": "= 2;"}
+                "048_bit_precise": "= 0x102;", "049_implicit_zero_extend": "= 2;",
+                "053_a_plus_b.o": "double f(double a1, double a2)"}
     for path in paths:
         result = subprocess.run([nocode, path], capture_output=True, encoding="utf-8", timeout=360)
         if path.name == "032_invalid_elf":
@@ -45,6 +46,8 @@ def check(nocode, paths):
             continue
         if result.returncode or not result.stdout.strip() or expected.get(path.name, "") not in result.stdout:
             raise RuntimeError(f"{path.name} failed with status {result.returncode}: {result.stderr}")
+        if path.name == "053_a_plus_b.o" and "return a1 + a2;" not in result.stdout:
+            raise RuntimeError("The scalar double addition was not recovered")
         for token in metrics:
             metrics[token] += result.stdout.count(token)
     print(f"{nocode}: 44 inputs produced text, 1 invalid image rejected. Text counts: {metrics}")

@@ -64,6 +64,9 @@ def check(nocode, expected, path):
     path.write_bytes(bytes.fromhex("f20fc2c101 c3"))
     text = run(nocode, "--raw=x86-64", path)
     assert "cmpsd xmm0" in text and "rdi" not in text and "rsi" not in text, text
+    # A packed zero operation alone does not establish a scalar return.
+    path.write_bytes(bytes.fromhex("0f57c0 c3"))
+    assert "int128_t fun_1000()" in run(nocode, "--raw=x86-64", "--base=1000", path)
 
     # Thumb is an encoding mode of ARM32. IT predicates must survive
     # re-decoding for both display and analysis.

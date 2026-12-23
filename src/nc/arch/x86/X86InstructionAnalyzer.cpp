@@ -34,6 +34,7 @@
 #include <nc/core/ir/Terms.h>
 #include <nc/core/irgen/Expressions.h>
 #include <nc/core/irgen/InvalidInstructionException.h>
+#include <nc/core/irgen/Numeric.h>
 
 #include "X86Architecture.h"
 #include "X86Instruction.h"
@@ -340,6 +341,42 @@ public:
                     less_or_equal    ^= signed_(operand(0)) <= operand(1),
                     below_or_equal   ^= unsigned_(operand(0)) <= operand(1)
                 ];
+                break;
+            }
+            case UD_Iaddss: case UD_Iaddsd:
+            case UD_Isubss: case UD_Isubsd:
+            case UD_Imulss: case UD_Imulsd:
+            case UD_Idivss: case UD_Idivsd:
+            case UD_Isqrtss: case UD_Isqrtsd:
+            case UD_Icvtss2sd: case UD_Icvtsd2ss: {
+                if (!isXmm(0) || (!isXmm(1) && ud_obj_.operand[1].type != UD_OP_MEM)) {
+                    _(std::make_unique<core::ir::InlineAssembly>());
+                    break;
+                }
+                // Legacy scalar SSE writes the low lane only. A memory source
+                // has the scalar input width even when decoded as packed.
+                using B = core::ir::BinaryOperator;
+                using U = core::ir::UnaryOperator;
+                const auto op = ud_obj_.mnemonic;
+                const int width = op == UD_Iaddss || op == UD_Isubss || op == UD_Imulss ||
+                                  op == UD_Idivss || op == UD_Isqrtss || op == UD_Icvtss2sd ? 32 : 64;
+                auto source = isXmm(1)
+                    ? term(std::make_unique<core::ir::MemoryLocationAccess>(xmmPart(1, 0, width).memoryLocation()))
+                    : term(std::make_unique<core::ir::Dereference>(createDereferenceAddress(ud_obj_.operand[1]),
+                                                                  core::ir::MemoryDomain::MEMORY, width));
+                if (op == UD_Icvtss2sd || op == UD_Icvtsd2ss) {
+                    const int output = op == UD_Icvtss2sd ? 64 : 32;
+                    _[xmmPart(0, 0, output) ^= unary(U::FLOAT_CONVERT, std::move(source), output)];
+                } else if (op == UD_Isqrtss || op == UD_Isqrtsd) {
+                    _[xmmPart(0, 0, width) ^= unary(U::FLOAT_SQRT, std::move(source))];
+                } else {
+                    const auto kind = op == UD_Iaddss || op == UD_Iaddsd ? B::FLOAT_ADD :
+                                      op == UD_Isubss || op == UD_Isubsd ? B::FLOAT_SUB :
+                                      op == UD_Imulss || op == UD_Imulsd ? B::FLOAT_MUL : B::FLOAT_DIV;
+                    const auto dest = xmmPart(0, 0, width);
+                    auto left = term(std::make_unique<core::ir::MemoryLocationAccess>(dest.memoryLocation()));
+                    _[dest ^= binary(kind, std::move(left), std::move(source))];
+                }
                 break;
             }
             case UD_Imovss: case UD_Imovsd: case UD_Icmpsd:

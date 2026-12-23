@@ -481,6 +481,45 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUsedReturnValueLocations(const
     return result;
 }
 
+// A legacy scalar SSE load or calculation can leave zeroes above its
+// result in XMM0. Do not treat those zeroes as part of the return value.
+// Keep packed results and mixed definitions at their original width.
+static bool hasScalarResult(const MemoryLocation &reg, const dflow::ReachingDefinitions &defs) {
+    const auto &chunks = defs.chunks();
+    if (reg.size() != 128 || chunks.size() < 2 || chunks.front().location().addr() != reg.addr() ||
+        chunks.front().definitions().size() != 1) {
+        return false;
+    }
+    const auto *low = chunks.front().definitions().front();
+    const auto *assignment = low->statement() ? low->statement()->asAssignment() : nullptr;
+    if (!assignment || assignment->left() != low || (low->size() != 32 && low->size() != 64) ||
+        chunks.front().location().size() != low->size()) {
+        return false;
+    }
+    const auto *value = assignment->right();
+    const auto *binary = value->asBinaryOperator();
+    const auto *unary = value->asUnaryOperator();
+    if (!value->asDereference() &&
+        !(binary && (binary->operatorKind() == BinaryOperator::FLOAT_ADD ||
+                     binary->operatorKind() == BinaryOperator::FLOAT_SUB ||
+                     binary->operatorKind() == BinaryOperator::FLOAT_MUL ||
+                     binary->operatorKind() == BinaryOperator::FLOAT_DIV)) &&
+        !(unary && (unary->operatorKind() == UnaryOperator::FLOAT_CONVERT ||
+                    unary->operatorKind() == UnaryOperator::FLOAT_SQRT))) {
+        return false;
+    }
+    for (std::size_t i = 1; i < chunks.size(); ++i) {
+        foreach (const Term *definition, chunks[i].definitions()) {
+            const auto *upper = definition->statement() ? definition->statement()->asAssignment() : nullptr;
+            if (!upper || upper->left() != definition || !upper->right()->asConstant() ||
+                upper->right()->asConstant()->value().value() != 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(const Jump *jump) {
     assert(jump != nullptr);
 
@@ -497,7 +536,12 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
     foreach (const auto &locationAndTerm, returnHook->speculativeReturnValueTerms()) {
         MemoryLocation unusedPart;
 
-        foreach (const auto &chunk, dataflow.getDefinitions(locationAndTerm.second).chunks()) {
+        const auto &defs = dataflow.getDefinitions(locationAndTerm.second);
+        const bool scalarResult = hasScalarResult(locationAndTerm.first, defs);
+        foreach (const auto &chunk, defs.chunks()) {
+            if (scalarResult && chunk.location().addr() != locationAndTerm.first.addr()) {
+                break;
+            }
             foreach (const Term *definition, chunk.definitions()) {
                 if (auto intersection = intersect(definition, chunk.location())) {
                     bool used = false;

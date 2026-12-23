@@ -1,10 +1,35 @@
 #include <cstdint>
 #include <cstdio>
+#include <cmath>
+#include <cstring>
+#include <limits>
 
 using uint1_t = bool;
 using int1_t = bool;
 #include "folding.cpp"
 #include "lanes.cpp"
+
+namespace source {
+#include "scalar_sse.cpp"
+}
+namespace recovered {
+#include "recovered_sse.cpp"
+}
+
+template<class T> static bool equal_fp(T a, T b) {
+    return (std::isnan(a) && std::isnan(b)) || !std::memcmp(&a, &b, sizeof(T));
+}
+
+static bool compare_fp(double a, double b) {
+    const float x = a, y = b;
+#define SAME(expr) equal_fp(source::expr, recovered::expr)
+    return SAME(plus_f(x, y)) && SAME(plus_d(a, b)) &&
+           SAME(minus_f(x, y)) && SAME(minus_d(a, b)) &&
+           SAME(times_f(x, y)) && SAME(times_d(a, b)) &&
+           SAME(ratio_f(x, y)) && SAME(ratio_d(a, b)) &&
+           SAME(root_f(x)) && SAME(root_d(a)) && SAME(to_f(a)) && SAME(to_d(x));
+#undef SAME
+}
 
 extern "C" {
 unsigned long ref_masked(unsigned long);
@@ -56,6 +81,15 @@ static bool compare(uint64_t a, uint64_t b) {
 
 int main() {
     static_assert(sizeof(unsigned long) == 8, "LP64 required");
+    const double fp[] = {0., -0., 1., -1., 2.5, -127.25, std::numeric_limits<float>::denorm_min(),
+                         std::numeric_limits<double>::denorm_min(), std::numeric_limits<float>::max(),
+                         INFINITY, -INFINITY, NAN};
+    for (double a : fp) for (double b : fp) {
+        if (!compare_fp(a, b)) {
+            std::fprintf(stderr, "scalar SSE mismatch for %a, %a\n", a, b);
+            return 1;
+        }
+    }
     if (uint64_t(read_high()) != ref_read_high() ||
         uint64_t(vector_roundtrip()) != ref_vector_roundtrip()) {
         std::fputs("byte or vector transfer mismatch\n", stderr);
@@ -71,7 +105,7 @@ int main() {
     for (int i = 0; i < 4096; ++i) {
         uint64_t previous = state;
         state = state * 6364136223846793005ULL + 1;
-        if (!compare(previous, state)) return 1;
+        if (!compare(previous, state) || !compare_fp(int64_t(previous) / 131072., int64_t(state) / 65536.)) return 1;
     }
     return 0;
 }
