@@ -87,6 +87,9 @@ def corpus(nocode, cc, cxx, out, optimization):
             assert "__asm__" not in text, text
             if name == "lanes":
                 assert ">> 8" in text and "reinterpret_cast" not in text, text
+                for piece in ("__builtin_bswap32", "__builtin_bswap64", "uint128_t", "<int128_t>"):
+                    assert piece in text, text
+                assert "__intrinsic" not in text, text
             if name == "scalar_sse":
                 assert "int128_t" not in text and "std::sqrt" in text, text
                 assert len(re.findall(r"^(?:double|float) \w+\(", text, re.M)) == 12, text
@@ -97,7 +100,13 @@ def corpus(nocode, cc, cxx, out, optimization):
     for source, functions in (("folding.c", ("masked", "bounded", "rotate_fields", "combine")),
                               ("lanes.S", ("read_high", "vector_roundtrip", "extract_byte", "extract_bit", "clear_high",
                                            "scalar_single", "scalar_double", "sub_one", "add_one", "borrow_out",
-                                           "carry_out", "sub_equal", "add_overflow", "sub_overflow"))):
+                                           "carry_out", "sub_equal", "add_overflow", "sub_overflow",
+                                           "high_signed", "high_unsigned", "low_signed", "low_unsigned",
+                                           "square_high", "overflow_product", "carry_product", "high_signed32",
+                                           "high_unsigned32", "high_signed16", "high_unsigned16", "low_signed16",
+                                           "low_unsigned16", "signed_byte", "unsigned_byte", "overflow_byte",
+                                           "carry_byte", "both_signed", "both_unsigned",
+                                           "reverse_wide", "reverse_word"))):
         obj = out / (source + ".o")
         command(cc, *flags, *["-D" + f + "=ref_" + f for f in functions],
                 "-c", FIXTURES / source, "-o", obj)

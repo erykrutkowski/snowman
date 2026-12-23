@@ -175,7 +175,7 @@ BinaryOperator::BinaryOperator(int operatorKind, std::unique_ptr<Term> left, std
 
     switch (operatorKind) {
         case AND: case OR: case XOR:
-        case ADD: case SUB: case MUL:
+        case ADD: case SUB: case MUL: case MUL_LOW:
         case SIGNED_MUL_HIGH: case UNSIGNED_MUL_HIGH:
         case FLOAT_ADD: case FLOAT_SUB: case FLOAT_MUL: case FLOAT_DIV: case FLOAT_FMA:
         case SIGNED_DIV: case SIGNED_REM:
@@ -237,6 +237,7 @@ void BinaryOperator::print(QTextStream &out) const {
         case MUL:
             out << '*';
             break;
+        case MUL_LOW: out << "mul_low"; break;
         case SIGNED_MUL_HIGH: out << "smulh"; break;
         case UNSIGNED_MUL_HIGH: out << "umulh"; break;
         case SIGNED_DIV:

@@ -87,4 +87,62 @@ chain carry_out, adc, setb
 chain sub_equal, sbb, setz
 chain add_overflow, adc, seto
 chain sub_overflow, sbb, seto
+
+.macro product name, op, src, result
+.globl \name
+.type \name, @function
+\name:
+    mov %rdi, %rax
+.ifc \result,both
+    mov %rsi, %rdx
+.endif
+    \op \src
+.ifc \result,both
+    xor %rdx, %rax
+.endif
+.ifc \result,high
+    mov %rdx, %rax
+.endif
+.ifc \result,high32
+    mov %edx, %eax
+.endif
+.ifc \result,high16
+    movzwl %dx, %eax
+.endif
+.ifc \result,word
+    movzwl %ax, %eax
+.endif
+.ifc \result,overflow
+    seto %al
+    movzbl %al, %eax
+.endif
+.ifc \result,carry
+    setc %al
+    movzbl %al, %eax
+.endif
+    ret
+.size \name, .-\name
+.endm
+
+product high_signed, imul, %rsi, high
+product high_unsigned, mul, %rsi, high
+product low_signed, imul, %rsi, low
+product low_unsigned, mul, %rsi, low
+product square_high, mul, %rax, high
+product overflow_product, imul, %rsi, overflow
+product carry_product, mul, %rsi, carry
+product high_signed32, imul, %esi, high32
+product high_unsigned32, mul, %esi, high32
+product high_signed16, imul, %si, high16
+product high_unsigned16, mul, %si, high16
+product low_signed16, imul, %si, word
+product low_unsigned16, mul, %si, word
+product signed_byte, imul, %sil, word
+product unsigned_byte, mul, %sil, word
+product overflow_byte, imul, %sil, overflow
+product carry_byte, mul, %sil, carry
+product both_signed, imul, %rdx, both
+product both_unsigned, mul, %rdx, both
+product reverse_wide, bswap, %rax, low
+product reverse_word, bswap, %eax, low
 .section .note.GNU-stack,"",@progbits

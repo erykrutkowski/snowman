@@ -530,6 +530,7 @@ Value *DataflowAnalyzer::computeValue(const BinaryOperator *binary, const Reachi
     /* Compute product flag. */
     switch (binary->operatorKind()) {
         case BinaryOperator::MUL:
+        case BinaryOperator::MUL_LOW:
         case BinaryOperator::SHL:
             value->makeProduct();
             break;
@@ -636,6 +637,7 @@ AbstractValue DataflowAnalyzer::apply(const BinaryOperator *binary, const Abstra
         case BinaryOperator::SUB:
             return a - b;
         case BinaryOperator::MUL:
+        case BinaryOperator::MUL_LOW:
             return a * b;
         case BinaryOperator::SIGNED_DIV:
             return a.asSigned() / b.asSigned();

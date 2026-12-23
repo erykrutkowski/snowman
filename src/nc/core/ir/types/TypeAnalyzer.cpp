@@ -543,6 +543,14 @@ void TypeAnalyzer::analyze(const BinaryOperator *binary) {
             }
             break;
 
+        case BinaryOperator::MUL_LOW:
+            // The low word has the same bits for both signednesses.
+            // Let the high product determine the input types.
+            leftType->makeInteger();
+            rightType->makeInteger();
+            type->makeInteger();
+            type->makeUnsigned();
+            break;
         case BinaryOperator::MUL:
             type->makeInteger();
             leftType->makeInteger();

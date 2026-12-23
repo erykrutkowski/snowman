@@ -227,26 +227,11 @@ public:
                 break;
             }
             case UD_Ibswap: {
-                if (operand(0).size() == 32) {
-                    _[
-                        operand(0) ^= ((unsigned_(operand(0)) >> constant(24))) |
-                                      ((unsigned_(operand(0)) >> constant(8)) & constant(0xFF00)) |
-                                      ((operand(0) << constant(8)) & constant(0xFF0000)) |
-                                      ((operand(0) << constant(24)))
-                    ];
-                } else if (operand(0).size() == 64) {
-                    _[
-                        temporary(64) ^= ((operand(0) & constant(0xFFFFFFFFUL)) << constant(32))
-                            | (unsigned_(operand(0) & constant(0xFFFFFFFF00000000UL)) >> constant(32)),
-                        temporary(64) ^= (temporary(64) & constant(0x0000FFFF0000FFFFUL)) << constant(16)
-                            | unsigned_(temporary(64) & constant(0xFFFF0000FFFF0000UL)) >> constant(16),
-                        operand(0) ^= (temporary(64) & constant(0x00FF00FF00FF00FFUL)) << constant(8)
-                            | unsigned_(temporary(64) & constant(0xFF00FF00FF00FF00UL)) >> constant(8)
-                    ];
-                } else if (operand(0).size() == 16) {
-                    operand(0) ^= undefined();
+                const auto size = operand(0).size();
+                if (size == 32 || size == 64) {
+                    _[operand(0) ^= unary(core::ir::UnaryOperator::BYTE_SWAP, operand(0))];
                 } else {
-                    unreachable();
+                    _[operand(0) ^= undefined()];
                 }
                 break;
             }
@@ -645,52 +630,38 @@ public:
                 break;
             }
             case UD_Iimul: case UD_Imul: {
-                /* All compilers always use IMUL, not MUL. Even for unsigned operands.
-                 * See http://stackoverflow.com/questions/4039378/x86-mul-instruction-from-vs-2008-2010
-                 *
-                 * So, there is no such thing as signed or unsigned multiplication.
-                 */
                 if (!hasOperand(1)) {
-                    /* One operand. */
-                    /* result2:result1 = arg0 * op0 */
-                    const core::arch::Register *arg0;
-                    const core::arch::Register *result1;
-                    const core::arch::Register *result2;
-
-                    auto operand0 = operand(0);
-                    switch (operand0.size()) {
-                        case 8:
-                            arg0 = X86Registers::al();
-                            result1 = X86Registers::ax();
-                            result2 = 0;
-                            break;
-                        case 16:
-                            arg0 = X86Registers::ax();
-                            result1 = X86Registers::ax();
-                            result2 = X86Registers::dx();
-                            break;
-                        case 32:
-                            arg0 = X86Registers::eax();
-                            result1 = X86Registers::eax();
-                            result2 = X86Registers::edx();
-                            break;
-                        case 64:
-                            arg0 = X86Registers::rax();
-                            result1 = X86Registers::rax();
-                            result2 = X86Registers::rdx();
-                            break;
-                        default:
-                            throw core::irgen::InvalidInstructionException(tr("Strange argument size"));
-                    }
-
-                    if (result1->size() == arg0->size()) {
-                        _[regizter(result1) ^= regizter(arg0) * std::move(operand0)];
+                    using B = core::ir::BinaryOperator;
+                    const bool uns = ud_obj_.mnemonic == UD_Imul;
+                    const auto size = operand(0).size();
+                    if (size == 8) {
+                        // AL times r/m8 defines all of AX.
+                        const auto al = regizter(X86Registers::al());
+                        const auto ax = regizter(X86Registers::ax());
+                        if (uns) {
+                            _[ax ^= zero_extend(al, 16) * zero_extend(operand(0), 16),
+                              cf ^= ~(ax == zero_extend(al, 16))];
+                        } else {
+                            _[ax ^= sign_extend(al, 16) * sign_extend(operand(0), 16),
+                              cf ^= ~(ax == sign_extend(al, 16))];
+                        }
+                    } else if (size == 16 || size == 32 || size == 64) {
+                        // Snapshot the upper word before either output is
+                        // written. The source can alias AX, DX or both via
+                        // its address. No 128-bit IR arithmetic is required.
+                        const auto low = resizedRegister(X86Registers::ax(), size);
+                        const auto high = resizedRegister(X86Registers::dx(), size);
+                        const auto upper = temporary(size);
+                        auto input = term(std::make_unique<core::ir::MemoryLocationAccess>(low.memoryLocation()));
+                        _[upper ^= binary(uns ? B::UNSIGNED_MUL_HIGH : B::SIGNED_MUL_HIGH, input, operand(0)),
+                          low ^= binary(B::MUL_LOW, input, operand(0)),
+                          high ^= upper];
+                        if (uns) _[cf ^= ~(upper == constant(0))];
+                        else _[cf ^= ~(upper == (signed_(low) >> constant(size - 1, size)))];
                     } else {
-                        _[regizter(result1) ^= sign_extend(regizter(arg0)) * sign_extend(std::move(operand0))];
+                        throw core::irgen::InvalidInstructionException(tr("Unexpected multiply operand size"));
                     }
-                    if (result2) {
-                        _[regizter(result2) ^= intrinsic()];
-                    }
+                    _[of ^= cf];
                 } else if (!hasOperand(2)) {
                     /* Two operands. */
                     _[operand(0) ^= operand(0) * operand(1)];
@@ -699,9 +670,10 @@ public:
                     _[operand(0) ^= operand(1) * operand(2)];
                 }
 
+                if (hasOperand(1)) {
+                    _[cf ^= intrinsic(), of ^= intrinsic()];
+                }
                 _[
-                    cf ^= intrinsic(),
-                    of ^= intrinsic(),
                     sf ^= undefined(),
                     zf ^= undefined(),
                     af ^= undefined(),

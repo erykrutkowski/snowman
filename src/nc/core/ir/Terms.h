@@ -284,6 +284,7 @@ public:
         FLOAT_LESS,
         FLOAT_LESS_OR_EQUAL,
         FLOAT_UNORDERED,
+        MUL_LOW, ///< Low half of a full product, with modular arithmetic.
     };
 
 private:

@@ -6,6 +6,8 @@
 
 using uint1_t = bool;
 using int1_t = bool;
+using int128_t = __int128;
+using uint128_t = unsigned __int128;
 #include "folding.cpp"
 #include "lanes.cpp"
 
@@ -50,6 +52,27 @@ unsigned long ref_carry_out(unsigned long, unsigned long);
 unsigned long ref_sub_equal(unsigned long, unsigned long);
 unsigned long ref_add_overflow(unsigned long, unsigned long);
 unsigned long ref_sub_overflow(unsigned long, unsigned long);
+unsigned long ref_high_signed(unsigned long, unsigned long);
+unsigned long ref_high_unsigned(unsigned long, unsigned long);
+unsigned long ref_low_signed(unsigned long, unsigned long);
+unsigned long ref_low_unsigned(unsigned long, unsigned long);
+unsigned long ref_square_high(unsigned long);
+unsigned long ref_overflow_product(unsigned long, unsigned long);
+unsigned long ref_carry_product(unsigned long, unsigned long);
+unsigned long ref_high_signed32(unsigned long, unsigned long);
+unsigned long ref_high_unsigned32(unsigned long, unsigned long);
+unsigned long ref_high_signed16(unsigned long, unsigned long);
+unsigned long ref_high_unsigned16(unsigned long, unsigned long);
+unsigned long ref_low_signed16(unsigned long, unsigned long);
+unsigned long ref_low_unsigned16(unsigned long, unsigned long);
+unsigned long ref_signed_byte(unsigned long, unsigned long);
+unsigned long ref_unsigned_byte(unsigned long, unsigned long);
+unsigned long ref_overflow_byte(unsigned long, unsigned long);
+unsigned long ref_carry_byte(unsigned long, unsigned long);
+unsigned long ref_both_signed(unsigned long, unsigned long);
+unsigned long ref_both_unsigned(unsigned long, unsigned long);
+unsigned long ref_reverse_wide(unsigned long);
+unsigned long ref_reverse_word(unsigned long);
 }
 
 // An optimizer can erase the only use of an argument. Both forms are legitimate.
@@ -72,6 +95,27 @@ static bool compare(uint64_t a, uint64_t b) {
         uint64_t(sub_equal(a, b)) != ref_sub_equal(a, b) ||
         uint64_t(add_overflow(a, b)) != ref_add_overflow(a, b) ||
         uint64_t(sub_overflow(a, b)) != ref_sub_overflow(a, b) ||
+        uint64_t(high_signed(a, b)) != ref_high_signed(a, b) ||
+        uint64_t(high_unsigned(a, b)) != ref_high_unsigned(a, b) ||
+        uint64_t(low_signed(a, b)) != ref_low_signed(a, b) ||
+        uint64_t(low_unsigned(a, b)) != ref_low_unsigned(a, b) ||
+        uint64_t(square_high(a)) != ref_square_high(a) ||
+        uint64_t(overflow_product(a, b)) != ref_overflow_product(a, b) ||
+        uint64_t(carry_product(a, b)) != ref_carry_product(a, b) ||
+        uint64_t(high_signed32(a, b)) != ref_high_signed32(a, b) ||
+        uint64_t(high_unsigned32(a, b)) != ref_high_unsigned32(a, b) ||
+        uint64_t(high_signed16(a, b)) != ref_high_signed16(a, b) ||
+        uint64_t(high_unsigned16(a, b)) != ref_high_unsigned16(a, b) ||
+        uint64_t(low_signed16(a, b)) != ref_low_signed16(a, b) ||
+        uint64_t(low_unsigned16(a, b)) != ref_low_unsigned16(a, b) ||
+        uint64_t(signed_byte(a, b)) != ref_signed_byte(a, b) ||
+        uint64_t(unsigned_byte(a, b)) != ref_unsigned_byte(a, b) ||
+        uint64_t(overflow_byte(a, b)) != ref_overflow_byte(a, b) ||
+        uint64_t(carry_byte(a, b)) != ref_carry_byte(a, b) ||
+        uint64_t(both_signed(a, b)) != ref_both_signed(a, b) ||
+        uint64_t(both_unsigned(a, b)) != ref_both_unsigned(a, b) ||
+        uint64_t(reverse_wide(a)) != ref_reverse_wide(a) ||
+        uint64_t(reverse_word(a)) != ref_reverse_word(a) ||
         uint64_t(combine(a, b)) != ref_combine(a, b)) {
         std::fprintf(stderr, "mismatch for %#lx and %#lx\n", (unsigned long)a, (unsigned long)b);
         return false;
@@ -95,7 +139,8 @@ int main() {
         std::fputs("byte or vector transfer mismatch\n", stderr);
         return 1;
     }
-    const uint64_t edges[] = {0, 1, 15, 16, 255, 256, INT64_MAX, uint64_t(1) << 63, UINT64_MAX};
+    const uint64_t edges[] = {0, 1, 2, 15, 16, 127, 128, 255, 256, INT16_MAX, 32768, UINT16_MAX,
+                              INT32_MAX, uint64_t(1) << 31, UINT32_MAX, INT64_MAX, uint64_t(1) << 63, UINT64_MAX};
     for (auto a : edges) {
         for (auto b : edges) {
             if (!compare(a, b)) return 1;

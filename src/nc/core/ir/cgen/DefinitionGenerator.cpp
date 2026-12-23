@@ -1167,6 +1167,16 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                                                   tree().makeIntegerType(rightType->size(), rightType->isUnsigned()),
                                                   std::move(right)));
 
+        case BinaryOperator::MUL_LOW: {
+            // Use unsigned arithmetic even for the low half of IMUL.
+            // Widen 16-bit operands so C++ promotions cannot overflow int.
+            auto arithmetic = tree().makeIntegerType(std::max<int>(32, binary->size()), true);
+            auto product = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::MUL,
+                std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, arithmetic, std::move(left)),
+                std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, arithmetic, std::move(right)));
+            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                tree().makeIntegerType(binary->size(), true), std::move(product));
+        }
         case BinaryOperator::SIGNED_MUL_HIGH:
         case BinaryOperator::UNSIGNED_MUL_HIGH: {
             // Only the generated expression needs double precision. Keep
