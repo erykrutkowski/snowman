@@ -113,6 +113,19 @@ def check(nocode, path):
     assert "float " in output and "return 0.5f;" in output, output
     write(0x9e6703e0, RET)  # FMOV D0, XZR
     assert "return 0.0;" in run(nocode, path)
+    # Scalar D-register integer operations. A shift by 64 must never
+    # turn into an out-of-range C++ shift or a wrapped shift by zero.
+    for op, result in ((0x7f400400, "return 0;"), (0x5f400400, ">> 63"),
+                       (0x7f401400, "return static_cast<uint64_t>(x0);"),
+                       (0x5f405400, "return static_cast<uint64_t>(x0);"),
+                       (0x2f07e7e0, "return 0xffffffffffffffff;"),
+                       (0x2f04e6a0, "return 0xff0000ff00ff00ff;")):
+        write(0x9e670000, op, 0x9e660000, RET)
+        output = run(nocode, path)
+        assert result in output and "__asm__" not in output and ">> 64" not in output, output
+    # Packed ADD and SSHR operate on multiple lanes. Keep them explicit.
+    write(0x4ee08400, 0x4f400400, 0x0f3f0400, RET)
+    assert run(nocode, path).count("__asm__") == 3
     write(0xdac01800, RET)
     assert "ctz x0, x0" in run(nocode, "--print-instructions", path)
     assert "std::countr_zero(x0)" in run(nocode, path)

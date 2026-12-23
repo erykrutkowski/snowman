@@ -55,6 +55,30 @@ double round_d(double x) { return __builtin_round(x); }
 // The machine conversion saturates outside the range of a C cast.
 // Force each instruction and check against a separate host reference.
 #if defined(__aarch64__) && !defined(TEST_A64)
+// Route integer bit patterns through the scalar D-register encodings.
+// The host compares the results with ordinary unsigned arithmetic.
+#define SHIFT(name, op) \
+    W name(W x) { W r; __asm__("fmov d16, %1\n" op "\nfmov %0, d16" \
+        : "=r"(r) : "r"(x) : "v16"); return r; }
+SHIFT(d_shl, "shl d16, d16, #63")
+SHIFT(d_sshr, "sshr d16, d16, #11")
+SHIFT(d_ushr, "ushr d16, d16, #9")
+SHIFT(d_sign, "sshr d16, d16, #64")
+#undef SHIFT
+#define PAIR(name, op) \
+    W name(W x, W y) { W r; __asm__("fmov d16, %1\nfmov d17, %2\n" op "\nfmov %0, d16" \
+        : "=r"(r) : "r"(x), "r"(y) : "v16", "v17"); return r; }
+PAIR(d_add, "add d16, d16, d17")
+PAIR(d_sub, "sub d16, d17, d16")
+PAIR(d_ssra, "ssra d16, d17, #13")
+PAIR(d_usra, "usra d16, d17, #7")
+#undef PAIR
+W d_mask(void) {
+    W r;
+    __asm__("movi d16, #0xff0000ff00ff00ff\nfmov %0, d16" : "=r"(r) : : "v16");
+    return r;
+}
+
 #define CONVERSION(type, name, input, instruction) \
     type name(input x) { type r; __asm__(instruction : "=r"(r) : "w"(x)); return r; }
 #define CONVERSIONS(name, op) \

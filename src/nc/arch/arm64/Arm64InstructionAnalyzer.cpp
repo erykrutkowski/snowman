@@ -425,6 +425,42 @@ class Lifter {
         }
     }
 
+    // Scalar Advanced SIMD integer instructions use the same D registers
+    // as doubles. Transfer the bits, without a numeric FP conversion.
+    bool scalarInteger() const {
+        using U = core::ir::UnaryOperator;
+        auto bits = [&](unsigned reg) { return unary(U::FLOAT_TO_BITS, fp(reg, 64)); };
+        auto put = [&](TermExpression value) {
+            writeFloat(append, rd, unary(U::BITS_TO_FLOAT, std::move(value)));
+        };
+        if ((word & 0xfff8fc00) == 0x2f00e400) { // MOVI Dd, each bit selects a byte of ones.
+            const unsigned mask = ((word >> 11) & 0xe0) | ((word >> 5) & 31);
+            Bits value = 0;
+            for (unsigned byte = 0; byte < 8; ++byte) {
+                if (mask & (1u << byte)) value |= Bits(0xff) << (byte * 8);
+            }
+            writeFloat(append, rd, factory.value(constant(value, 64)));
+        } else if ((word & 0xdfe0fc00) == 0x5ee08400) { // ADD/SUB Dd, Dn, Dm
+            if (word & (1u << 29)) put(factory.value(bits(rn) - bits(rm)));
+            else put(factory.value(bits(rn) + bits(rm)));
+        } else if ((word & 0xffc0fc00) == 0x5f405400) { // SHL by 0..63
+            put(factory.value(bits(rn) << constant((word >> 16) & 63, 64)));
+        } else if ((word & 0xdfc0ec00) == 0x5f400400) { // SSHR, USHR, SSRA, USRA
+            const unsigned amount = 64 - ((word >> 16) & 63);
+            const bool logical = word & (1u << 29);
+            // Right shifts permit 64. Use zero or the sign mask in that case.
+            auto value = logical ?
+                (amount == 64 ? factory.value(constant(0, 64)) :
+                                factory.value(unsigned_(bits(rn)) >> constant(amount, 64))) :
+                factory.value(signed_(bits(rn)) >> constant(amount == 64 ? 63 : amount, 64));
+            if (word & (1u << 12)) value = factory.value(bits(rd) + value);
+            put(std::move(value));
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     void floatFlags(const Block &out, const TermExpression &left, const TermExpression &right) const {
         using B = core::ir::BinaryOperator;
         // Unordered is NZCV = 0011. Integer signed LT includes unordered.
@@ -624,10 +660,7 @@ public:
             write(rd, term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::ARM_THREAD_ID, 64)));
             return;
         }
-        if ((word & 0xffffffe0) == 0x2f00e400) { // MOVI Dd, #0
-            writeFloat(append, rd, factory.value(constant(0, 64)));
-            return;
-        }
+        if (scalarInteger()) return;
         if (((word & 0x7e000000) == 0x1e000000 || (word & 0xdfbffc00) == 0x5e21d800) && scalarFloat()) return;
         if ((word & 0xfffffc1f) == 0xd65f0000 || (word & 0xfffffc1f) == 0xd61f0000) {
             append[jump(read(rn, 64))]; // RET, BR

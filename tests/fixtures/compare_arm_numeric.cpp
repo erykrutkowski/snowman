@@ -80,6 +80,15 @@ static void integers(uint64_t a, uint64_t b) {
     WIDE(high_unsigned(a, b));
     WIDE(high_signed(int64_t(a), int64_t(b)));
 #undef WIDE
+    check("d_shl", a << 63, recovered::d_shl(a));
+    check("d_sshr", uint64_t(int64_t(a) >> 11), recovered::d_sshr(a));
+    check("d_ushr", a >> 9, recovered::d_ushr(a));
+    check("d_sign", a >> 63 ? UINT64_MAX : 0, recovered::d_sign(a));
+    check("d_add", a + b, recovered::d_add(a, b));
+    check("d_sub", b - a, recovered::d_sub(a, b));
+    check("d_ssra", a + uint64_t(int64_t(b) >> 13), recovered::d_ssra(a, b));
+    check("d_usra", a + (b >> 7), recovered::d_usra(a, b));
+    check("d_mask", UINT64_C(0xff0000ff00ff00ff), recovered::d_mask());
     // Reinterpret all bits, including the payload of a signaling NaN.
     check("word_as_float", x, std::bit_cast<uint32_t>(recovered::word_as_float(x)));
     check("float_as_word", x, recovered::float_as_word(std::bit_cast<float>(x)));
