@@ -404,6 +404,48 @@ private:
             // T1 carries a byte displacement from Align(PC, 4).
             _[operand(0) ^= (pc & constant(0xfffffffcu, 32)) + operand(1)];
             break;
+        case ARM_INS_ADC:
+        case ARM_INS_SBC:
+        case ARM_INS_RSC: {
+            // T1 updates its first operand in place. PC writes can instead
+            // return from an exception. Leave unusual shifter forms explicit.
+            const auto count = detail_->op_count;
+            if ((count != 2 && count != 3) || getOperandRegister(0) == ARM_REG_PC ||
+                detail_->operands[count - 1].shift.type != ARM_SFT_INVALID) {
+                _(std::make_unique<core::ir::InlineAssembly>());
+                break;
+            }
+            auto left = operand(count - 2);
+            auto right = operand(count - 1);
+            if (instr_->id == ARM_INS_RSC) std::swap(left, right);
+            const bool add = instr_->id == ARM_INS_ADC;
+            // Read the incoming carry before overwriting either an operand
+            // or CPSR. For subtraction, C clear means a borrow of one.
+            const MemoryLocationExpression result(core::ir::MemoryLocation(
+                core::ir::MemoryDomain::LAST_REGISTER, 0, 32));
+            if (add) _[result ^= left + zero_extend(c, 32) + right];
+            else _[result ^= left - zero_extend(~c, 32) - right];
+            // Bundled Capstone can report an A32 carry read as a flag
+            // write even with S clear. Read the actual S bit in A32 and
+            // wide Thumb. Compact Thumb sets flags only outside IT.
+            const bool thumb = instruction_->csMode() & CS_MODE_THUMB;
+            const bool big = instruction_->csMode() & CS_MODE_BIG_ENDIAN;
+            const bool setFlags = thumb && instruction_->size() == 2 ? detail_->cc == ARM_CC_AL :
+                (instruction_->bytes()[thumb ? (big ? 1 : 0) : (big ? 1 : 2)] & 0x10) != 0;
+            if (setFlags) {
+                if (add) {
+                    _[v ^= signed_((left ^ result) & (right ^ result)) < constant(0),
+                      c ^= (unsigned_(result) < left) | (c & (result == left))];
+                } else {
+                    _[v ^= signed_((left ^ right) & (left ^ result)) < constant(0),
+                      c ^= (unsigned_(right) < left) | (c & (left == right))];
+                }
+                _[n ^= signed_(result) < constant(0), z ^= result == constant(0),
+                  less ^= n ^ v, less_or_equal ^= less | z, below_or_equal ^= ~c | z];
+            }
+            _[operand(0) ^= result];
+            break;
+        }
         case ARM_INS_ADD:
         case ARM_INS_ADDW:
         case ARM_INS_SUB:

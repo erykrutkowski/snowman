@@ -137,12 +137,25 @@ def check(nocode, expected, path):
         assert "return 42;" in text and "__asm__" not in text, text
     path.write_bytes(bytes.fromhex("1dee700f 7047"))
     assert '__arm_rsr("cp15:0:c13:c0:3")' in run(nocode, *thumb, path)
+    # CMP seeds C. The first wide ADC consumes C and updates it only
+    # with S set. A compact ADC in an IT block preserves it.
+    for first, result in (("40eb0100", 2), ("50eb0100", 1)):
+        path.write_bytes(bytes.fromhex("0020 0021 0028 " + first + " 40eb0100 7047"))
+        assert f"return {result};" in run(nocode, *thumb, path)
+    path.write_bytes(bytes.fromhex("0020 0021 0028 08bf 4841 40eb0100 7047"))
+    text = run(nocode, *thumb, path)
+    assert "if (1)" in text and " + 1;" in text and "__asm__" not in text, text
     for endian in ("<", ">"):
         def arm32(*words, flags=0):
             body = b"".join(struct.pack(endian + "I", w) for w in (*words, 0xe12fff1e))
             path.write_bytes(elf(body, bits=32, machine=40, address=0x1000, endian=endian, machine_flags=flags))
             return run(nocode, path)
 
+        for first, result in ((0xe0a00001, 2), (0xe0b00001, 1)):
+            text = arm32(0xe3a00000, 0xe3a01000, 0xe3500000, first, 0xe0a00001)
+            assert f"return {result};" in text, text
+        # A shifted carry input must stay explicit until the full shifter is modeled.
+        assert "adc r0, r0, r1, lsl #1" in arm32(0xe0a00081)
         for words, result in (
                 ((0xe3a0002c, 0xe3a01cfe, 0xe6a00471), "42"),
                 ((0xe3a00c01, 0xe3a01802, 0xe6f00871), "0x102"),
