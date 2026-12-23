@@ -664,6 +664,12 @@ public:
             write(rd, (unsigned_(swapped) >> constant(32, 64)) | (swapped << constant(32, 64)));
         } else if ((word & 0x7ffffc00) == 0x5ac01000) {
             write(rd, count_leading_zeros(read(rn, width)));
+        } else if ((word & 0x7ffffc00) == 0x5ac01400) {
+            // CLS counts matching bits below the sign. Normalize the sign
+            // to zero so CLZ also handles zero and all-ones correctly.
+            auto value = read(rn, width);
+            auto sign = signed_(value) >> constant(width - 1, width);
+            write(rd, count_leading_zeros(value ^ sign) - constant(1, width));
         } else if (instruction->isCtz()) {
             write(rd, count_leading_zeros(unary(core::ir::UnaryOperator::BIT_REVERSE, read(rn, width))));
         } else if ((word & 0x7fe0f000) == 0x1ac02000) {

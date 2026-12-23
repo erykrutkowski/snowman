@@ -37,6 +37,9 @@ def check(nocode, path):
         ((0xdac01be0, RET), "64"),  # CTZ X0, XZR
         ((MOV42, 0xdac00800, RET), "0x2a000000"),  # REV32 preserves word order
         ((0xdac013e0, RET), "64"),  # CLZ X0, XZR
+        ((0x5ac017e0, RET), "31"),  # CLS W0, WZR
+        ((0x92800000, 0xdac01400, RET), "63"),  # CLS X0, X0 for -1
+        ((0xd2f00000, 0xdac01400, RET), "0"),  # INT64_MIN has no redundant sign bits
         ((MOV7, 0x52800041, 0x9b210000, RET), "21"),  # SMADDL with Rd == Ra
         ((MOV7, 0x52800041, 0x9ba18000, RET), "-7"),  # UMSUBL with Rd == Ra
         ((MOV42, 0x52800041, 0xb8215be0, 0xb9400be0, RET), "42"),  # STR UXTW #2

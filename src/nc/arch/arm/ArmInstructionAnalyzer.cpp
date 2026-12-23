@@ -589,12 +589,29 @@ private:
             }
             break;
         }
-        case ARM_INS_SXTB:
-            _[operand(0) ^= sign_extend(operand(1, 8))];
+        case ARM_INS_SXTB: case ARM_INS_SXTH:
+        case ARM_INS_UXTB: case ARM_INS_UXTH:
+        case ARM_INS_SXTAB: case ARM_INS_SXTAH:
+        case ARM_INS_UXTAB: case ARM_INS_UXTAH: {
+            const auto op = instr_->id;
+            const bool add = op == ARM_INS_SXTAB || op == ARM_INS_SXTAH ||
+                             op == ARM_INS_UXTAB || op == ARM_INS_UXTAH;
+            const bool uns = op == ARM_INS_UXTB || op == ARM_INS_UXTH ||
+                             op == ARM_INS_UXTAB || op == ARM_INS_UXTAH;
+            const bool byte = op == ARM_INS_SXTB || op == ARM_INS_UXTB ||
+                              op == ARM_INS_SXTAB || op == ARM_INS_UXTAB;
+            // Rm rotates at full width before narrowing. Rn is a separate
+            // 32-bit accumulator, even when it aliases Rd or Rm.
+            auto field = truncate(operand(add ? 2 : 1), byte ? 8 : 16);
+            if (add) {
+                if (uns) _[operand(0) ^= operand(1) + zero_extend(field, 32)];
+                else _[operand(0) ^= operand(1) + sign_extend(field, 32)];
+            } else {
+                if (uns) _[operand(0) ^= zero_extend(field, 32)];
+                else _[operand(0) ^= sign_extend(field, 32)];
+            }
             break;
-        case ARM_INS_SXTH:
-            _[operand(0) ^= sign_extend(operand(1, 16))];
-            break;
+        }
         case ARM_INS_MOV: {
             // This Capstone version reports A32 register-controlled shifts
             // as three-operand MOV aliases. Bits 6:5 select the operation.
@@ -740,25 +757,9 @@ private:
             ];
             break;
         }
-        case ARM_INS_UXTAB: {
-            _[operand(0) ^= zero_extend(operand(1, 8)) + operand(2)];
-            break;
-        }
-        case ARM_INS_UXTB: {
-            _[operand(0) ^= zero_extend(operand(1, 8))];
-            break;
-        }
         case ARM_INS_UXTB16:
             _[operand(0) ^= operand(1) & constant(0x00ff00ff, 32)];
             break;
-        case ARM_INS_UXTAH: {
-            _[operand(0) ^= zero_extend(operand(1, 16)) + operand(2)];
-            break;
-        }
-        case ARM_INS_UXTH: {
-            _[operand(0) ^= zero_extend(operand(1, 16))];
-            break;
-        }
         default: {
             if (!scalarFloat(_)) _(std::make_unique<core::ir::InlineAssembly>());
             break;

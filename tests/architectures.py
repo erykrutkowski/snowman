@@ -43,6 +43,17 @@ def check(nocode, expected, path):
     thumb = ["--raw=thumb-le", "--base=1000"]
     path.write_bytes(bytes.fromhex("2320 0730 7047"))
     assert "return 42;" in run(nocode, *thumb, path)
+    # Rotate a full register before extracting its field. The first
+    # operand of an accumulating extend retains all 32 bits.
+    for code, result in (
+            ("4ff02c00 4ff60061 40fa91f0 7047", "42"),     # SXTAB ROR 8
+            ("40f20010 4ff40031 10faa1f0 7047", "0x102"),  # UXTAH ROR 16
+            ("4ff02851 5ffab1f0 7047", "42"),              # UXTB ROR 24
+            ("4ff02c00 6ff48071 00fa91f0 7047", "42"),     # SXTAH ROR 8
+            ("40f20010 4ff00071 50fab1f0 7047", "0x102")):  # UXTAB ROR 24
+        path.write_bytes(bytes.fromhex(code))
+        text = run(nocode, *thumb, path)
+        assert f"return {result};" in text and "__asm__" not in text, text
     # ADR uses a word-aligned PC, even for wide instructions at 2 mod 4.
     for code, target in (("00bf 01a0 7047", "0x1008"), ("00bf aff20800 7047", "0xffc"),
                          ("00bf 0ff20400 7047", "0x1008")):
@@ -82,6 +93,14 @@ def check(nocode, expected, path):
             path.write_bytes(elf(body, bits=32, machine=40, address=0x1000, endian=endian, machine_flags=flags))
             return run(nocode, path)
 
+        for words, result in (
+                ((0xe3a0002c, 0xe3a01cfe, 0xe6a00471), "42"),
+                ((0xe3a00c01, 0xe3a01802, 0xe6f00871), "0x102"),
+                ((0xe3a0142a, 0xe6ef0c71), "42"),
+                ((0xe3a0002c, 0xe3e01c01, 0xe6b00471), "42"),
+                ((0xe3a00c01, 0xe3a01402, 0xe6e00c71), "0x102")):
+            text = arm32(*words)
+            assert f"return {result};" in text and "__asm__" not in text, (endian, words, text)
         # Exercise writeback, an overwritten base, and an overwritten offset.
         for words in (
             (0xe3a00011, 0xe3a01019, 0xe16d00f8, 0xe0cd20d8, 0xe0820003),  # STRD/LDRD

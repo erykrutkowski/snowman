@@ -55,6 +55,10 @@ static void integers(uint64_t a, uint64_t b) {
     WORD(reverse_bits(x));
     WORD(insert_field(x, y));
     WORD(clear_field(x));
+    WORD(add_u8(x, y));
+    WORD(add_u16(x, y));
+    WORD(add_s8(x, y));
+    WORD(add_s16(x, y));
     WORD(tenth(x));
 #undef WORD
     // Neither undefined operation may be evaluated by the reference C.
@@ -66,6 +70,8 @@ static void integers(uint64_t a, uint64_t b) {
 #ifdef TEST_A64
 #define WIDE(expr) check(#expr, original::expr, recovered::expr)
     WIDE(swap_wide(a));
+    WIDE(sign_bits(int32_t(x)));
+    WIDE(wide_sign_bits(int64_t(a)));
     WIDE(trailing_wide(a));
     WIDE(reverse_wide(a));
     WIDE(tenth_wide(a));

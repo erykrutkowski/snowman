@@ -10,6 +10,10 @@ U trailing(U x) { return x ? __builtin_ctz(x) : 32; }
 U reverse_bits(U x) { return __builtin_bitreverse32(x); }
 U insert_field(U x, U y) { return (x & ~0x3f00u) | ((y << 8) & 0x3f00); }
 U clear_field(U x) { return x & ~0x7fff0u; }
+U add_u8(U x, U y) { return x + (unsigned char)y; }
+U add_u16(U x, U y) { return x + (unsigned short)y; }
+U add_s8(U x, U y) { return x + (signed char)y; }
+U add_s16(U x, U y) { return x + (short)y; }
 U tenth(U x) { return x / 10; }
 U quotient(U x, U y) { return x / y; }
 int signed_quotient(int x, int y) { return x / y; }
@@ -39,6 +43,26 @@ double widen(float x) { return (double)x; }
 float narrow(double x) { return (float)x; }
 
 #if defined(__aarch64__) || defined(TEST_A64)
+// Clang sometimes implements __builtin_clrsb as EOR, CLZ, SUB. Force
+// the single-instruction form only on the foreign side of this test.
+U sign_bits(int x) {
+#if defined(__aarch64__) && !defined(TEST_A64)
+    U result;
+    __asm__("cls %w0, %w1" : "=r"(result) : "r"(x));
+    return result;
+#else
+    return __builtin_clrsb(x);
+#endif
+}
+W wide_sign_bits(long long x) {
+#if defined(__aarch64__) && !defined(TEST_A64)
+    W result;
+    __asm__("cls %0, %1" : "=r"(result) : "r"(x));
+    return result;
+#else
+    return __builtin_clrsbll(x);
+#endif
+}
 long long to_long_f(float x) { return (long long)x; }
 W to_wide_f(float x) { return (W)x; }
 long long to_long_d(double x) { return (long long)x; }

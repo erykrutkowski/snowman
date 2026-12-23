@@ -1102,15 +1102,30 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                                                   tree().makeIntegerType(rightType->size(), rightType->isUnsigned()),
                                                   std::move(right)));
 
-        case BinaryOperator::ADD:
+        case BinaryOperator::ADD: {
+            // C++ promotes narrow integers to signed int. A register ADD
+            // with an extended operand wraps even at INT_MAX + 1.
+            auto narrowExtension = [](const likec::Expression *expr) {
+                const auto *op = expr->term() ? expr->term()->asUnaryOperator() : nullptr;
+                return op && (op->operatorKind() == UnaryOperator::ZERO_EXTEND ||
+                              op->operatorKind() == UnaryOperator::SIGN_EXTEND) &&
+                       (op->operand()->size() == 8 || op->operand()->size() == 16);
+            };
+            const auto &arch = parent().image().platform().architecture()->name();
+            const bool wrap = (binary->size() == 32 || binary->size() == 64) &&
+                !leftType->isPointer() && !rightType->isPointer() &&
+                (arch == QLatin1String("arm-le") || arch == QLatin1String("arm-be") ||
+                 arch == QLatin1String("aarch64")) &&
+                (narrowExtension(left.get()) || narrowExtension(right.get()));
             return std::make_unique<likec::BinaryOperator>(
                 likec::BinaryOperator::ADD,
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
-                                                  tree().makeIntegerType(leftType->size(), leftType->isUnsigned()),
+                                                  tree().makeIntegerType(leftType->size(), wrap || leftType->isUnsigned()),
                                                   std::move(left)),
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
                                                   tree().makeIntegerType(rightType->size(), rightType->isUnsigned()),
                                                   std::move(right)));
+        }
 
         case BinaryOperator::SUB:
             return std::make_unique<likec::BinaryOperator>(
