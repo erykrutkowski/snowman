@@ -18,12 +18,35 @@ def require(condition, reason):
         sys.exit(reason)
 
 
+def check_members(archive, name, tag):
+    docs = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", tag + "^{commit}", "--", "doc"],
+        cwd=ROOT, text=True).splitlines()
+    files = {"bin/nocode", "bin/snowman", "AUTHORS.md", "README.asciidoc", "README.md",
+             "VERSION", "dark.qss", "doc/CAPSTONE_LICENSE.TXT", "doc/CAPSTONE_LICENSE_LLVM.TXT",
+             *docs}
+    expected = {name + "/" + path for path in files}
+    directories = {str(parent) for path in expected for parent in Path(path).parents if parent != Path(".")}
+    seen = set()
+    for member in archive:
+        require(member.name not in seen, "Duplicate entry in the Linux archive")
+        seen.add(member.name)
+        if member.isdir():
+            require(member.name in directories, "Unexpected directory in the Linux archive")
+        else:
+            require(member.isfile() and member.name in expected, "Unexpected entry in the Linux archive")
+    require(expected <= seen, "Incomplete Linux archive")
+
+
 def verify(build, dist, temp):
     tag = (ROOT / "VERSION").read_text().strip()
     stem = "snowman-" + tag[1:]
     name = stem + "-linux-x86_64"
     binary = dist / (name + ".tar.gz")
     source = dist / (stem + "-source.tar.gz")
+    assets = {binary, source, dist / "SHA256SUMS"}
+    require(set(dist.iterdir()) == assets and all(p.is_file() and not p.is_symlink() for p in assets),
+            "Expected exactly two release archives and SHA256SUMS in the distribution directory")
     sums = (dist / "SHA256SUMS").read_text().splitlines()
     expected = [hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name for p in (binary, source)]
     require(sorted(sums) == sorted(expected), "Wrong checksum or asset list")
@@ -32,6 +55,7 @@ def verify(build, dist, temp):
     with gzip.open(source, "rb") as stream:
         require(stream.read() == original, "Source archive differs from the tag")
     with tarfile.open(binary) as archive:
+        check_members(archive, name, tag)
         archive.extractall(temp, filter="data")
     root = temp / name
     cli = root / "bin/nocode"
