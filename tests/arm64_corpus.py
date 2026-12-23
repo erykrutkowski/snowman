@@ -12,6 +12,12 @@ def check(nocode, tools, cxx, out, level):
     image = out / "arm64.elf"
     command(tools / "clang", "--target=aarch64-linux-gnu", level, "-c", FIXTURES / "arm64.c", "-o", obj)
     command(tools / "ld.lld", "-e", "mix", "-o", image, obj)
+    command(tools / "clang", "--target=aarch64-linux-android24", "-c", FIXTURES / "arm64_chain.S",
+            "-o", out / "chain.o")
+    command(tools / "ld.lld", "-shared", out / "chain.o", "-o", out / "chain.so")
+    chain = run(nocode, out / "chain.so")
+    assert "__asm__" not in chain and "sum64(" in chain and "diff_n(" in chain, chain
+    (out / "chain.cpp").write_text(chain, encoding="utf-8")
     for option, suffix in (("cxx", "cpp"), ("instructions", "asm"), ("ranges", "ranges")):
         text = run(nocode, "--print-" + option, image)
         assert text and "__asm__" not in text, text

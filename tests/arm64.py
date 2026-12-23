@@ -42,6 +42,11 @@ def check(nocode, path):
         ((0xd2f00000, 0xdac01400, RET), "0"),  # INT64_MIN has no redundant sign bits
         ((MOV7, 0x52800041, 0x9b210000, RET), "21"),  # SMADDL with Rd == Ra
         ((MOV7, 0x52800041, 0x9ba18000, RET), "-7"),  # UMSUBL with Rd == Ra
+        ((0xeb1f03ff, 0x9a1f03e0, RET), "1"),  # CMP ZR,ZR seeds C for ADC
+        ((0xab1f03ff, 0xda1f03e0, RET), "-1"),  # CMN clears C, NGC X0,XZR
+        ((0x92800000, 0xeb1f03ff, 0x9a000000, 0x9a9f37e0, RET), "1"),  # ADC preserves C
+        ((0x92800000, 0xeb1f03ff, 0xba1f001f, 0x9a9f37e0, RET), "1"),  # ADCS XZR still sets C
+        ((0x92800000, 0xab1f03ff, 0xfa000000, 0x9a9f37e0, RET), "0"),  # SBCS equal with borrow
         ((MOV42, 0x52800041, 0xb8215be0, 0xb9400be0, RET), "42"),  # STR UXTW #2
         ((MOV42, 0x52800041, 0xf9000be0, 0xf8617be0, RET), "42"),  # LDR LSL #3
         ((0x92800000, 0x52800041, 0x38216be0, 0x38a1cbe0, RET), "-1"),  # STRB, LDRSB

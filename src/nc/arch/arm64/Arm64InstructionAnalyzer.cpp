@@ -178,6 +178,34 @@ class Lifter {
         write(rd, std::move(result), allowStack && !flags);
     }
 
+    void arithmeticWithCarry() const {
+        const bool sub = word & (1u << 30);
+        const auto left = read(rn, width);
+        const auto right = read(rm, width);
+        const auto carry = regizter(Registers::cf());
+        // A64 C means no borrow on subtraction. Keep the incoming bit
+        // separate from the outgoing carry, even if Rd aliases Rn or Rm.
+        auto value = sub ? factory.value(left - zero_extend(~carry, width) - right)
+                         : factory.value(left + zero_extend(carry, width) + right);
+        if (!(word & (1u << 29))) {
+            write(rd, std::move(value));
+            return;
+        }
+        const MemoryLocationExpression saved(core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 0, width));
+        append[saved ^= std::move(value)];
+        const auto result = factory.value(saved);
+        signAndZero(append, result);
+        if (sub) {
+            append[regizter(Registers::vf()) ^= signed_((left ^ right) & (left ^ result)) < constant(0)];
+            append[carry ^= (unsigned_(right) < left) | (carry & (left == right))];
+        } else {
+            append[regizter(Registers::vf()) ^= signed_((left ^ result) & (right ^ result)) < constant(0)];
+            append[carry ^= (unsigned_(result) < left) | (carry & (result == left))];
+        }
+        comparisonsFromFlags(append);
+        write(rd, result);
+    }
+
     void conditionalCompare(bool floating = false) {
         // CCMP, CCMN and FCCMP(E) read the old flags before setting a fresh
         // comparison or the four literal NZCV bits. No GPR is written.
@@ -629,6 +657,8 @@ public:
             arithmetic(shifted((word >> 22) & 3, (word >> 10) & 63), false);
         } else if ((word & 0x1fe00000) == 0x0b200000 && ((word >> 10) & 7) <= 4) {
             arithmetic(extended(), true);
+        } else if ((word & 0x1fe0fc00) == 0x1a000000) {
+            arithmeticWithCarry();
         } else if ((word & 0x1f000000) == 0x0a000000) {
             logical(false);
         } else if ((word & 0x1f800000) == 0x12000000 && logical(true)) {
