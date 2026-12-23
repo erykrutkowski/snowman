@@ -65,12 +65,23 @@ void SignatureAnalyzer::computeMappings() {
         auto function = functionAndDataflow.first;
         auto &dataflow = *functionAndDataflow.second;
 
-        id2referrers_[getCalleeId(function)].functions.push_back(function);
+        const auto functionId = getCalleeId(function);
+        id2referrers_[functionId].functions.push_back(function);
+        const bool jni = functionId.entryAddress() && nc::find(jniMethods_, *functionId.entryAddress());
 
         foreach (auto basicBlock, function->basicBlocks()) {
             foreach (auto statement, basicBlock->statements()) {
                 if (auto call = statement->asCall()) {
                     auto id = getCalleeId(call, dataflow);
+
+                    if (jni && id.callAddress() && basicBlock == function->entry()) {
+                        if (auto convention = hooks_.conventions().getConvention(id)) {
+                            auto snapshot = hooks_.getCallHook(call)->snapshotStatement();
+                            if (auto target = ArmJni::tableCall(call, snapshot, *convention, dataflow)) {
+                                jniCalls_.emplace(call, std::move(*target));
+                            }
+                        }
+                    }
 
                     id2referrers_[id].calls.push_back(call);
                     function2calls_[function].push_back(call);
@@ -155,6 +166,18 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
     }
 
     const auto &referrers = nc::find(id2referrers_, calleeId);
+
+    // Give the ordinary dataflow and liveness passes the exact register
+    // reads. In particular, env can pass through without a local write.
+    if (calleeId.callAddress() && referrers.calls.size() == 1) {
+        auto it = jniCalls_.find(referrers.calls.front());
+        if (it != jniCalls_.end()) {
+            auto &args = id2arguments_[calleeId];
+            if (args == it->second.arguments) return false;
+            args = it->second.arguments;
+            return true;
+        }
+    }
 
     struct Placement {
         MemoryLocation inFunctions;
@@ -620,6 +643,11 @@ void SignatureAnalyzer::computeSignatures(const CalleeId &calleeId) {
 
     foreach (auto call, referrers.calls) {
         auto callSignature = std::make_shared<CallSignature>();
+
+        auto jni = jniCalls_.find(call);
+        if (jni != jniCalls_.end() && referrers.calls.size() == 1) {
+            callSignature->setComment(jni->second.comment);
+        }
 
         callSignature->arguments() = functionSignature->arguments();
         foreach (const auto &memoryLocation, nc::find(call2extraArguments_, call)) {

@@ -497,6 +497,10 @@ void TreePrinter::doPrint(const BinaryOperator *node) {
 }
 
 void TreePrinter::doPrint(const CallOperator *node) {
+    if (!node->comment().isEmpty()) {
+        auto comment = node->comment();
+        out_ << "/* " << comment.replace("*/", "* /") << " */ ";
+    }
     print(node->callee());
     out_ << '(';
     bool comma = false;

@@ -709,6 +709,7 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::doMakeStatement(const Sta
             auto callOperator = std::make_unique<likec::CallOperator>(std::move(target));
 
             if (auto callSignature = parent().signatures().getSignature(call)) {
+                callOperator->setComment(callSignature->comment());
                 if (auto callHook = parent().hooks().getCallHook(call)) {
                     foreach (const auto &argument, callSignature->arguments()) {
                         callOperator->addArgument(makeExpression(callHook->getArgumentTerm(argument.get())));

@@ -59,6 +59,8 @@ int main() {
     call.addArgument(std::make_unique<IntegerConstant>(7, number));
     call.addArgument(std::make_unique<IntegerConstant>(7, number));
     TEST_CHECK(call.toString() == "get(7, 7)");
+    call.setComment("a*/b");
+    TEST_CHECK(call.toString() == "/* a* /b */ get(7, 7)");
     function.setComment("a*/b");
     TEST_CHECK(function.toString().startsWith("/* a* /b */"));
     TEST_CHECK(InlineAssembly("a\"b").toString() == "__asm__(\"a\\\"b\");");

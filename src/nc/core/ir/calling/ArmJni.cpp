@@ -4,8 +4,14 @@
 #include "ArmJni.h"
 
 #include <algorithm>
+#include <climits>
 #include <nc/core/image/Section.h>
 #include <nc/core/image/Symbol.h>
+#include <nc/core/ir/BasicBlock.h>
+#include <nc/core/ir/Function.h>
+#include <nc/core/ir/Statements.h>
+#include <nc/core/ir/Terms.h>
+#include <nc/core/ir/dflow/Dataflow.h>
 #include "Convention.h"
 
 namespace nc { namespace core { namespace ir { namespace calling {
@@ -63,7 +69,110 @@ bool validPath(const QString &path) {
     return !first;
 }
 
+// Only exact, whole-pointer copies can carry the environment, table or
+// function pointer. Multiple definitions and partial overwrites are ambiguous.
+const Term *assignedValue(const dflow::ReachingDefinitions &defs, const MemoryLocation &location) {
+    if (defs.chunks().size() != 1) return nullptr;
+    const auto &chunk = defs.chunks().front();
+    if (chunk.location() != location || chunk.definitions().size() != 1) return nullptr;
+    const auto *write = chunk.definitions().front();
+    const auto *assignment = write->statement()->asAssignment();
+    return assignment && assignment->left() == write && write->size() == location.size()
+        ? assignment->right() : nullptr;
+}
+
+bool isZero(const Term *term) {
+    return term->asConstant() && term->asConstant()->value().value() == 0;
+}
+
+// Follow copies and local spills only. A64 encodes MOV as ORR with XZR,
+// and a zero-displacement LDR can leave an explicit addition of zero.
+const Term *pointerSource(const Term *term, BitSize width, const dflow::Dataflow &flow) {
+    for (unsigned depth = 0; term && depth < 16; ++depth) {
+        if (term->size() != width || !term->isRead()) return nullptr;
+        if (const auto *binary = term->asBinaryOperator()) {
+            if (binary->operatorKind() == BinaryOperator::ADD || binary->operatorKind() == BinaryOperator::OR) {
+                if (isZero(binary->right())) { term = binary->left(); continue; }
+                if (isZero(binary->left())) { term = binary->right(); continue; }
+            }
+        }
+        const auto &loc = flow.getMemoryLocation(term);
+        if (!term->asMemoryLocationAccess() && !(loc && loc.domain() == MemoryDomain::STACK)) return term;
+        const auto &defs = flow.getDefinitions(term);
+        if (defs.empty()) return term;
+        term = assignedValue(defs, loc);
+    }
+    return nullptr;
+}
+
 } // namespace
+
+boost::optional<ArmJni::TableCall> ArmJni::tableCall(const Call *call, const Statement *snapshot,
+        const Convention &abi, const dflow::Dataflow &flow) {
+    const auto *block = call->basicBlock();
+    if (!snapshot || block != block->function()->entry() || abi.argumentGroups().empty()) return boost::none;
+    const auto &core = abi.argumentGroups().front();
+    if (core.size() < 4) return boost::none;
+    const auto &env = core.front();
+    const auto width = env.size();
+    if (width != 32 && width != 64) return boost::none;
+
+    // Restrict this hint to the first, straight-line call. An opaque
+    // instruction or a store through an unknown pointer can change the table.
+    for (auto stmt : block->statements()) {
+        if (stmt == call) break;
+        if (stmt->asCall() || stmt->kind() == Statement::INLINE_ASSEMBLY) return boost::none;
+        if (auto assignment = stmt->asAssignment()) {
+            const auto *left = assignment->left();
+            if (left->asDereference() && flow.getMemoryLocation(left).domain() != MemoryDomain::STACK)
+                return boost::none;
+        }
+    }
+
+    auto fromEnv = [&](const Term *term) {
+        const auto *source = pointerSource(term, width, flow);
+        return source && source->asMemoryLocationAccess() &&
+               source->asMemoryLocationAccess()->memoryLocation() == env && flow.getDefinitions(source).empty();
+    };
+    const auto current = flow.getDefinitions(snapshot).projected(env);
+    if (!current.empty() && !fromEnv(assignedValue(current, env))) return boost::none;
+
+    // Match (*env)->slot(env, ...), never a displacement alone.
+    const auto *target = pointerSource(call->target(), width, flow);
+    if (!target || !target->asDereference()) return boost::none;
+    const auto *address = pointerSource(target->asDereference()->address(), width, flow);
+    const auto *sum = address ? address->asBinaryOperator() : nullptr;
+    if (!sum || sum->operatorKind() != BinaryOperator::ADD || !sum->right()->asConstant()) return boost::none;
+    const auto *table = pointerSource(sum->left(), width, flow);
+    if (!table || !table->asDereference() || !fromEnv(table->asDereference()->address())) return boost::none;
+
+    // JNI specification, chapter 4. Indices include the four reserved
+    // entries. Only fixed signatures that fit in core registers are listed.
+    struct Entry { unsigned index; const char *name; unsigned count; };
+    static const Entry entries[] = {
+        {4, "GetVersion", 1}, {6, "FindClass", 2}, {10, "GetSuperclass", 2},
+        {11, "IsAssignableFrom", 3}, {13, "Throw", 2}, {14, "ThrowNew", 3},
+        {15, "ExceptionOccurred", 1}, {21, "NewGlobalRef", 2}, {24, "IsSameObject", 3},
+        {25, "NewLocalRef", 2}, {27, "AllocObject", 2}, {31, "GetObjectClass", 2},
+        {32, "IsInstanceOf", 3}, {33, "GetMethodID", 4}, {94, "GetFieldID", 4},
+        {113, "GetStaticMethodID", 4}, {144, "GetStaticFieldID", 4},
+        {164, "GetStringLength", 2}, {165, "GetStringChars", 3}, {167, "NewStringUTF", 2},
+        {168, "GetStringUTFLength", 2}, {169, "GetStringUTFChars", 3}, {171, "GetArrayLength", 2},
+        {215, "RegisterNatives", 4}, {216, "UnregisterNatives", 2}, {219, "GetJavaVM", 2},
+        {228, "ExceptionCheck", 1}, {232, "GetObjectRefType", 2}
+    };
+    const auto offset = sum->right()->asConstant()->value().value();
+    for (const auto &entry : entries) {
+        if (offset != entry.index * static_cast<unsigned>(width / CHAR_BIT)) continue;
+        TableCall result;
+        result.comment = QStringLiteral("JNIEnv[%1] %2").arg(entry.index).arg(QLatin1String(entry.name));
+        result.arguments.assign(core.begin(), core.begin() + entry.count);
+        // The last RegisterNatives argument is jint even on AArch64.
+        if (entry.index == 215) result.arguments.back() = result.arguments.back().resized(32);
+        return result;
+    }
+    return boost::none;
+}
 
 boost::optional<ArmJni> ArmJni::parse(const image::Symbol *symbol) {
     if (symbol->type() != image::SymbolType::FUNCTION || !symbol->value() ||
