@@ -76,6 +76,11 @@ def check(nocode, path):
         write(*words)
         result_text = run(nocode, path)
         assert f"return {result};" in result_text and "__asm__" not in result_text, (words, result_text)
+    # X1 = -7. Only ADD allows the simplifier to swap the operands.
+    for op, expression in ((0x8b000020, "x0 - 7"), (0x8b010000, "x0 - 7"),
+                           (0xcb010000, "x0 + 7"), (0xcb000020, "-7 - x0")):
+        write(0x928000c1, op, RET)
+        assert f"return {expression};" in run(nocode, path)
     write(0x92800000, 0xd2800001, 0xf100003f, 0x1a810000, RET)  # CSEL W0, W0, W1, EQ
     output = run(nocode, path)
     assert "0xffffffff" in output and "__asm__" not in output, output

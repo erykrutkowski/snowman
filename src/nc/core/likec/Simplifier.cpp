@@ -405,34 +405,21 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
         }
     }
 
-    /*
-     * a + -1 -> a - 1
-     * a - -1 -> a + 1
-     */
-    switch (node->operatorKind()) {
-        case BinaryOperator::ADD: {
-            if (auto constant = node->left()->as<IntegerConstant>()) {
-                if (constant->type()->isSigned() && constant->value().size() > 1 && constant->value().signedValue() < 0) {
-                    node->setOperatorKind(BinaryOperator::SUB);
-                    constant->setValue(SizedValue(constant->value().size(), constant->value().absoluteValue()));
-                }
-            }
-            if (auto constant = node->right()->as<IntegerConstant>()) {
-                if (constant->type()->isSigned() && constant->value().size() > 1 && constant->value().signedValue() < 0) {
-                    node->setOperatorKind(BinaryOperator::SUB);
-                    constant->setValue(SizedValue(constant->value().size(), constant->value().absoluteValue()));
-                }
-            }
-            break;
+    // Both (-n) + x and x + (-n) simplify to x - n. Only addition
+    // commutes. The most negative signed value has no positive counterpart.
+    const bool add = node->operatorKind() == BinaryOperator::ADD;
+    if (add || node->operatorKind() == BinaryOperator::SUB) {
+        auto canNegate = [](const IntegerConstant *value) {
+            return value && value->type()->isSigned() && value->value().size() > 1 &&
+                   value->value().signedValue() < 0 && value->value().absoluteValue() != value->value().value();
+        };
+        if (add && canNegate(node->left()->as<IntegerConstant>())) {
+            std::swap(node->left(), node->right());
         }
-        case BinaryOperator::SUB: {
-            if (auto constant = node->right()->as<IntegerConstant>()) {
-                if (constant->type()->isSigned() && constant->value().size() > 1 && constant->value().signedValue() < 0) {
-                    node->setOperatorKind(BinaryOperator::ADD);
-                    constant->setValue(SizedValue(constant->value().size(), constant->value().absoluteValue()));
-                }
-            }
-            break;
+        auto constant = node->right()->as<IntegerConstant>();
+        if (canNegate(constant)) {
+            node->setOperatorKind(add ? BinaryOperator::SUB : BinaryOperator::ADD);
+            constant->setValue(SizedValue(constant->value().size(), constant->value().absoluteValue()));
         }
     }
 

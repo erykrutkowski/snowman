@@ -38,6 +38,10 @@ def check(nocode, expected, path):
     for name in set(SAMPLES) - set(available):
         run(nocode, "--raw=" + name, path, error=True)
 
+    # MOV RAX,-7 then ADD RAX,RDI. The input is the minuend.
+    path.write_bytes(bytes.fromhex("48c7c0f9ffffff 4801f8 c3"))
+    assert "return rdi - 7;" in run(nocode, "--raw=x86-64", "--base=1000", path)
+
     # Thumb is an encoding mode of ARM32. IT predicates must survive
     # re-decoding for both display and analysis.
     thumb = ["--raw=thumb-le", "--base=1000"]
