@@ -8,7 +8,7 @@ from corpus import command, FIXTURES
 from images import run
 
 
-def ndk_calls(cli, tools, root, flags):
+def ndk_calls(cli, tools, root, flags, protected=False):
     """Cross-check JNI offsets and call arities with the NDK header and C++ wrappers."""
     methods = {
         4: ("GetVersion", ""), 6: ("FindClass", "const char*"),
@@ -51,10 +51,14 @@ def ndk_calls(cli, tools, root, flags):
             code.append(f"unsigned Java_sample_Ndk_{method}({', '.join(decl)}) "
                         f"{{ return (unsigned)(__UINTPTR_TYPE__){call} + {index}; }}")
         source.write_text("\n".join(code) + "\n", encoding="utf-8")
-        build(tools, [*flags, "-O2"], source.resolve(), directory)
+        options = ["-mbranch-protection=standard"] if protected else []
+        build(tools, [*flags, "-O2", *options], source.resolve(), directory)
         for kind in ("normal", "stripped"):
             text = run(cli, directory / (kind + ".so"))
             (directory / (kind + ".cpp")).write_text(text, encoding="utf-8")
+            if protected:
+                assert text.count('__asm__("paciasp")') == len(methods), text
+                assert text.count('__asm__("autiasp")') == len(methods), text
             for index, (method, types) in methods.items():
                 body = re.search(r"\bJava_sample_Ndk_" + method + r"\(.*?\n\}", text, re.S)
                 assert body and f"JNIEnv[{index}] {method} */" in body[0], (method, body and body[0])
@@ -71,7 +75,24 @@ def ndk_calls(cli, tools, root, flags):
                     assert "(x0, x2, x3, " in call, call
                 else:
                     assert "(" + ", ".join(expected[:count + 1]) + ")" in call, call
-        print(root.parent.name, language, "checked", len(methods), "NDK slots in both images", flush=True)
+        print(root.parent.name, root.name, language, "checked", len(methods), "NDK slots in both images", flush=True)
+
+
+def entry_markers(cli, tools, directory, flags):
+    build(tools, flags, "arm64_entries.S", directory)
+    for kind in ("normal", "stripped"):
+        image = directory / (kind + ".so")
+        text = run(cli, image)
+        listing = run(cli, "--print-instructions", image)
+        assert text.count("JNIEnv[171] GetArrayLength") == 3, text
+        for name, markers in (("signedA", ("paciasp", "autiasp")),
+                              ("signedB", ("pacibsp", "autibsp")), ("landing", ("bti c",)),
+                              ("opaque", ()), ("unrelated", ())):
+            body = re.search(r"\bJava_sample_Entry_" + name + r"\(.*?\n\}", text, re.S)
+            assert body and ("JNIEnv[" in body[0]) == bool(markers), text
+            for marker in markers:
+                assert marker in listing and f'__asm__("{marker}")' in body[0], body[0]
+                assert "->f558(x0, x2)" in body[0], body[0]
 
 
 def controls(cli, tools, root, flags, a64):
@@ -164,6 +185,10 @@ if __name__ == "__main__":
     if "aarch64" in run(cli, "--help"):
         modes["aarch64"] = ["--target=aarch64-linux-android24"]
     for mode, flags in modes.items():
+        if mode == "aarch64":
+            entry_markers(cli, tools, root / mode / "entries", flags)
+            if "--ndk" in sys.argv:
+                ndk_calls(cli, tools, root / mode / "protected", flags, protected=True)
         if "--ndk" in sys.argv:
             ndk_calls(cli, tools, root / mode / "ndk", flags)
         controls(cli, tools, root / mode, flags, mode == "aarch64")

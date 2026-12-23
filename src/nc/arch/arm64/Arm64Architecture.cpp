@@ -17,8 +17,28 @@ uint32_t Instruction::encoding() const {
     return b[0] | (uint32_t(b[1]) << 8) | (uint32_t(b[2]) << 16) | (uint32_t(b[3]) << 24);
 }
 
+// The bundled disassembler prints the older HINT names. Keep the actual
+// instructions visible, including the distinction between keys A and B.
+const char *Instruction::entryMarker() const {
+    switch (encoding()) {
+        case 0xd503233f: return "paciasp";
+        case 0xd503237f: return "pacibsp";
+        case 0xd503241f: return "bti";
+        case 0xd503245f: return "bti c";
+        case 0xd503249f: return "bti j";
+        case 0xd50324df: return "bti jc";
+        default: return nullptr;
+    }
+}
+
 void Instruction::print(QTextStream &out) const {
-    if (decoded_) {
+    if (const char *marker = entryMarker()) {
+        out << marker;
+    } else if (encoding() == 0xd50323bf) {
+        out << "autiasp";
+    } else if (encoding() == 0xd50323ff) {
+        out << "autibsp";
+    } else if (decoded_) {
         CapstoneInstruction::print(out);
     } else if (isCtz()) {
         auto name = [&](unsigned index) -> QString {

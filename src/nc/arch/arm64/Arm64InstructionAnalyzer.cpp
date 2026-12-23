@@ -570,6 +570,11 @@ public:
 
     void lift() {
         if (word == 0xd503201f) return; // NOP
+        if (instruction->entryMarker()) {
+            using Assembly = core::ir::InlineAssembly;
+            append(std::make_unique<Assembly>(Assembly::Role::EntryMarker));
+            return;
+        }
         if ((word & 0xffffffe0) == 0xd53bd040 && rd != 31) { // MRS Xt, TPIDR_EL0
             write(rd, term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::ARM_THREAD_ID, 64)));
             return;

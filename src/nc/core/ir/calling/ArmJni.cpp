@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <nc/core/arch/Instruction.h>
 #include <nc/core/image/Section.h>
 #include <nc/core/image/Symbol.h>
 #include <nc/core/ir/BasicBlock.h>
@@ -121,7 +122,14 @@ boost::optional<ArmJni::TableCall> ArmJni::tableCall(const Call *call, const Sta
     // instruction or a store through an unknown pointer can change the table.
     for (auto stmt : block->statements()) {
         if (stmt == call) break;
-        if (stmt->asCall() || stmt->kind() == Statement::INLINE_ASSEMBLY) return boost::none;
+        if (stmt->asCall()) return boost::none;
+        if (auto assembly = stmt->as<InlineAssembly>()) {
+            // A branch-protection marker at entry preserves the arguments.
+            // Later on, even the link register might hold a copy of env.
+            if (assembly->role() != InlineAssembly::Role::EntryMarker ||
+                !assembly->instruction() || !block->address() ||
+                assembly->instruction()->addr() != *block->address()) return boost::none;
+        }
         if (auto assignment = stmt->asAssignment()) {
             const auto *left = assignment->left();
             if (left->asDereference() && flow.getMemoryLocation(left).domain() != MemoryDomain::STACK)

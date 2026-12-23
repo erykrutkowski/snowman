@@ -39,12 +39,19 @@ namespace ir {
 
 class InlineAssembly: public Statement {
 public:
-    InlineAssembly(): Statement(INLINE_ASSEMBLY) {}
+    /** Entry markers preserve incoming arguments, but may affect other state. */
+    enum class Role { Opaque, EntryMarker };
+    explicit InlineAssembly(Role role = Role::Opaque): Statement(INLINE_ASSEMBLY), role_(role) {}
+
+    Role role() const { return role_; }
 
     void print(QTextStream &out) const override;
 
 protected:
     std::unique_ptr<Statement> doClone() const override;
+
+private:
+    Role role_;
 };
 
 /**
