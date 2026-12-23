@@ -893,6 +893,12 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
             return call;
         }
         case UnaryOperator::FLOAT_TO_BITS: {
+            if (const auto *literal = operand->as<likec::FloatingConstant>()) {
+                if (literal->bits().size() == unary->size()) {
+                    return std::make_unique<likec::IntegerConstant>(literal->bits(),
+                        tree().makeIntegerType(unary->size(), true));
+                }
+            }
             auto call = makeIntrinsicCall(QLatin1String(unary->size() == 32 ?
                 "std::bit_cast<uint32_t>" : "std::bit_cast<uint64_t>"), tree().makeIntegerType(unary->size(), true));
             call->addArgument(std::move(operand));
@@ -1308,6 +1314,12 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
     const types::Type *type = parent().types().getType(term);
     if (type->isFloat() && !type->isInteger() && (value.size() == 32 || value.size() == 64)) {
         return std::make_unique<likec::FloatingConstant>(value, tree().makeFloatType(value.size()));
+    }
+
+    // Flat inputs commonly start at address zero. A numeric zero is not
+    // a reference to their first function. Calls resolve targets separately.
+    if (!value.value() && !type->isPointer()) {
+        return std::make_unique<likec::IntegerConstant>(value, tree().makeIntegerType(value.size(), type->isUnsigned()));
     }
 
 #ifdef NC_PREFER_FUNCTIONS_TO_CONSTANTS

@@ -38,6 +38,18 @@ def check(nocode, expected, path):
     for name in set(SAMPLES) - set(available):
         run(nocode, "--raw=" + name, path, error=True)
 
+    # Flat input defaults to base zero. Numeric zeros must remain numbers.
+    for mode, code in (("x86-64", "31c0c3"), ("i386", "31c0c3"), ("thumb-le", "00207047"),
+                       ("arm-le", "0000a0e31eff2fe1"), ("aarch64", "00008052c0035fd6")):
+        if mode == "aarch64" and mode not in available:
+            continue
+        path.write_bytes(bytes.fromhex(code))
+        text = run(nocode, "--raw=" + mode, path)
+        assert "return 0;" in text and "return fun_0;" not in text, text
+    # A direct call to a function at zero still resolves as a call.
+    path.write_bytes(bytes.fromhex("e8fbffffff c3"))
+    assert "    fun_0();" in run(nocode, "--raw=x86-64", path)
+
     # MOV RAX,-7 then ADD RAX,RDI. The input is the minuend.
     path.write_bytes(bytes.fromhex("48c7c0f9ffffff 4801f8 c3"))
     assert "return rdi - 7;" in run(nocode, "--raw=x86-64", "--base=1000", path)
