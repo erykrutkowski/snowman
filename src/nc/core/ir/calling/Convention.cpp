@@ -40,7 +40,8 @@ Convention::Convention(QString name):
     name_(std::move(name)),
     firstArgumentOffset_(0),
     argumentAlignment_(0),
-    calleeCleanup_(false)
+    calleeCleanup_(false),
+    pushedArguments_(true)
 {}
 
 Convention::~Convention() {}

@@ -81,6 +81,12 @@ NameAndComment NameGenerator::getFunctionName(const image::Symbol *symbol) const
         if (method && !method->descriptor().isEmpty()) {
             comment += tr("JNI parameter descriptor (%1)\n").arg(method->descriptor());
         }
+        if (symbol->value()) {
+            const auto methods = image_.nativeMethods().equal_range(*symbol->value());
+            for (auto i = methods.first; i != methods.second; ++i) {
+                comment += tr("Registered as native method %1%2\n").arg(i->second.name).arg(i->second.descriptor);
+            }
+        }
     }
 
     auto demangledName = image_.demangler()->demangle(symbol->name());

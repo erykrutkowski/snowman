@@ -27,8 +27,10 @@
 #include <QCoreApplication> /* For Q_DECLARE_TR_FUNCTIONS. */
 #include <QIODevice>
 
+#include <algorithm>
 #include <climits>
 #include <limits>
+#include <map>
 #include <set>
 
 #include <nc/common/Foreach.h>
@@ -42,6 +44,7 @@
 #include <nc/core/image/Section.h>
 #include <nc/core/input/ParseError.h>
 #include <nc/core/input/Utils.h>
+#include <nc/core/ir/calling/ArmJni.h>
 
 #include "elf32.h"
 #include "elf64.h"
@@ -137,8 +140,11 @@ class ElfParserImpl {
     /** Symbols in the slots of the global offset table. */
     boost::unordered_map<ByteAddr, const core::image::Symbol *> slotSymbols_;
 
-    /** Names of the import stubs. */
-    std::vector<std::unique_ptr<core::image::Symbol>> stubSymbols_;
+    /** Names of the import stubs and of native Java methods. */
+    std::vector<std::unique_ptr<core::image::Symbol>> extraSymbols_;
+
+    /** Addresses in this image that the dynamic linker writes, by their location. */
+    std::map<ByteAddr, ByteAddr> pointers_;
 
 public:
     ElfParserImpl(QIODevice *source, core::image::Image *image, const LogToken &log):
@@ -155,6 +161,7 @@ public:
         parseRelocations();
         parseRelativeRelocations();
         recognizeStubs();
+        recognizeNativeMethods();
 
         if (ehdr_.e_entry) {
             if (ehdr_.e_machine == EM_ARM && (ehdr_.e_entry & 1)) {
@@ -174,7 +181,7 @@ public:
                 image_->addSymbol(std::move(symbol));
             }
         }
-        foreach (auto &symbol, stubSymbols_) {
+        foreach (auto &symbol, extraSymbols_) {
             image_->addSymbol(std::move(symbol));
         }
         foreach (auto &indexAndTable, relocationTables_) {
@@ -700,15 +707,19 @@ private:
     void setSlot(ByteAddr slot, ByteAddr value) {
         if (ehdr_.e_machine == EM_ARM && (value & 1)) {
             // Bit 0 selects Thumb state. It is not a part of the address.
-            const auto *section = findSection(value);
-            if (section && section->isCode()) --value;
+            auto *section = findSection(value);
+            if (section && section->isCode()) {
+                --value;
+                section->setCodeMode(value, core::image::CodeMode::Thumb, true);
+            }
         }
-        image_->setResolvedAddress(slot, value);
+        pointers_[slot] = value;
+        if (isRelro(findSection(slot))) image_->setResolvedAddress(slot, value);
     }
 
     /**
-     * Remembers what the dynamic linker writes into the global offset table
-     * and into other data that is constant afterwards.
+     * Remembers what the dynamic linker writes, especially into the global
+     * offset table and into other data that is constant afterwards.
      */
     void resolveSlot(ByteAddr slot, unsigned type, const core::image::Symbol *symbol, boost::optional<ByteSize> addend) {
         if (ehdr_.e_type != ET_DYN && ehdr_.e_type != ET_EXEC) return;
@@ -721,7 +732,6 @@ private:
             case EM_X86_64: types[0] = 6; types[1] = 7; types[2] = 8; types[3] = 1; break;
             default: return;
         }
-        if (!isRelro(findSection(slot))) return;
         if (type == types[2]) {
             if (!addend) addend = readAddress(slot);
             if (addend) setSlot(slot, *addend);
@@ -729,7 +739,7 @@ private:
             // Without an explicit addend, a lazily bound slot contains the
             // address of the stub for the linker.
             if (!addend) addend = type == types[3] ? readAddress(slot) : boost::optional<ByteSize>(0);
-            if (!symbol->name().isEmpty() && addend && !*addend) slotSymbols_[slot] = symbol;
+            if (!symbol->name().isEmpty() && addend && !*addend && isRelro(findSection(slot))) slotSymbols_[slot] = symbol;
             if (symbol->section() && symbol->value() && addend) {
                 setSlot(slot, static_cast<ByteAddr>(*symbol->value()) + *addend);
             }
@@ -747,7 +757,7 @@ private:
             const ByteSize wordSize = sizeof(typename Elf::Addr);
             auto apply = [&](ByteAddr slot) {
                 auto value = readAddress(slot);
-                if (value && isRelro(findSection(slot))) setSlot(slot, *value);
+                if (value) setSlot(slot, *value);
             };
             ByteAddr where = 0;
             typename Elf::Addr entry;
@@ -855,13 +865,67 @@ private:
                         image_->addStub(entry, end, static_cast<ByteAddr>(*symbol->value()));
                     } else {
                         image_->addStub(entry, end, boost::none);
-                        stubSymbols_.push_back(std::make_unique<core::image::Symbol>(
+                        extraSymbols_.push_back(std::make_unique<core::image::Symbol>(
                             core::image::SymbolType::FUNCTION, symbol->name(), entry, section.get()));
                     }
                 }
                 pc = end;
             }
         }
+    }
+
+    /**
+     * Finds arrays of JNINativeMethod: pointers to a name, to a descriptor of
+     * a Java method and to the function that implements it. Such functions
+     * are usually static, so that nothing else gives them a name.
+     */
+    void recognizeNativeMethods() {
+        if (ehdr_.e_machine != EM_ARM && ehdr_.e_machine != EM_AARCH64) return;
+
+        const ByteSize wordSize = sizeof(typename Elf::Addr);
+        auto readString = [&](ByteAddr address) {
+            const auto *section = findSection(address);
+            return section && !section->isBss() ? core::image::Reader(section).readAsciizString(address, 4096) : QString();
+        };
+
+        std::set<QString> names;
+        for (auto i = pointers_.begin(); i != pointers_.end(); ++i) {
+            const auto descriptor = pointers_.find(i->first + wordSize), function = pointers_.find(i->first + 2 * wordSize);
+            if (descriptor == pointers_.end() || function == pointers_.end()) continue;
+            const auto *section = findSection(function->second);
+            if (!section || !section->isCode()) continue;
+
+            const auto type = readString(descriptor->second);
+            if (!core::ir::calling::ArmJni::fromDescriptor(type)) continue;
+            auto name = readString(i->second);
+            const bool valid = !name.isEmpty() && std::none_of(name.begin(), name.end(),
+                [](QChar c) { return !c.isPrint() || c.isSpace() || QStringLiteral(".;[/<>()*").contains(c); });
+            if (!valid) continue;
+
+            image_->addNativeMethod(function->second, core::image::Image::NativeMethod{name, type});
+
+            // Different classes can have methods with the same name.
+            if (names.empty()) {
+                for (const auto &indexAndTable : symbolTables_) {
+                    for (const auto &symbol : indexAndTable.second) names.insert(symbol->name());
+                }
+            }
+            if (hasFunctionSymbol(function->second)) continue;
+            if (!names.insert(name).second) name += QStringLiteral("_%1").arg(function->second, 0, 16);
+            extraSymbols_.push_back(std::make_unique<core::image::Symbol>(
+                core::image::SymbolType::FUNCTION, name, function->second, section));
+        }
+    }
+
+    bool hasFunctionSymbol(ByteAddr address) const {
+        auto isFunction = [&](const std::unique_ptr<core::image::Symbol> &symbol) {
+            return symbol->type() == core::image::SymbolType::FUNCTION && symbol->section() &&
+                   symbol->value() && static_cast<ByteAddr>(*symbol->value()) == address;
+        };
+        for (const auto &indexAndTable : symbolTables_) {
+            if (std::any_of(indexAndTable.second.begin(), indexAndTable.second.end(), isFunction)) return true;
+        }
+        return std::any_of(extraSymbols_.begin(), extraSymbols_.end(), isFunction);
     }
 };
 

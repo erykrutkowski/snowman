@@ -131,6 +131,7 @@ public:
         setStackPointer(Registers::sp()->memoryLocation());
         setFirstArgumentOffset(0);
         setArgumentAlignment(64);
+        setPushedArguments(false);
         std::vector<core::ir::MemoryLocation> args;
         for (int i = 0; i < 8; ++i) {
             args.push_back(Registers::getRegister(Registers::X0 + i)->memoryLocation());

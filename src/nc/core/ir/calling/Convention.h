@@ -63,6 +63,7 @@ private:
     std::vector<MemoryLocation> argumentPairs_; ///< ABI-approved aligned pairs used by a single wide transfer.
 
     bool calleeCleanup_; ///< Callee cleans up arguments.
+    bool pushedArguments_; ///< Instructions that allocate stack space can pass arguments.
 
     nc::ilist<Statement> entryStatements_; ///< Statements executed when the function is entered.
 
@@ -162,6 +163,12 @@ public:
     bool calleeCleanup() const { return calleeCleanup_; }
     
     /**
+     * \return True if an instruction that allocates stack space, such as PUSH,
+     *         can pass an argument. Otherwise, it only saves registers.
+     */
+    bool pushedArguments() const { return pushedArguments_; }
+
+    /**
      * Statements executed when a function is entered.
      *
      * Such statements are typically used for setting various flags to the values
@@ -177,6 +184,13 @@ protected:
      * \param[in] location MemoryLocation.
      */
     void setStackPointer(const MemoryLocation &location) { stackPointer_ = location; }
+
+    /**
+     * Sets whether an instruction that allocates stack space can pass an argument.
+     *
+     * \param[in] pushedArguments The new value.
+     */
+    void setPushedArguments(bool pushedArguments) { pushedArguments_ = pushedArguments; }
 
     /**
      * Sets alignment of stack arguments.

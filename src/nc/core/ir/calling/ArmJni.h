@@ -15,9 +15,6 @@
 namespace nc { namespace core {
 namespace image { class Symbol; }
 namespace ir {
-class Call;
-class Statement;
-namespace dflow { class Dataflow; }
 namespace calling {
 
 class Convention;
@@ -28,21 +25,36 @@ class ArmJni {
     QString kinds_; // One letter per argument. Objects and arrays both use L.
     bool overloaded_ = false;
     std::vector<std::size_t> floatArguments_;
+    QChar returnKind_; // Null if unknown.
 
 public:
-    struct TableCall {
-        QString comment;
-        std::vector<MemoryLocation> arguments;
-    };
-
     static boost::optional<ArmJni> parse(const image::Symbol *symbol);
 
-    /** Resolve a fixed-arity JNIEnv call from the incoming environment pointer. */
-    static boost::optional<TableCall> tableCall(const Call *call, const Statement *snapshot,
-        const Convention &abi, const dflow::Dataflow &flow);
+    /**
+     * \param[in]  signature   Parameter descriptors, without the parentheses.
+     * \param[out] kinds       One letter per parameter.
+     *
+     * \return False if the text is not a valid list of descriptors.
+     */
+    static bool parseParameters(const QString &signature, QString &kinds);
+
+    /** Parses a complete method descriptor, such as (I[B)V. */
+    static boost::optional<ArmJni> fromDescriptor(const QString &descriptor);
+
+    /**
+     * \param[in] convention   Calling convention.
+     * \param[in] kind         Letter for the type of the return value.
+     *
+     * \return Location of the return value, or an invalid one if there is none
+     *         or the convention does not describe it.
+     */
+    static MemoryLocation getReturnValueLocation(const Convention &convention, QChar kind);
+
+    /** Letter for the type of the return value. Null if it is unknown. */
+    QChar returnKind() const { return returnKind_; }
 
     bool sameLayout(const ArmJni &other) const {
-        return overloaded_ == other.overloaded_ && kinds_ == other.kinds_;
+        return overloaded_ == other.overloaded_ && kinds_ == other.kinds_ && returnKind_ == other.returnKind_;
     }
 
     const QString &descriptor() const { return descriptor_; }

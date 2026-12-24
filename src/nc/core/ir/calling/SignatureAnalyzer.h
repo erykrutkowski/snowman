@@ -18,6 +18,7 @@
 #include <nc/core/ir/MemoryLocation.h>
 
 #include "ArmJni.h"
+#include "JniCalls.h"
 #include "EntryValues.h"
 #include "CalleeId.h"
 
@@ -99,11 +100,19 @@ class SignatureAnalyzer {
     /** Mapping from a callee id to the list of its formal arguments. */
     boost::unordered_map<CalleeId, std::vector<MemoryLocation>> id2arguments_;
 
+    void addArmJniMethod(ByteAddr address, const ArmJni &method);
+
     /** Validated ARM JNI exports. A conflicting alias disables the hint. */
     boost::unordered_map<ByteAddr, boost::optional<ArmJni>> jniMethods_;
 
-    /** Fixed JNIEnv calls proven at individual indirect call sites. */
-    boost::unordered_map<const Call *, ArmJni::TableCall> jniCalls_;
+    /** Functions whose first argument is a JavaVM pointer. */
+    std::vector<ByteAddr> jniMachineUsers_;
+
+    /** Functions of C++ wrappers whose first argument is a JNIEnv pointer. */
+    std::vector<ByteAddr> jniEnvironmentUsers_;
+
+    /** JNIEnv and JavaVM calls proven at individual indirect call sites. */
+    boost::unordered_map<const Call *, JniCalls::TableCall> jniCalls_;
 
     /** Mapping from a call to the list of factual arguments not included into the list of
      *  formal arguments of the respective callee id. */
@@ -133,13 +142,40 @@ public:
 
     void addArmJniSymbol(const image::Symbol *symbol);
 
-    void analyze();
+    /**
+     * Adds a function that the program registers as a native method.
+     *
+     * \param[in] address      Address of the function.
+     * \param[in] descriptor   Descriptor of the Java method.
+     */
+    void addArmJniMethod(ByteAddr address, const QString &descriptor);
+
+    /**
+     * Reconstructs all signatures.
+     *
+     * \param[in] image Image to read constant strings from. Can be nullptr.
+     */
+    void analyze(const image::Image *image = nullptr);
 
 private:
     /**
      * Precomputes various useful mappings.
      */
     void computeMappings();
+
+    /**
+     * Resolves calls through the function tables of JNIEnv and JavaVM.
+     *
+     * \param[in] image Image to read constant strings from. Can be nullptr.
+     */
+    void computeJniCalls(const image::Image *image);
+
+    /**
+     * \param[in] calleeId Valid callee id.
+     *
+     * \return JNI function that all the calls with this id call, or nullptr.
+     */
+    const JniCalls::TableCall *getJniCall(const CalleeId &calleeId) const;
 
     /**
      * Computes the order in which signatures are reconstructed.

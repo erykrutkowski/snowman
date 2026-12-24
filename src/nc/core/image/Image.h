@@ -75,6 +75,16 @@ class Image: public ByteSource {
     std::map<ByteAddr, Stub> stubs_; ///< Import stubs by their start address.
 
 public:
+    /** Java method that a program implements by registering a function. */
+    struct NativeMethod {
+        QString name;       ///< Name of the method.
+        QString descriptor; ///< Descriptor with the types of the parameters and of the result.
+    };
+
+private:
+    std::multimap<ByteAddr, NativeMethod> nativeMethods_; ///< Registered native methods by the function's address.
+
+public:
     /**
      * Constructor.
      */
@@ -243,6 +253,21 @@ public:
      *         address calls, or the given address if there is no such stub.
      */
     ByteAddr skipStub(ByteAddr address) const;
+
+    /**
+     * Records a function that the program registers as a native Java method.
+     *
+     * \param function  Address of the function.
+     * \param method    The method.
+     */
+    void addNativeMethod(ByteAddr function, NativeMethod method) {
+        nativeMethods_.insert(std::make_pair(function, std::move(method)));
+    }
+
+    /**
+     * \return Registered native methods by the address of the function.
+     */
+    const std::multimap<ByteAddr, NativeMethod> &nativeMethods() const { return nativeMethods_; }
 };
 
 }}} // namespace nc::core::image

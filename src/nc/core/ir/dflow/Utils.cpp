@@ -26,9 +26,12 @@
 
 #include <boost/unordered_set.hpp>
 
+#include <nc/common/Foreach.h>
 #include <nc/common/Range.h>
 #include <nc/common/Unreachable.h>
+#include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/Jump.h>
+#include <nc/core/ir/Statements.h>
 #include <nc/core/ir/Terms.h>
 
 #include "Dataflow.h"
@@ -91,6 +94,27 @@ bool isReturnAddress(const Term *term, const Dataflow &dataflow) {
     assert(term != nullptr);
 
     return dataflow.getValue(term)->isReturnAddress();
+}
+
+bool isRegisterSave(const Term *write, const MemoryLocation &stackPointer, const Dataflow &dataflow) {
+    assert(write != nullptr);
+
+    const auto *source = write->source();
+    if (!source || !write->statement()->instruction()) return false;
+    if (const auto *unary = source->asUnaryOperator()) source = unary->operand(); // FLOAT_VALUE of a vector register.
+
+    const auto &location = dataflow.getMemoryLocation(write);
+    if (!location || location.domain() != MemoryDomain::STACK || !source->asMemoryLocationAccess() ||
+        !dataflow.getDefinitions(source).empty()) return false;
+
+    // The same instruction changes the stack pointer.
+    foreach (const auto *statement, write->statement()->basicBlock()->statements()) {
+        if (statement->instruction() != write->statement()->instruction()) continue;
+        const auto *assignment = statement->asAssignment();
+        const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+        if (access && access->memoryLocation() == stackPointer) return true;
+    }
+    return false;
 }
 
 } // namespace dflow

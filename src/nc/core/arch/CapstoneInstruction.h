@@ -66,7 +66,8 @@ public:
         auto instr = Capstone(csArchitecture_, csMode_).disassemble(addr(), &bytes_[0], size(), 1);
         assert(instr != nullptr);
 
-        out << instr->mnemonic << " " << instr->op_str;
+        out << instr->mnemonic;
+        if (*instr->op_str) out << " " << instr->op_str;
     }
 };
 

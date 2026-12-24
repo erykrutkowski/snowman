@@ -46,18 +46,82 @@ SignatureAnalyzer::SignatureAnalyzer(Signatures &signatures, const dflow::Datafl
 
 SignatureAnalyzer::~SignatureAnalyzer() {}
 
+namespace {
+
+/**
+ * \return Parameters in the mangled name of a function that is neither a
+ *         member of a class nor a template, or an empty string.
+ */
+QString getMangledParameters(const QString &name) {
+    if (!name.startsWith(QLatin1String("_Z"))) return QString();
+    int i = name.startsWith(QLatin1String("_ZL")) ? 3 : 2;
+    int length = 0;
+    while (i < name.size() && name.at(i) >= '0' && name.at(i) <= '9' && length < name.size()) {
+        length = length * 10 + name.at(i++).digitValue();
+    }
+    return length ? name.mid(i + length) : QString();
+}
+
+} // anonymous namespace
+
 void SignatureAnalyzer::addArmJniSymbol(const image::Symbol *symbol) {
     if (auto method = ArmJni::parse(symbol)) {
-        auto slot = jniMethods_.emplace(*symbol->value(), method);
-        auto &existing = slot.first->second;
-        if (!slot.second && existing && !existing->sameLayout(*method)) existing = boost::none;
+        addArmJniMethod(*symbol->value(), *method);
+    } else if (symbol->type() == image::SymbolType::FUNCTION && symbol->value() && symbol->section()) {
+        const auto &name = symbol->name();
+        const auto parameters = getMangledParameters(name);
+        if (name == QLatin1String("JNI_OnLoad") || name == QLatin1String("JNI_OnUnload") ||
+            name.startsWith(QLatin1String("_ZN7_JavaVM")) || parameters.startsWith(QLatin1String("P7_JavaVM"))) {
+            jniMachineUsers_.push_back(*symbol->value());
+        } else if (name.startsWith(QLatin1String("_ZN7_JNIEnv")) || parameters.startsWith(QLatin1String("P7_JNIEnv"))) {
+            // The former are inline functions of <jni.h> that the compiler has not inlined.
+            jniEnvironmentUsers_.push_back(*symbol->value());
+        }
     }
 }
 
-void SignatureAnalyzer::analyze() {
+void SignatureAnalyzer::addArmJniMethod(ByteAddr address, const QString &descriptor) {
+    if (auto method = ArmJni::fromDescriptor(descriptor)) addArmJniMethod(address, *method);
+}
+
+void SignatureAnalyzer::addArmJniMethod(ByteAddr address, const ArmJni &method) {
+    auto slot = jniMethods_.emplace(address, method);
+    auto &existing = slot.first->second;
+    if (!slot.second && existing && !existing->sameLayout(method)) existing = boost::none;
+}
+
+void SignatureAnalyzer::computeJniCalls(const image::Image *image) {
+    JniCalls calls(image, dataflows_, hooks_, function2entryValues_);
+    foreach (const auto &addressAndMethod, jniMethods_) {
+        if (addressAndMethod.second) calls.addEnvironment(addressAndMethod.first);
+    }
+    foreach (auto address, jniEnvironmentUsers_) {
+        calls.addEnvironment(address);
+    }
+    foreach (auto address, jniMachineUsers_) {
+        calls.addMachine(address);
+    }
+    jniCalls_ = calls.analyze(canceled_);
+}
+
+const JniCalls::TableCall *SignatureAnalyzer::getJniCall(const CalleeId &calleeId) const {
+    if (jniCalls_.empty() || !calleeId.callAddress()) return nullptr;
+
+    // Code shared by several functions gives several calls with one address.
+    const JniCalls::TableCall *result = nullptr;
+    foreach (const auto *call, nc::find(id2referrers_, calleeId).calls) {
+        auto i = jniCalls_.find(call);
+        if (i == jniCalls_.end() || (result && !(*result == i->second))) return nullptr;
+        result = &i->second;
+    }
+    return result;
+}
+
+void SignatureAnalyzer::analyze(const image::Image *image) {
     computeMappings();
     computeOrder();
     computeUses();
+    computeJniCalls(image);
     computeArgumentsAndReturnValues();
     computeSignatures();
 }
@@ -69,21 +133,11 @@ void SignatureAnalyzer::computeMappings() {
 
         const auto functionId = getCalleeId(function);
         id2referrers_[functionId].functions.push_back(function);
-        const bool jni = functionId.entryAddress() && nc::find(jniMethods_, *functionId.entryAddress());
 
         foreach (auto basicBlock, function->basicBlocks()) {
             foreach (auto statement, basicBlock->statements()) {
                 if (auto call = statement->asCall()) {
                     auto id = getCalleeId(call, dataflow);
-
-                    if (jni && id.callAddress() && basicBlock == function->entry()) {
-                        if (auto convention = hooks_.conventions().getConvention(id)) {
-                            auto snapshot = hooks_.getCallHook(call)->snapshotStatement();
-                            if (auto target = ArmJni::tableCall(call, snapshot, *convention, dataflow)) {
-                                jniCalls_.emplace(call, std::move(*target));
-                            }
-                        }
-                    }
 
                     id2referrers_[id].calls.push_back(call);
                     function2calls_[function].push_back(call);
@@ -273,14 +327,12 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
 
     // Give the ordinary dataflow and liveness passes the exact register
     // reads. In particular, env can pass through without a local write.
-    if (calleeId.callAddress() && referrers.calls.size() == 1) {
-        auto it = jniCalls_.find(referrers.calls.front());
-        if (it != jniCalls_.end()) {
-            auto &args = id2arguments_[calleeId];
-            if (args == it->second.arguments) return false;
-            args = it->second.arguments;
-            return true;
-        }
+    const auto *jniCall = getJniCall(calleeId);
+    if (jniCall && jniCall->complete) {
+        auto &args = id2arguments_[calleeId];
+        if (args == jniCall->arguments) return false;
+        args = jniCall->arguments;
+        return true;
     }
 
     // An import stub only jumps to an unknown address. It says nothing about
@@ -365,6 +417,15 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
         }
     }
 
+    if (jniCall) {
+        // Add what the function certainly reads to the variable arguments.
+        foreach (const auto &location, jniCall->arguments) {
+            arguments.erase(std::remove_if(arguments.begin(), arguments.end(),
+                [&](const MemoryLocation &argument) { return argument.overlaps(location); }), arguments.end());
+            arguments.push_back(location);
+        }
+    }
+
     bool ordered = false;
     if (calleeId.entryAddress() && !jniMethods_.empty()) {
         auto it = jniMethods_.find(*calleeId.entryAddress());
@@ -423,6 +484,26 @@ bool SignatureAnalyzer::computeReturnValue(const CalleeId &calleeId) {
     auto convention = hooks_.conventions().getConvention(calleeId);
     if (!convention) {
         return false;
+    }
+
+    // The declaration is better evidence than the use of the registers.
+    if (const auto *jniCall = getJniCall(calleeId)) {
+        if (!jniCall->returnsValue || jniCall->returnValue) {
+            const bool changed = id2returnValue_[calleeId] != jniCall->returnValue;
+            id2returnValue_[calleeId] = jniCall->returnValue;
+            return changed;
+        }
+    }
+    if (calleeId.entryAddress() && !jniMethods_.empty()) {
+        const auto method = nc::find(jniMethods_, *calleeId.entryAddress());
+        if (method && !method->returnKind().isNull()) {
+            const auto location = ArmJni::getReturnValueLocation(*convention, method->returnKind());
+            if (location || method->returnKind() == 'V') {
+                const bool changed = id2returnValue_[calleeId] != location;
+                id2returnValue_[calleeId] = location;
+                return changed;
+            }
+        }
     }
 
     const auto &referrers = nc::find(id2referrers_, calleeId);
@@ -530,9 +611,21 @@ std::vector<std::pair<MemoryLocation, bool>> SignatureAnalyzer::getUndefinedUses
     /*
      * An argument register read before any write contains an argument.
      */
+    const auto *convention = hooks_.conventions().getConvention(getCalleeId(function));
+    const auto &uses = *function2uses_.at(function);
+    auto isAllocation = [&](const Term *read) {
+        // PUSH with an arbitrary register is the shortest way to allocate
+        // stack space. A parameter would be read back.
+        const auto *assignment = read->statement()->asAssignment();
+        if (!assignment || convention->pushedArguments()) return false;
+        if (!dflow::isRegisterSave(assignment->left(), convention->stackPointer(), dataflow)) return false;
+        const auto &slotUses = uses.getUses(assignment->left());
+        return std::none_of(slotUses.begin(), slotUses.end(),
+            [](const dflow::Uses::Use &use) { return use.term()->isRead(); });
+    };
     foreach (const auto &read, entryValues.reads()) {
         const auto isSaved = [&](const MemoryLocation &reg) { return reg.covers(read.second); };
-        if (std::none_of(saved.begin(), saved.end(), isSaved)) {
+        if (std::none_of(saved.begin(), saved.end(), isSaved) && !isAllocation(read.first)) {
             if (auto location = intersect(read.first, read.second)) result.push_back(std::make_pair(location, true));
         }
     }
@@ -631,11 +724,15 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedDefines(const Call *call
     auto fixer = StackOffsetFixer(callHook->stackPointer(), dataflow);
     const auto &entryValues = function2entryValues_[function];
 
+    const auto *convention = hooks_.conventions().getConvention(getCalleeId(call, dataflow));
+
     foreach (const auto &chunk, dataflow.getDefinitions(callHook->snapshotStatement()).chunks()) {
         // Arguments of an earlier call are not arguments of this one.
         if (!entryValues.isAvailable(call, chunk.location())) continue;
         foreach (const Term *term, chunk.definitions()) {
             if (term->isWrite() && intersect(term, chunk.location())) {
+                if (convention && !convention->pushedArguments() &&
+                    dflow::isRegisterSave(term, convention->stackPointer(), dataflow)) continue;
                 bool used = false;
                 foreach (const auto &use, uses.getUses(term)) {
                     if (intersect(use.term(), use.location()) && !isDeadFlag(use.term(), uses)) {
@@ -902,9 +999,8 @@ void SignatureAnalyzer::computeSignatures(const CalleeId &calleeId) {
     foreach (auto call, referrers.calls) {
         auto callSignature = std::make_shared<CallSignature>();
 
-        auto jni = jniCalls_.find(call);
-        if (jni != jniCalls_.end() && referrers.calls.size() == 1) {
-            callSignature->setComment(jni->second.comment);
+        if (const auto *jniCall = getJniCall(calleeId)) {
+            callSignature->setComment(jniCall->comment);
         }
 
         callSignature->arguments() = functionSignature->arguments();

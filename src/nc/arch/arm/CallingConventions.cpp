@@ -21,6 +21,7 @@ DefaultCallingConvention::DefaultCallingConvention(bool useVfp):
 
     setFirstArgumentOffset(0);
     setArgumentAlignment(32);
+    setPushedArguments(false);
 
     std::vector<core::ir::MemoryLocation> args;
     args.push_back(ArmRegisters::r0()->memoryLocation());

@@ -84,10 +84,10 @@ def entry_markers(cli, tools, directory, flags):
         image = directory / (kind + ".so")
         text = run(cli, image)
         listing = run(cli, "--print-instructions", image)
-        assert text.count("JNIEnv[171] GetArrayLength") == 3, text
+        assert text.count("JNIEnv[171] GetArrayLength") == 5, text
         for name, markers in (("signedA", ("paciasp", "autiasp")),
                               ("signedB", ("pacibsp", "autibsp")), ("landing", ("bti c",)),
-                              ("opaque", ()), ("unrelated", ())):
+                              ("opaque", ("yield",)), ("unrelated", ("autiasp",)), ("system", ())):
             body = re.search(r"\bJava_sample_Entry_" + name + r"\(.*?\n\}", text, re.S)
             assert body and ("JNIEnv[" in body[0]) == bool(markers), text
             for marker in markers:
@@ -151,7 +151,51 @@ def table_calls(cli, tools, root, flags, level):
                 assert ", 7)" in call, call
         negative = run(cli, root / "controls" / (kind + ".so"))
         assert len(re.findall(r"\bJava_sample_Control_\w+\(", negative)) == 6, negative
-        assert "ordinary_table(" in negative and "JNIEnv[" not in negative, negative
+        assert "ordinary_table(" in negative and negative.count("JNIEnv[") == 2, negative
+        # The variable arguments of the first one are unknown. An earlier
+        # call does not change the environment for the second one.
+        for name, comment in (("variadic", "JNIEnv[34] CallObjectMethod"), ("second", "JNIEnv[171] GetArrayLength")):
+            body = re.search(r"\bJava_sample_Control_" + name + r"\(.*?\n\}", negative, re.S)
+            assert body and comment in body[0], negative
+
+
+def flow(cli, tools, root, flags, level, a64):
+    """Interface pointers in variables, parameters, return values and tables of native methods."""
+    build(tools, [*flags, level], "arm_jni_flow.c", root)
+    expected = {
+        "on_event": ["JNIEnv[141] CallStaticVoidMethod onEvent(IJF)V", "JNIEnv[228] ExceptionCheck",
+                     "JNIEnv[17] ExceptionClear"],
+        "JNI_OnLoad": ["JavaVM[6] GetEnv", "JNIEnv[6] FindClass", "JNIEnv[21] NewGlobalRef",
+                       "JNIEnv[113] GetStaticMethodID", "JNIEnv[215] RegisterNatives"],
+        "openFile": ["JNIEnv[169] GetStringUTFChars", "JNIEnv[170] ReleaseStringUTFChars"],
+        "describe": ["JNIEnv[167] NewStringUTF"],
+        "Java_sample_Flow_mixed": [], "Java_sample_Flow_replaced": [],
+    }
+    for kind in ("normal", "stripped"):
+        text = run(cli, root / (kind + ".so"))
+        (root / (kind + ".cpp")).write_text(text, encoding="utf-8")
+        for name, comments in expected.items():
+            # The local symbol wins if there is one.
+            if name == "openFile" and kind == "normal":
+                name = "open_file"
+            body = re.search(r"^[^\n;=]*\b" + name + r"\([^\n]*\) \{\n.*?^\}", text, re.M | re.S)
+            assert body, (name, text)
+            found = re.findall(r"/\* ((?:JNIEnv|JavaVM)\[.*?) \*/", body[0])
+            assert sorted(found) == sorted(comments), (name, found, body[0])
+        # PUSH with scratch registers only allocates the variable.
+        if kind == "normal":
+            assert re.search(r"\benvironment\(\) \{", text), text
+        # The helpers have no names in the stripped image.
+        for comment in ("JavaVM[4] AttachCurrentThread", "JNIEnv[14] ThrowNew"):
+            assert text.count(comment) == 1, text
+        event = re.search(r"onEvent\(IJF\)V \*/ (.*?\(.*?\([^()]*\)\))[;,]", text)
+        assert event and re.search(r", static_cast<double>\([^()]*\)\)$", event[1]), text
+        for method in ("openFile(Ljava/lang/String;)I", "place(DFJI)V", "describe()Ljava/lang/String;"):
+            assert f"Registered as native method {method}" in text, text
+        assert text.count("Registered as native method") == 3, text
+        place = re.search(r"^void place\(([^\n]*)\) \{", text, re.M)
+        assert place and re.search(r", float (?:s1|a5), ", place[1]), text
+        assert place[1].count(",") == 5 if a64 else 5 <= place[1].count(",") <= 7, place[1]
 
 
 def compare(cli, tools, cxx, path, mode, flags, level):
@@ -200,4 +244,5 @@ if __name__ == "__main__":
             levels += ["-O1", "-O3", "-Oz"]
         for level in levels:
             table_calls(cli, tools, root / mode / "calls" / level[1:], flags, level)
+            flow(cli, tools, root / mode / "flow" / level[1:], flags, level, mode == "aarch64")
             compare(cli, tools, cxx, root / mode / level[1:], mode, flags, level)

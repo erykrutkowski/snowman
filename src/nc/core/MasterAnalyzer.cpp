@@ -143,8 +143,11 @@ void MasterAnalyzer::reconstructSignatures(Context &context) const {
         foreach (auto symbol, context.image()->symbols()) {
             analyzer.addArmJniSymbol(symbol);
         }
+        foreach (const auto &addressAndMethod, context.image()->nativeMethods()) {
+            analyzer.addArmJniMethod(addressAndMethod.first, addressAndMethod.second.descriptor);
+        }
     }
-    analyzer.analyze();
+    analyzer.analyze(context.image().get());
 }
 
 void MasterAnalyzer::reconstructVariables(Context &context) const {

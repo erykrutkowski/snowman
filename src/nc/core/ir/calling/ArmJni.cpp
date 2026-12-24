@@ -70,116 +70,57 @@ bool validPath(const QString &path) {
     return !first;
 }
 
-// Only exact, whole-pointer copies can carry the environment, table or
-// function pointer. Multiple definitions and partial overwrites are ambiguous.
-const Term *assignedValue(const dflow::ReachingDefinitions &defs, const MemoryLocation &location) {
-    if (defs.chunks().size() != 1) return nullptr;
-    const auto &chunk = defs.chunks().front();
-    if (chunk.location() != location || chunk.definitions().size() != 1) return nullptr;
-    const auto *write = chunk.definitions().front();
-    const auto *assignment = write->statement()->asAssignment();
-    return assignment && assignment->left() == write && write->size() == location.size()
-        ? assignment->right() : nullptr;
-}
-
-bool isZero(const Term *term) {
-    return term->asConstant() && term->asConstant()->value().value() == 0;
-}
-
-// Follow copies and local spills only. A64 encodes MOV as ORR with XZR,
-// and a zero-displacement LDR can leave an explicit addition of zero.
-const Term *pointerSource(const Term *term, BitSize width, const dflow::Dataflow &flow) {
-    for (unsigned depth = 0; term && depth < 16; ++depth) {
-        if (term->size() != width || !term->isRead()) return nullptr;
-        if (const auto *binary = term->asBinaryOperator()) {
-            if (binary->operatorKind() == BinaryOperator::ADD || binary->operatorKind() == BinaryOperator::OR) {
-                if (isZero(binary->right())) { term = binary->left(); continue; }
-                if (isZero(binary->left())) { term = binary->right(); continue; }
-            }
-        }
-        const auto &loc = flow.getMemoryLocation(term);
-        if (!term->asMemoryLocationAccess() && !(loc && loc.domain() == MemoryDomain::STACK)) return term;
-        const auto &defs = flow.getDefinitions(term);
-        if (defs.empty()) return term;
-        term = assignedValue(defs, loc);
-    }
-    return nullptr;
-}
-
 } // namespace
 
-boost::optional<ArmJni::TableCall> ArmJni::tableCall(const Call *call, const Statement *snapshot,
-        const Convention &abi, const dflow::Dataflow &flow) {
-    const auto *block = call->basicBlock();
-    if (!snapshot || block != block->function()->entry() || abi.argumentGroups().empty()) return boost::none;
-    const auto &core = abi.argumentGroups().front();
-    if (core.size() < 4) return boost::none;
-    const auto &env = core.front();
-    const auto width = env.size();
-    if (width != 32 && width != 64) return boost::none;
-
-    // Restrict this hint to the first, straight-line call. An opaque
-    // instruction or a store through an unknown pointer can change the table.
-    for (auto stmt : block->statements()) {
-        if (stmt == call) break;
-        if (stmt->asCall()) return boost::none;
-        if (auto assembly = stmt->as<InlineAssembly>()) {
-            // A branch-protection marker at entry preserves the arguments.
-            // Later on, even the link register might hold a copy of env.
-            if (assembly->role() != InlineAssembly::Role::EntryMarker ||
-                !assembly->instruction() || !block->address() ||
-                assembly->instruction()->addr() != *block->address()) return boost::none;
+bool ArmJni::parseParameters(const QString &signature, QString &kinds) {
+    int parameterUnits = 0;
+    for (int i = 0; i < signature.size();) {
+        const int start = i;
+        while (i < signature.size() && signature.at(i) == '[') ++i;
+        if (i == signature.size() || i - start > 255) return false;
+        const bool array = i != start;
+        const auto kind = signature.at(i++);
+        if (kind == 'L') {
+            const int end = signature.indexOf(';', i);
+            if (end < 0 || !validPath(signature.mid(i, end - i))) return false;
+            i = end + 1;
+        } else if (!QStringLiteral("ZBCSIJFD").contains(kind)) {
+            return false;
         }
-        if (auto assignment = stmt->asAssignment()) {
-            const auto *left = assignment->left();
-            if (left->asDereference() && flow.getMemoryLocation(left).domain() != MemoryDomain::STACK)
-                return boost::none;
-        }
+        parameterUnits += !array && (kind == 'J' || kind == 'D') ? 2 : 1;
+        if (parameterUnits > 255) return false;
+        kinds += array ? QChar('L') : kind;
     }
+    return true;
+}
 
-    auto fromEnv = [&](const Term *term) {
-        const auto *source = pointerSource(term, width, flow);
-        return source && source->asMemoryLocationAccess() &&
-               source->asMemoryLocationAccess()->memoryLocation() == env && flow.getDefinitions(source).empty();
-    };
-    const auto current = flow.getDefinitions(snapshot).projected(env);
-    if (!current.empty() && !fromEnv(assignedValue(current, env))) return boost::none;
+boost::optional<ArmJni> ArmJni::fromDescriptor(const QString &descriptor) {
+    const int end = descriptor.indexOf(')');
+    if (!descriptor.startsWith('(') || end < 0) return boost::none;
 
-    // Match (*env)->slot(env, ...), never a displacement alone.
-    const auto *target = pointerSource(call->target(), width, flow);
-    if (!target || !target->asDereference()) return boost::none;
-    const auto *address = pointerSource(target->asDereference()->address(), width, flow);
-    const auto *sum = address ? address->asBinaryOperator() : nullptr;
-    if (!sum || sum->operatorKind() != BinaryOperator::ADD || !sum->right()->asConstant()) return boost::none;
-    const auto *table = pointerSource(sum->left(), width, flow);
-    if (!table || !table->asDereference() || !fromEnv(table->asDereference()->address())) return boost::none;
+    ArmJni result;
+    result.overloaded_ = true;
+    result.descriptor_ = descriptor.mid(1, end - 1);
+    const auto type = descriptor.mid(end + 1);
+    QString returnKinds;
+    if (type != QLatin1String("V") && (!parseParameters(type, returnKinds) || returnKinds.size() != 1)) return boost::none;
+    if (!parseParameters(result.descriptor_, result.kinds_)) return boost::none;
+    result.returnKind_ = returnKinds.isEmpty() ? QChar('V') : returnKinds.at(0);
+    return result;
+}
 
-    // JNI specification, chapter 4. Indices include the four reserved
-    // entries. Only fixed signatures that fit in core registers are listed.
-    struct Entry { unsigned index; const char *name; unsigned count; };
-    static const Entry entries[] = {
-        {4, "GetVersion", 1}, {6, "FindClass", 2}, {10, "GetSuperclass", 2},
-        {11, "IsAssignableFrom", 3}, {13, "Throw", 2}, {14, "ThrowNew", 3},
-        {15, "ExceptionOccurred", 1}, {21, "NewGlobalRef", 2}, {24, "IsSameObject", 3},
-        {25, "NewLocalRef", 2}, {27, "AllocObject", 2}, {31, "GetObjectClass", 2},
-        {32, "IsInstanceOf", 3}, {33, "GetMethodID", 4}, {94, "GetFieldID", 4},
-        {113, "GetStaticMethodID", 4}, {144, "GetStaticFieldID", 4},
-        {164, "GetStringLength", 2}, {165, "GetStringChars", 3}, {167, "NewStringUTF", 2},
-        {168, "GetStringUTFLength", 2}, {169, "GetStringUTFChars", 3}, {171, "GetArrayLength", 2},
-        {215, "RegisterNatives", 4}, {216, "UnregisterNatives", 2}, {219, "GetJavaVM", 2},
-        {228, "ExceptionCheck", 1}, {232, "GetObjectRefType", 2}
-    };
-    const auto offset = sum->right()->asConstant()->value().value();
-    for (const auto &entry : entries) {
-        if (offset != entry.index * static_cast<unsigned>(width / CHAR_BIT)) continue;
-        TableCall result;
-        result.comment = QStringLiteral("JNIEnv[%1] %2").arg(entry.index).arg(QLatin1String(entry.name));
-        result.arguments.assign(core.begin(), core.begin() + entry.count);
-        // The last RegisterNatives argument is jint even on AArch64.
-        if (entry.index == 215) result.arguments.back() = result.arguments.back().resized(32);
-        return result;
+MemoryLocation ArmJni::getReturnValueLocation(const Convention &convention, QChar kind) {
+    const auto &groups = convention.argumentGroups();
+    if (kind.isNull() || kind == 'V' || groups.empty() || groups.front().empty()) return MemoryLocation();
+
+    const bool a64 = groups.front().front().size() == 64;
+    const bool wide = kind == 'J' || kind == 'D';
+    if (a64 && (kind == 'F' || kind == 'D')) {
+        return groups.size() > 1 ? groups[1].front().resized(wide ? 64 : 32) : MemoryLocation();
     }
-    return boost::none;
+    // R0:R1 is not modeled as one return value.
+    if (!a64 && wide) return MemoryLocation();
+    return groups.front().front().resized(a64 && (wide || kind == 'L' || kind == 'M') ? 64 : 32);
 }
 
 boost::optional<ArmJni> ArmJni::parse(const image::Symbol *symbol) {
@@ -197,25 +138,7 @@ boost::optional<ArmJni> ArmJni::parse(const image::Symbol *symbol) {
     if (split < 0) return result;
     result.overloaded_ = true;
     result.descriptor_ = decoded.mid(split + 2);
-    const auto &signature = result.descriptor_;
-    int parameterUnits = 0;
-    for (int i = 0; i < signature.size();) {
-        const int start = i;
-        while (i < signature.size() && signature.at(i) == '[') ++i;
-        if (i == signature.size() || i - start > 255) return boost::none;
-        const bool array = i != start;
-        const auto kind = signature.at(i++);
-        if (kind == 'L') {
-            const int end = signature.indexOf(';', i);
-            if (end < 0 || !validPath(signature.mid(i, end - i))) return boost::none;
-            i = end + 1;
-        } else if (!QStringLiteral("ZBCSIJFD").contains(kind)) {
-            return boost::none;
-        }
-        parameterUnits += !array && (kind == 'J' || kind == 'D') ? 2 : 1;
-        if (parameterUnits > 255) return boost::none;
-        result.kinds_ += array ? QChar('L') : kind;
-    }
+    if (!parseParameters(result.descriptor_, result.kinds_)) return boost::none;
     return result;
 }
 
@@ -259,50 +182,61 @@ bool ArmJni::recover(const Convention &abi, const std::vector<MemoryLocation> &r
     if (used <= 2 && !fpParameters && !usesStack) return false;
     const bool fpOnly = fpParameters && !used;
 
+    const auto isRead = [&](const MemoryLocation &location) {
+        return std::any_of(reads.begin(), reads.end(), [&](MemoryLocation read) { return read.overlaps(location); });
+    };
     std::vector<MemoryLocation> layout;
+    std::vector<std::size_t> floats; // Indices in the layout.
     if (!fpOnly) layout = {core[0], core[1]};
     std::size_t integer = 2, fp = 0;
     BitAddr stack = abi.firstArgumentOffset();
     for (auto kind : kinds_) {
         const bool wide = kind == 'D' || kind == 'J';
+        const bool floating = kind == 'D' || kind == 'F';
         const auto bits = wide || (a64 && kind == 'L') ? 64 : 32;
-        if (a64 && (kind == 'D' || kind == 'F')) {
+        MemoryLocation location;
+        if (a64 && floating) {
             if (fp == groups[1].size()) return positional();
-            layout.push_back(groups[1][fp++].resized(bits));
-        } else if (integer >= core.size()) {
-            // Recover only observed, consecutive stack slots. AAPCS32
-            // double-word stack alignment requires a separate check.
-            if (!usesStack || (!a64 && wide)) return positional();
-            layout.emplace_back(MemoryDomain::STACK, stack, bits);
-            stack += abi.argumentAlignment();
-        } else if (!a64 && wide) {
+            location = groups[1][fp++].resized(bits);
+        } else {
+            // AAPCS32 aligns wide arguments, both in registers and on the
+            // stack. The register that it skips contains nothing.
+            if (!a64 && wide && integer % 2) ++integer;
+            if (integer + (!a64 && wide) < core.size()) {
+                location = core[integer].resized(bits);
+                integer += !a64 && wide ? 2 : 1;
+            } else {
+                integer = core.size();
+                if (!a64 && wide) stack = (stack + 63) / 64 * 64;
+                location = MemoryLocation(MemoryDomain::STACK, stack, bits);
+                stack += a64 ? abi.argumentAlignment() : bits;
+            }
+        }
+        if (!a64 && wide && isRead(location) && std::find(reads.begin(), reads.end(), location) == reads.end()) {
             // Independent low/high reads still need their two ABI slots.
             // Combine them only when we observed a wide transfer.
-            const auto pair = core[integer].resized(64);
-            if (!abi.isArgumentPair(pair) || std::find(reads.begin(), reads.end(), pair) == reads.end())
-                return positional();
-            layout.push_back(pair);
-            integer += 2;
-        } else {
-            layout.push_back(core[integer++].resized(bits));
+            layout.push_back(location.resized(32));
+            layout.push_back(location.shifted(32).resized(32));
+            continue;
         }
+        if (floating) floats.push_back(layout.size());
+        layout.push_back(location);
     }
 
-    // Conflicting widths, extra inputs or reads of only half a pair are
-    // evidence against this layout. Preserve the normal inferred signature.
+    // Unlike registers, unused arguments on the stack leave no trace.
+    // Recover them only in front of an observed one.
+    while (!layout.empty() && layout.back().domain() == MemoryDomain::STACK && !isRead(layout.back())) layout.pop_back();
+
+    // Conflicting widths and extra inputs are evidence against this layout.
+    // Preserve the normal inferred signature.
     for (const auto &arg : arguments) {
         if (std::find(layout.begin(), layout.end(), arg) == layout.end()) return false;
     }
     // A primitive-only method reading e.g. W2 may also be a prefix-free
     // method using its third parameter. Do not invent trailing registers.
-    if (!kinds_.contains('L') && !layout.empty() &&
-        std::find(reads.begin(), reads.end(), layout.back()) == reads.end()) return positional();
-    for (const auto &location : layout) {
-        if (location.domain() == MemoryDomain::STACK &&
-            std::find(reads.begin(), reads.end(), location) == reads.end()) return positional();
-    }
-    for (int i = 0; i < kinds_.size(); ++i) {
-        if (kinds_.at(i) == 'F' || kinds_.at(i) == 'D') floatArguments_.push_back(i + (fpOnly ? 0 : 2));
+    if (!kinds_.contains('L') && !layout.empty() && !isRead(layout.back())) return positional();
+    for (auto index : floats) {
+        if (index < layout.size()) floatArguments_.push_back(index);
     }
     arguments = std::move(layout);
     return true;

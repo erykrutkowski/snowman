@@ -34,6 +34,8 @@
 
 #include <nc/core/arch/Architecture.h>
 #include <nc/core/arch/Instruction.h>
+#include <nc/core/arch/Register.h>
+#include <nc/core/arch/Registers.h>
 #include <nc/core/image/Image.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/CFG.h>
@@ -42,6 +44,7 @@
 #include <nc/core/ir/Terms.h>
 
 #include "Dataflow.h"
+#include "Utils.h"
 #include "Value.h"
 
 namespace nc {
@@ -775,6 +778,24 @@ void DataflowAnalyzer::handleEscape(const Term *term, const MemoryLocation &memo
         }
         return true;
     });
+
+    // A register pushed only in order to allocate the variable does not
+    // initialize it.
+    const auto &name = architecture()->name();
+    if (name.startsWith(QLatin1String("arm")) || name == QLatin1String("aarch64")) {
+        const auto &registers = architecture()->registers()->registers();
+        const auto stackPointer = std::find_if(registers.begin(), registers.end(),
+            [](const arch::Register *reg) { return reg->lowercaseName() == QLatin1String("sp"); });
+        assert(stackPointer != registers.end());
+        auto isAllocation = [&](const MemoryLocation &location, const Term *definition) {
+            return location.domain() == MemoryDomain::STACK && location.addr() == begin && definition->isWrite() &&
+                   isRegisterSave(definition, (*stackPointer)->memoryLocation(), dataflow());
+        };
+        definitions.filterOut(isAllocation);
+        escape.definitions.erase(std::remove_if(escape.definitions.begin(), escape.definitions.end(),
+            [&](const std::pair<MemoryLocation, const Term *> &pair) { return isAllocation(pair.first, pair.second); }),
+            escape.definitions.end());
+    }
 }
 
 void DataflowAnalyzer::handleKill(const MemoryLocation &memoryLocation, ReachingDefinitions &definitions) {
