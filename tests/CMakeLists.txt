@@ -59,6 +59,12 @@ if(NC_TEST_LLVM_DIR AND Python3_EXECUTABLE)
         add_test(NAME arm-numeric COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm_numeric.py"
             $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-numeric"
             $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+        add_test(NAME arm-calls COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm_calls.py"
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-calls"
+            $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+        add_test(NAME arm-structure COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm_structure.py"
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-structure"
+            $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
         # The checksums from QEMU are a part of the fixtures. With QEMU itself
         # the test also proves that they are still right.
         find_program(NC_TEST_QEMU_ARM qemu-arm)
@@ -89,7 +95,14 @@ if(NC_ENABLE_ARM64 AND Python3_EXECUTABLE)
         # The first seeds are arbitrary, the others found mistakes.
         add_test(NAME arm64-random COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/random_programs.py"
             $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/random"
-            --seeds=20-29,38,319,602,642,692,706,863,962,1029 $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+            --seeds=20-29,38,50,172,267,319,602,642,692,706,848,863,962,1029,1403,1405,1443 $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+        add_test(NAME arm64-random-numbers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/random_programs.py"
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/random-numbers"
+            --seeds=0-3,7,12,14,16,267,358 --numbers $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+        # These tests start one thread per processor.
+        include(ProcessorCount)
+        ProcessorCount(processors)
+        set_tests_properties(arm64-random arm64-random-numbers PROPERTIES PROCESSORS "${processors}")
     endif()
 endif()
 

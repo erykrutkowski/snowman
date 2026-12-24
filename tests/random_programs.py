@@ -3,9 +3,10 @@
 Every program is well defined C with loops, jumps, switches, calls and memory
 accesses in random combinations. Clang builds it for ARM at several levels of
 optimization. The recovered pseudocode and the original C then run on the build
-host with the same inputs. The ARM code itself is never executed.
+host with the same inputs. The ARM code itself is never executed. With --numbers
+the programs also use the bits of floating-point numbers as integers.
 
-  random_programs.py nocode llvm-bin c++ out [--seeds=0-9] [--target=arm64] [--levels=O0,O2]
+  random_programs.py nocode llvm-bin c++ out [--seeds=0-9] [--target=arm64] [--levels=O0,O2] [--numbers]
 """
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -175,6 +176,7 @@ class Program:
         parameters = [self.pick(*self.types, *SMALL) for _ in range(self.random.randrange(1, 5))]
         self.pointer = self.chance(60)
         self.real = self.reals and self.chance(35)
+        first = self.begin()
         self.array = self.chance(25)
         self.buffer = self.chance(30)
         self.labels = 0
@@ -196,16 +198,73 @@ class Program:
         if self.buffer:
             # A callee can use elements of any size.
             lines.append(f"{self.pick(*self.types[-2:])} u[{ELEMENTS}] = {{(uint32_t)a0}};")
+        lines += first
         body = self.block(3, False, self.random.randrange(3, 7))
         text = "\n".join(lines) + "\n" + body
         if "goto last" in body:
             text += "last:;\n"
-        end = " + (uint32_t)(r < s)" if self.real else ""
+        end = (" + (uint32_t)(r < s)" if self.real else "") + self.end()
         self.functions.append(f"__attribute__((noinline)) {text}return x ^ ({result})y + ({result})z{end};\n}}\n")
         self.signatures.append((name, result, kinds))
 
+    # Other kinds of programs have more variables.
+    def begin(self):
+        return []
+
+    def end(self):
+        return ""
+
     def source(self):
         return "\n".join(self.functions)
+
+
+class Numbers(Program):
+    """A program that moves numbers between registers of both kinds and the memory."""
+
+    # The compilers and processors choose different bits for NaN. The numbers
+    # stay small enough that calculations never produce one.
+    HELPERS = """
+#define HELPER static inline __attribute__((always_inline))
+HELPER uint64_t bits(double v) { uint64_t r; __builtin_memcpy(&r, &v, sizeof r); return r; }
+HELPER uint32_t word(float v) { uint32_t r; __builtin_memcpy(&r, &v, sizeof r); return r; }
+HELPER double real(uint64_t v) { double r; v &= 0xbfffffffffffffffull; __builtin_memcpy(&r, &v, sizeof r); return r; }
+HELPER float single(uint32_t v) { float r; v &= 0xbfffffffu; __builtin_memcpy(&r, &v, sizeof r); return r; }
+HELPER double limited(double v) { return v > -1e9 && v < 1e9 ? v : 0.5; }
+struct Item { struct Item *next; double number; uint64_t count; };
+"""
+
+    def value(self, depth=2):
+        if self.real and self.chance(20):
+            return self.pick(f"bits({self.number(1)})", f"word((float){self.number(1)})", "bits(q)", "bits(item->number)", "item->count",
+                             f"((uint64_t *)p)[{self.leaf()} & 7]" if self.pointer else "bits(r)")
+        return super().value(depth)
+
+    def number(self, depth):
+        if self.chance(30):
+            return self.pick("q", "(double)g", "item->number", f"real({self.leaf()})", f"(double)single({self.leaf()})",
+                             f"({self.condition(1)} ? r : q)", "item->next->number", "real(item->count)")
+        # GCC 13 evaluates 0.0 - (double)0 as -0.0.
+        return super().number(depth).replace("(double)(int32_t)0u", "(double)(int32_t)2u")
+
+    def statement(self, depth, loop):
+        if self.real and self.chance(30):
+            return self.pick(f"q = limited({self.number(2)});\n", f"g = (float)limited({self.number(1)});\n", "s = q;\n", "q = r;\n",
+                             "item = item->next;\n", f"item->number = limited({self.number(1)});\n", f"item->count = {self.value(1)};\n",
+                             "item->count = bits(q);\n", f"q = {self.pick('real', '(double)(int32_t)')}({self.leaf()});\n",
+                             f"((double *)p)[{self.leaf()} & 7] = {self.pick('r', 'q')};\n" if self.pointer else "r = s;\n")
+        text = super().statement(depth, loop)
+        return re.sub(r"^([rs]) = (.*);$", r"\1 = limited(\2);", text, flags=re.M)
+
+    def begin(self):
+        self.real = True
+        return ["double q = r;", "float g = 1;", "struct Item items[3] = {{&items[1], r, 1}, {&items[2], s, 2}, {&items[0], 0.25, 3}};",
+                "struct Item *item = items;"]
+
+    def end(self):
+        return " + bits(q) + word(g) + bits(items[1].number) + item->count"
+
+    def source(self):
+        return self.HELPERS + super().source()
 
 
 MAIN = """
@@ -270,13 +329,14 @@ def recovered(text):
     """Give every function its own frame, and its registers any initial value."""
     text = re.sub(r"^(\w.*\) \{)$", r"\1 alignas(16) unsigned char frame__[2048];", text, flags=re.M)
     # Clang can call memset to initialize an array.
-    return re.sub(r"^\w[\w ]*\**(memset\([^)]*\));$", r"static void *\1 { return std::memset((void *)x0, (int)x1, (size_t)x2); }", text, flags=re.M)
+    return re.sub(r"^\w[\w ]*\**(memset\([^)]*(\bx0), [^)]*(\b[wx]1), [^)]*(\bx2)\));$",
+                  r"static void *\1 { return std::memset((void *)\2, (int)\3, (size_t)\4); }", text, flags=re.M)
 
 
-def check(cli, tools, cxx, root, seed, target, level, ubsan):
-    out = root / f"{seed}-{target}-{level}"
+def check(cli, tools, cxx, root, seed, target, level, ubsan, kind):
+    out = root / f"{seed}-{target}-{level}{'-numbers' if kind is Numbers else ''}"
     out.mkdir(parents=True, exist_ok=True)
-    program = Program(seed, target == "arm64", target == "arm64")
+    program = kind(seed, target == "arm64", target == "arm64")
     source = program.source()
     (out / "program.c").write_text("#include <stdint.h>\n" + source, encoding="utf-8")
     try:
@@ -322,7 +382,7 @@ def main():
     failures = 0
     with ThreadPoolExecutor(int(options.get("jobs", os.cpu_count() or 1))) as pool:
         jobs = {(seed, target, level): pool.submit(check, cli, Path(llvm), cxx, Path(root).resolve(), seed, target, level,
-                                                   "--ubsan" in sys.argv)
+                                                   "--ubsan" in sys.argv, Numbers if "--numbers" in sys.argv else Program)
                 for seed in seeds for target in targets for level in levels}
         for key, job in jobs.items():
             try:
