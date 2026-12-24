@@ -508,3 +508,28 @@ analyses credited in [AUTHORS.md](../AUTHORS.md).
 * `e65907d` copies code moved by LLVM's machine outliner back to its callers.
 * `d18fe2a` removes a signed overflow from the bundled Capstone printer
   by Nguyen Anh Quynh and contributors. The sanitizer build found it.
+
+## After RC4: ARM64 calls, vectors and control flow
+
+* `bb49218` prints vector instructions as calls on 64-bit halves. The names
+  follow the [Arm C Language Extensions](https://github.com/ARM-software/acle).
+  1,298 functions agree with QEMU. `8035ef3` and `af17ebf` replace assembly
+  for bit operations, pointer authentication and landing pads.
+* `a8db50f`, `1b4a4bb`, `20c4187`, `40fc689`, `ed86731` and `f89b0bf` find more
+  jump tables. Compilers load the address before a loop, spill it, or keep the
+  table far from the jump. `51be343` and `0b94f5e` make the dataflow analysis
+  faster, which larger functions need.
+* `520be62` keeps exception handlers. `d6ce47c` reads `.eh_frame` for the start
+  and the end of functions, as [LLVM's unwinder](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/libunwind/src/DwarfParser.hpp) does.
+* `5efe1cf` and `ab4ac1d` separate addresses from numbers, and show structures
+  and buffers that a function passes by address.
+* `052afc1` adds random programs. They found several of the mistakes below
+  that no fixture covered.
+* `5476e7e` corrects a wrong result that RC4 also has. In a list of local
+  variables, a loop lost the assignment `item = item->next`.
+* `24505fc` extends `e65907d` to outlined code with several basic blocks.
+* `d0a1b6f` and `1e52185` recover variable arguments from format strings,
+  library prototypes and the size of results.
+* `2145bdd` removes conditions with a known result and jumps to jumps. It
+  prints `else if`, and keeps a floating-point type for numbers that share a
+  structure with pointers.

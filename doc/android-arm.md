@@ -262,8 +262,8 @@ These checks inspect pseudocode. They never call the Android runtime.
   Java types are only known for exported and registered methods. The
   parser accepts a conservative subset of escaped identifiers. Register
   names and inferred integer types can remain in the output.
-* NEON arithmetic, SVE, exception handling and complex ABI rules remain
-  incomplete. Inspect inline assembly and unknown words in context.
+* ARM32 NEON arithmetic, SVE, `try` and `catch` blocks and complex ABI rules
+  remain incomplete. Inspect inline assembly and unknown words in context.
   The suite measures selected functions. It cannot certify arbitrary apps,
   or reconstruct their original source, types and names.
 

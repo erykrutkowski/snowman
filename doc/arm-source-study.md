@@ -191,4 +191,5 @@ ranking of decompilers, and no output of the other projects was measured.
 
 Snowman does not know the types of C++ objects, so a `JNIEnv` pointer in a
 field of a class is lost. Names such as `__aeabi_idivmod` could be printed
-as operators. NEON arithmetic needs a vector type in the output.
+as operators. A64 vector arithmetic is shown as calls on halves of 64 bits.
+ARM32 vector arithmetic is still assembly. Both need a vector type in the output.
