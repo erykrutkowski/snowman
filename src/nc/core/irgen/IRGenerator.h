@@ -79,6 +79,9 @@ class IRGenerator {
     const LogToken &log_; ///< Log token.
     std::unique_ptr<arch::Disassembler> disassembler_; ///< Disassembler.
     std::vector<ir::Jump *> relativeJumps_; ///< Jumps that seem to use a table of offsets.
+
+    /** Mapping from a basic block to its known predecessors. */
+    typedef boost::unordered_map<const ir::BasicBlock *, std::vector<ir::BasicBlock *>> Predecessors;
     std::vector<ir::MemoryLocation> returnRegisters_; ///< Registers that can contain a return address.
     std::vector<std::pair<ir::Call *, ByteAddr>> directCalls_; ///< Calls of known functions.
     boost::unordered_map<ByteAddr, ByteAddr> thunks_; ///< Thunks of the linker and the functions that they jump to.
@@ -221,13 +224,44 @@ private:
     void computeRelativeJumpTables();
 
     /**
+     * Resolves those jumps through tables of offsets that can be resolved
+     * with the known predecessors of basic blocks.
+     */
+    void computeReachableJumpTables();
+
+    /**
+     * Prepends the basic blocks that are always executed before the first one.
+     *
+     * \param     path         Nonempty list of basic blocks executed one after another.
+     * \param[in] predecessors Mapping from a basic block to its known predecessors.
+     */
+    void extendPath(std::vector<ir::BasicBlock *> &path, const Predecessors &predecessors) const;
+
+    /**
      * Reads a table of offsets for a jump.
      *
-     * \param[in] path      Basic blocks always executed one after another. The jump terminates the last one.
+     * \param[in] path          Basic blocks always executed one after another. The jump terminates the last one.
+     * \param[in] predecessors  Mapping from a basic block to its known predecessors.
      *
      * \returns The addresses of all branches, or nothing if the size of the table is not known.
      */
-    std::vector<ByteAddr> getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path);
+    std::vector<ByteAddr> getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path,
+                                                      const Predecessors &predecessors);
+
+    /**
+     * Finds the assignment that gives a register a constant value before a
+     * basic block. Compilers load the address of a table before a loop, if
+     * the jump is inside the loop.
+     *
+     * \param[in] location     Memory location of the register.
+     * \param[in] basicBlock   Valid pointer to the basic block.
+     * \param[in] predecessors Mapping from a basic block to its known predecessors.
+     * \param     dataflow     Dataflow where the value must be stored.
+     *
+     * \return Pointer to the left hand side of the assignment. Can be nullptr.
+     */
+    const ir::Term *findConstantDefinition(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
+                                           const Predecessors &predecessors, ir::dflow::Dataflow &dataflow);
 
     /**
      * \param address A virtual address.

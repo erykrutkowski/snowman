@@ -276,11 +276,19 @@ std::vector<ByteAddr> IRGenerator::getJumpTableEntries(const ir::Term *target, c
 }
 
 void IRGenerator::computeRelativeJumpTables() {
-    if (relativeJumps_.empty()) return;
+    // A table makes the code of its branches reachable, and with it another
+    // table.
+    for (std::size_t njumps = 0; !relativeJumps_.empty() && relativeJumps_.size() != njumps;) {
+        njumps = relativeJumps_.size();
+        computeReachableJumpTables();
+    }
+    relativeJumps_.clear();
+}
 
+void IRGenerator::computeReachableJumpTables() {
     // Tables created here do not add a predecessor to the block with the
     // bounds check, except for a switch in a loop. The path stops there.
-    boost::unordered_map<const ir::BasicBlock *, std::vector<ir::BasicBlock *>> predecessors;
+    Predecessors predecessors;
     foreach (auto basicBlock, program_->basicBlocks()) {
         if (!basicBlock->getTerminator()) {
             if (basicBlock->successorAddress()) {
@@ -300,18 +308,32 @@ void IRGenerator::computeRelativeJumpTables() {
 
     // Read all the tables before splitting any basic block.
     std::vector<std::pair<ir::Jump *, std::vector<ByteAddr>>> tables;
+    std::vector<ir::Jump *> unresolvedJumps;
     foreach (auto jump, relativeJumps_) {
         std::vector<ir::BasicBlock *> path(1, jump->basicBlock());
-        while (path.size() < 8) {
-            const auto *first = path.back();
-            if (first->address() && program_->isFunctionEntry(*first->address())) break;
-            const auto &incoming = nc::find(predecessors, first);
-            if (incoming.size() != 1 || nc::contains(path, incoming.front())) break;
-            path.push_back(incoming.front());
+        extendPath(path, predecessors);
+        auto entries = getRelativeJumpTableEntries(path, predecessors);
+
+        // A compiler can duplicate the bounds check, e.g. at the entry and
+        // at the end of a loop. Then the largest index is allowed.
+        const auto *first = path.front();
+        const auto &incoming = nc::find(predecessors, first);
+        if (entries.empty() && incoming.size() > 1 && incoming.size() <= 16 &&
+            !(first->address() && program_->isFunctionEntry(*first->address()))) {
+            foreach (auto predecessor, incoming) {
+                auto longPath = path;
+                longPath.insert(longPath.begin(), predecessor);
+                extendPath(longPath, predecessors);
+                auto otherEntries = getRelativeJumpTableEntries(longPath, predecessors);
+                if (otherEntries.empty()) {
+                    entries.clear();
+                    break;
+                }
+                if (otherEntries.size() > entries.size()) entries = std::move(otherEntries);
+            }
         }
-        std::reverse(path.begin(), path.end());
-        auto entries = getRelativeJumpTableEntries(path);
         if (!entries.empty()) tables.push_back(std::make_pair(jump, std::move(entries)));
+        else unresolvedJumps.push_back(jump);
         canceled_.poll();
     }
     foreach (const auto &pair, tables) {
@@ -321,28 +343,103 @@ void IRGenerator::computeRelativeJumpTables() {
         }
         pair.first->thenTarget().setTable(std::move(table));
     }
-    relativeJumps_.clear();
+    relativeJumps_ = std::move(unresolvedJumps);
 }
 
-std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path) {
+void IRGenerator::extendPath(std::vector<ir::BasicBlock *> &path, const Predecessors &predecessors) const {
+    for (std::size_t nblocks = 1; nblocks < 8; ++nblocks) {
+        const auto *first = path.front();
+        if (first->address() && program_->isFunctionEntry(*first->address())) break;
+        const auto &incoming = nc::find(predecessors, first);
+        if (incoming.size() != 1 || nc::contains(path, incoming.front())) break;
+        path.insert(path.begin(), incoming.front());
+    }
+}
+
+const ir::Term *IRGenerator::findConstantDefinition(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
+                                                    const Predecessors &predecessors, ir::dflow::Dataflow &dataflow) {
+    const ir::Term *result = nullptr;
+
+    std::vector<const ir::BasicBlock *> queue(1, basicBlock);
+    boost::unordered_set<const ir::BasicBlock *> visited;
+    while (!queue.empty() && visited.size() < 1024) {
+        const auto *next = queue.back();
+        queue.pop_back();
+
+        // The value comes from the caller. A block without predecessors is
+        // a branch of a jump that is not resolved yet.
+        if (next->address() && program_->isFunctionEntry(*next->address())) return nullptr;
+
+        foreach (const auto *predecessor, nc::find(predecessors, next)) {
+            if (!visited.insert(predecessor).second) continue;
+
+            const ir::Term *definition = nullptr;
+            foreach (const auto *statement, predecessor->statements()) {
+                const auto *assignment = statement->asAssignment();
+                const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+                if (access && access->memoryLocation().overlaps(location)) definition = access;
+            }
+            if (!definition) {
+                queue.push_back(predecessor);
+                continue;
+            }
+            if (result && result != definition) return nullptr;
+            result = definition;
+        }
+    }
+    if (!result || !queue.empty()) return nullptr;
+
+    ir::dflow::DataflowAnalyzer analyzer(dataflow, image_->platform().architecture(), canceled_, log_, image_);
+    ir::dflow::ReachingDefinitions definitions;
+    foreach (const auto *statement, result->statement()->basicBlock()->statements()) {
+        analyzer.execute(statement, definitions);
+        if (statement == result->statement()) break;
+    }
+    if (dataflow.getMemoryLocation(result) != location || !dataflow.getValue(result)->abstractValue().isConcrete()) return nullptr;
+    return result;
+}
+
+std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path,
+                                                               const Predecessors &predecessors) {
     std::vector<ByteAddr> result;
 
     ir::dflow::Dataflow dataflow;
     ir::dflow::DataflowAnalyzer analyzer(dataflow, image_->platform().architecture(), canceled_, log_, image_);
-    ir::dflow::ReachingDefinitions definitions;
-    foreach (auto basicBlock, path) {
-        foreach (auto statement, basicBlock->statements()) {
-            analyzer.execute(statement, definitions);
-            if (statement->kind() == ir::Statement::CALL ||
-                (statement->kind() == ir::Statement::INLINE_ASSEMBLY &&
-                 !statement->as<ir::InlineAssembly>()->preservesRegisters())) {
-                definitions.clear();
+    ir::dflow::ReachingDefinitions knownDefinitions;
+    auto executePath = [&]() {
+        auto definitions = knownDefinitions;
+        foreach (auto basicBlock, path) {
+            foreach (auto statement, basicBlock->statements()) {
+                analyzer.execute(statement, definitions);
+                if (statement->kind() == ir::Statement::CALL ||
+                    (statement->kind() == ir::Statement::INLINE_ASSEMBLY &&
+                     !statement->as<ir::InlineAssembly>()->preservesRegisters())) {
+                    definitions = knownDefinitions;
+                }
             }
         }
-    }
+    };
+    executePath();
 
     const auto *target = path.back()->getJump()->thenTarget().address();
-    const auto access = ir::misc::recognizeJumpTableAccess(target, dataflow);
+    auto access = ir::misc::recognizeJumpTableAccess(target, dataflow);
+    if (!access) {
+        // The addresses can be known since before the path.
+        std::vector<ir::MemoryLocation> unknown;
+        foreach (const auto &termAndDefinitions, dataflow.term2definitions()) {
+            const auto *read = termAndDefinitions.first->asMemoryLocationAccess();
+            if (read && termAndDefinitions.second.empty() && read->size() == target->size() &&
+                !nc::contains(unknown, read->memoryLocation())) unknown.push_back(read->memoryLocation());
+        }
+        foreach (const auto &location, unknown) {
+            if (const auto *definition = findConstantDefinition(location, path.front(), predecessors, dataflow)) {
+                knownDefinitions.addDefinition(location, definition);
+            }
+        }
+        if (knownDefinitions.empty()) return result;
+        executePath();
+        access = ir::misc::recognizeJumpTableAccess(target, dataflow);
+    }
     if (!access || !access.relative) return result;
 
     boost::optional<ConstantValue> maxValue;
@@ -354,6 +451,9 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
             }
         }
     }
+    // The index can be a few bits of a value that need no check.
+    const auto &indexValue = dataflow.getValue(access.entry.index())->abstractValue();
+    if (!maxValue && indexValue.isComplete() && indexValue.oneBits() < 256) maxValue = indexValue.oneBits();
     if (!maxValue || *maxValue >= 65536) return result;
 
     image::Reader reader(image_);

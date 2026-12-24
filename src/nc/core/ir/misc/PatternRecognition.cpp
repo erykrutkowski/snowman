@@ -25,6 +25,7 @@
 #include "PatternRecognition.h"
 
 #include <climits>
+#include <utility>
 
 #include <nc/core/ir/Jump.h>
 #include <nc/core/ir/Statements.h>
@@ -192,16 +193,28 @@ JumpTableAccess recognizeJumpTableAccess(const Term *target, const dflow::Datafl
         // The innermost extension determines the value of a narrow entry. A
         // sign extension to a word followed by a zero extension is not used
         // for offsets and would lose the sign.
+        // GCC loads an entry with a zero extension and then sign-extends the
+        // low part of the register.
         bool isSigned = false, extended = false;
+        SmallBitSize lowSize = 0;
         while (auto unary = offset->asUnaryOperator()) {
+            if (unary->operatorKind() == UnaryOperator::TRUNCATE) {
+                if (!extended || lowSize) break;
+                lowSize = unary->size();
+                offset = getOrigin(unary->operand(), dataflow);
+                continue;
+            }
             const bool sign = unary->operatorKind() == UnaryOperator::SIGN_EXTEND;
             if (!sign && unary->operatorKind() != UnaryOperator::ZERO_EXTEND) break;
-            if (extended && sign != isSigned) return result;
-            isSigned = sign;
-            extended = true;
+            if (!lowSize) {
+                if (extended && sign != isSigned) return result;
+                isSigned = sign;
+                extended = true;
+            }
             offset = getOrigin(unary->operand(), dataflow);
         }
         auto dereference = offset->asDereference();
+        if (dereference && lowSize && lowSize != dereference->size()) continue;
         if (!dereference || (dereference->size() != 8 && dereference->size() != 16 && dereference->size() != 32) ||
             (!extended && dereference->size() != target->size())) continue;
         auto entry = recognizeTableEntry(dereference->address(), dataflow);
@@ -218,7 +231,59 @@ JumpTableAccess recognizeJumpTableAccess(const Term *target, const dflow::Datafl
     return result;
 }
 
+namespace {
+
+/**
+ * AArch64 code can check the low half of a register and then use the whole
+ * register as an index. This is only correct if the high half is zero.
+ */
+bool isSameRegister(const Term *first, const Term *second, const dflow::Dataflow &dataflow) {
+    if (!first->isRead() || !second->isRead() || !first->asMemoryLocationAccess() ||
+        !second->asMemoryLocationAccess()) return false;
+    if (second->size() < first->size()) std::swap(first, second);
+    const auto &low = dataflow.getMemoryLocation(first);
+    const auto &whole = dataflow.getMemoryLocation(second);
+    return low && whole && low.size() >= 32 && low.domain() == whole.domain() && low.addr() == whole.addr() &&
+           dataflow.getDefinitions(second).projected(low) == dataflow.getDefinitions(first);
+}
+
+/**
+ * Compares the low halves of two values computed by separate instructions,
+ * e.g. AND W8, W0, #255 before a comparison and AND X8, X0, #255 for an index.
+ */
+bool isSameLowPart(const Term *first, const Term *second, const dflow::Dataflow &dataflow, int depth) {
+    const auto &a = dataflow.getValue(first)->abstractValue();
+    const auto &b = dataflow.getValue(second)->abstractValue();
+    if (a.isConcrete() && b.isConcrete()) {
+        return bitTruncate(a.asConcrete().value(), 32) == bitTruncate(b.asConcrete().value(), 32);
+    }
+    if (isSameRegister(first, second, dataflow)) return true;
+    first = peelZeroExtension(first, dataflow);
+    second = peelZeroExtension(second, dataflow);
+    if (first == second || isSameRegister(first, second, dataflow)) return true;
+
+    const auto *left = first->asBinaryOperator();
+    const auto *right = second->asBinaryOperator();
+    if (depth == 0 || !left || !right || left->operatorKind() != right->operatorKind() ||
+        left->size() < 32 || right->size() < 32) return false;
+    switch (left->operatorKind()) {
+        case BinaryOperator::AND:
+        case BinaryOperator::OR:
+        case BinaryOperator::XOR:
+        case BinaryOperator::ADD:
+        case BinaryOperator::SUB:
+            // The low part of the result depends on the low parts of the operands only.
+            return isSameLowPart(left->left(), right->left(), dataflow, depth - 1) &&
+                   isSameLowPart(left->right(), right->right(), dataflow, depth - 1);
+        default:
+            return false;
+    }
+}
+
+} // anonymous namespace
+
 bool isSameIndex(const Term *first, const Term *second, const dflow::Dataflow &dataflow) {
+    if (first->size() >= 32 && second->size() >= 32 && isSameLowPart(first, second, dataflow, 3)) return true;
     first = peelZeroExtension(first, dataflow);
     second = peelZeroExtension(second, dataflow);
     if (first == second) return true;
