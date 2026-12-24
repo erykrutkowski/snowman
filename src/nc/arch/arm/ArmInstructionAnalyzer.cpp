@@ -93,6 +93,7 @@ public:
         if (!instr_ || !instr_->detail) {
             throw core::irgen::InvalidInstructionException(tr("Cannot decode ARM instruction."));
         }
+        if (instr_->id == ARM_INS_NOP) return; // Often the space between two functions.
         auto &detail = instr_->detail->arm;
         detail.cc = instruction->condition();
         detail.update_flags = instruction->updatesFlags();

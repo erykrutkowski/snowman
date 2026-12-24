@@ -27,6 +27,7 @@
 #include <QCoreApplication> /* For Q_DECLARE_TR_FUNCTIONS. */
 #include <QIODevice>
 
+#include <climits>
 #include <limits>
 #include <set>
 
@@ -67,6 +68,7 @@ public:
 
     static unsigned char st_type(unsigned char info) { return ELF32_ST_TYPE(info); }
     static Elf32_Addr r_sym(Elf32_Addr offset) { return ELF32_R_SYM(offset); }
+    static unsigned r_type(Elf32_Addr info) { return ELF32_R_TYPE(info); }
 };
 
 class Elf64 {
@@ -82,6 +84,7 @@ public:
 
     static unsigned char st_type(unsigned char info) { return ELF64_ST_TYPE(info); }
     static Elf64_Addr r_sym(Elf64_Addr offset) { return ELF64_R_SYM(offset); }
+    static unsigned r_type(Elf64_Addr info) { return static_cast<unsigned>(ELF64_R_TYPE(info)); }
 };
 
 template<class Elf>
@@ -92,6 +95,7 @@ public:
         byteOrder.convertFrom(rel.r_offset);
         byteOrder.convertFrom(rel.r_info);
     }
+    static const bool hasAddend = false;
     static ByteSize addend(const Rel &) { return 0; }
 };
 
@@ -104,6 +108,7 @@ public:
         byteOrder.convertFrom(rel.r_info);
         byteOrder.convertFrom(rel.r_addend);
     }
+    static const bool hasAddend = true;
     static ByteSize addend(const Rel &rel) { return rel.r_addend; }
 };
 
@@ -129,6 +134,12 @@ class ElfParserImpl {
     };
     std::vector<ArmFunction> armFunctions_;
 
+    /** Symbols in the slots of the global offset table. */
+    boost::unordered_map<ByteAddr, const core::image::Symbol *> slotSymbols_;
+
+    /** Names of the import stubs. */
+    std::vector<std::unique_ptr<core::image::Symbol>> stubSymbols_;
+
 public:
     ElfParserImpl(QIODevice *source, core::image::Image *image, const LogToken &log):
         source_(source), image_(image), log_(log), byteOrder_(ByteOrder::Current)
@@ -142,6 +153,8 @@ public:
         }
         parseSymbols();
         parseRelocations();
+        parseRelativeRelocations();
+        recognizeStubs();
 
         if (ehdr_.e_entry) {
             if (ehdr_.e_machine == EM_ARM && (ehdr_.e_entry & 1)) {
@@ -160,6 +173,9 @@ public:
             foreach (auto &symbol, indexAndTable.second) {
                 image_->addSymbol(std::move(symbol));
             }
+        }
+        foreach (auto &symbol, stubSymbols_) {
+            image_->addSymbol(std::move(symbol));
         }
         foreach (auto &indexAndTable, relocationTables_) {
             foreach (auto &relocation, indexAndTable.second) {
@@ -188,6 +204,7 @@ private:
             log_.warning(tr("Invalid byte order in ELF file: %1. Assuming host byte order.").arg(ehdr_.e_ident[EI_DATA]));
         }
 
+        byteOrder_.convertFrom(ehdr_.e_type);
         byteOrder_.convertFrom(ehdr_.e_machine);
         byteOrder_.convertFrom(ehdr_.e_shoff);
         byteOrder_.convertFrom(ehdr_.e_shnum);
@@ -236,7 +253,6 @@ private:
                 }
                 // AAELF32 reserves these flags for linked EABI5+ images.
                 // VFP instructions alone do not imply a hard-float ABI.
-                byteOrder_.convertFrom(ehdr_.e_type);
                 byteOrder_.convertFrom(ehdr_.e_flags);
                 if (Elf::elfclass == ELFCLASS32 && (ehdr_.e_type == ET_EXEC || ehdr_.e_type == ET_DYN) &&
                     (ehdr_.e_flags >> 24) >= 5 && (ehdr_.e_flags & 0x600) == 0x400) {
@@ -543,6 +559,8 @@ private:
                 parseRelocations<RelWithAddend<Elf>>(i);
             } else if (shdrs_[i].sh_type == SHT_REL) {
                 parseRelocations<RelWithoutAddend<Elf>>(i);
+            } else if (shdrs_[i].sh_type == SHT_ANDROID_REL || shdrs_[i].sh_type == SHT_ANDROID_RELA) {
+                parsePackedRelocations(i);
             }
         }
     }
@@ -566,8 +584,6 @@ private:
 
         const auto &symbolTable = nc::find(symbolTables_, symIndex);
 
-        auto &result = relocationTables_[reltabIndex];
-
         typename Relocation::Rel rel;
 
         for (ByteAddr addr = reltab->addr(); addr < reltab->endAddr(); addr += sizeof(rel)) {
@@ -577,12 +593,273 @@ private:
 
             Relocation::convertFrom(byteOrder_, rel);
 
-            auto symbolIndex = Elf::r_sym(rel.r_info);
-            if (symbolIndex < symbolTable.size()) {
-                result.push_back(std::make_unique<core::image::Relocation>(
-                    rel.r_offset, symbolTable[symbolIndex].get(), sizeof(typename Elf::Addr), Relocation::addend(rel)));
-            } else {
-                log_.warning(tr("Symbol index %1 is out of range: symbol table has only %2 elements.").arg(symbolIndex).arg(symbolTable.size()));
+            addRelocation(reltabIndex, symbolTable, rel.r_offset, rel.r_info,
+                          Relocation::hasAddend ? boost::optional<ByteSize>(Relocation::addend(rel)) : boost::none);
+        }
+    }
+
+    void addRelocation(std::size_t reltabIndex, const std::vector<std::unique_ptr<core::image::Symbol>> &symbolTable,
+                       ByteAddr offset, typename Elf::Addr info, const boost::optional<ByteSize> &addend) {
+        auto symbolIndex = Elf::r_sym(info);
+        if (symbolIndex < symbolTable.size()) {
+            const auto *symbol = symbolTable[symbolIndex].get();
+            resolveSlot(offset, Elf::r_type(info), symbol, addend);
+            relocationTables_[reltabIndex].push_back(std::make_unique<core::image::Relocation>(
+                offset, symbol, sizeof(typename Elf::Addr), addend ? *addend : 0));
+        } else {
+            log_.warning(tr("Symbol index %1 is out of range: symbol table has only %2 elements.").arg(symbolIndex).arg(symbolTable.size()));
+        }
+    }
+
+    /**
+     * Reads relocations in the packed format of the Android linker. Groups
+     * of relocations share some of their fields. All numbers are SLEB128.
+     */
+    void parsePackedRelocations(std::size_t reltabIndex) {
+        const auto *section = sections_[reltabIndex].get();
+        const std::size_t symIndex = shdrs_[reltabIndex].sh_link;
+        if (!nc::contains(symbolTables_, symIndex)) {
+            log_.warning(tr("Skipping relocations without a valid symbol table."));
+            return;
+        }
+        const auto &symbolTable = nc::find(symbolTables_, symIndex);
+        QByteArray content(static_cast<int>(section->size()), 0);
+        if (section->readBytes(section->addr(), content.data(), content.size()) != content.size() ||
+            !content.startsWith("APS2")) return;
+
+        int position = 4;
+        bool valid = true;
+        auto next = [&]() -> qint64 {
+            quint64 value = 0;
+            for (unsigned shift = 0; position < content.size() && shift < 64; shift += 7) {
+                const auto byte = static_cast<unsigned char>(content[position++]);
+                value |= static_cast<quint64>(byte & 127) << shift;
+                if (!(byte & 128)) {
+                    if ((byte & 64) && shift + 7 < 64) value |= ~quint64(0) << (shift + 7);
+                    return static_cast<qint64>(value);
+                }
+            }
+            valid = false;
+            return 0;
+        };
+
+        enum { SameInfo = 1, SameDelta = 2, SameAddend = 4, HasAddend = 8 };
+        // A few bytes can describe any number of relocations, but there are
+        // no more of them than words in the image.
+        quint64 limit = 0;
+        for (const auto &allocated : sections_) {
+            if (allocated->isAllocated()) limit += static_cast<quint64>(allocated->size()) / sizeof(typename Elf::Addr);
+        }
+        quint64 count = next(), offset = next(), addend = 0;
+        if (count > limit) valid = false;
+        while (valid && count) {
+            quint64 size = next();
+            const auto flags = next();
+            const quint64 groupDelta = flags & SameDelta ? next() : 0;
+            const quint64 groupInfo = flags & SameInfo ? next() : 0;
+            if (!(flags & HasAddend)) addend = 0;
+            else if (flags & SameAddend) addend += next();
+            if (!valid || !size || size > count) break;
+            count -= size;
+            for (; size && valid; --size) {
+                offset += flags & SameDelta ? groupDelta : next();
+                const quint64 info = flags & SameInfo ? groupInfo : next();
+                if ((flags & HasAddend) && !(flags & SameAddend)) addend += next();
+                if (!valid) break;
+                addRelocation(reltabIndex, symbolTable, static_cast<ByteAddr>(offset), static_cast<typename Elf::Addr>(info),
+                              shdrs_[reltabIndex].sh_type == SHT_ANDROID_RELA ? boost::optional<ByteSize>(addend) : boost::none);
+            }
+        }
+        if (!valid || count) log_.warning(tr("Packed relocation table %1 is damaged.").arg(reltabIndex));
+    }
+
+    core::image::Section *findSection(ByteAddr address) const {
+        for (const auto &section : sections_) {
+            if (section->isAllocated() && section->containsAddress(address)) return section.get();
+        }
+        return nullptr;
+    }
+
+    /** Whether the dynamic linker alone writes to a section. */
+    static bool isRelro(const core::image::Section *section) {
+        return section && (section->name() == QLatin1String(".got") || section->name() == QLatin1String(".got.plt") ||
+                           section->name().startsWith(QLatin1String(".data.rel.ro")));
+    }
+
+    boost::optional<ByteAddr> readAddress(ByteAddr address) const {
+        typename Elf::Addr value;
+        const auto *section = findSection(address);
+        if (!section || section->isBss() || section->readBytes(address, &value, sizeof(value)) != sizeof(value)) {
+            return boost::none;
+        }
+        byteOrder_.convertFrom(value);
+        return static_cast<ByteAddr>(value);
+    }
+
+    /** Records a slot that contains an address in this image. */
+    void setSlot(ByteAddr slot, ByteAddr value) {
+        if (ehdr_.e_machine == EM_ARM && (value & 1)) {
+            // Bit 0 selects Thumb state. It is not a part of the address.
+            const auto *section = findSection(value);
+            if (section && section->isCode()) --value;
+        }
+        image_->setResolvedAddress(slot, value);
+    }
+
+    /**
+     * Remembers what the dynamic linker writes into the global offset table
+     * and into other data that is constant afterwards.
+     */
+    void resolveSlot(ByteAddr slot, unsigned type, const core::image::Symbol *symbol, boost::optional<ByteSize> addend) {
+        if (ehdr_.e_type != ET_DYN && ehdr_.e_type != ET_EXEC) return;
+
+        // GLOB_DAT, JUMP_SLOT, RELATIVE and an absolute address.
+        unsigned types[4];
+        switch (ehdr_.e_machine) {
+            case EM_ARM: types[0] = 21; types[1] = 22; types[2] = 23; types[3] = 2; break;
+            case EM_AARCH64: types[0] = 1025; types[1] = 1026; types[2] = 1027; types[3] = 257; break;
+            case EM_X86_64: types[0] = 6; types[1] = 7; types[2] = 8; types[3] = 1; break;
+            default: return;
+        }
+        if (!isRelro(findSection(slot))) return;
+        if (type == types[2]) {
+            if (!addend) addend = readAddress(slot);
+            if (addend) setSlot(slot, *addend);
+        } else if (type == types[0] || type == types[1] || type == types[3]) {
+            // Without an explicit addend, a lazily bound slot contains the
+            // address of the stub for the linker.
+            if (!addend) addend = type == types[3] ? readAddress(slot) : boost::optional<ByteSize>(0);
+            if (!symbol->name().isEmpty() && addend && !*addend) slotSymbols_[slot] = symbol;
+            if (symbol->section() && symbol->value() && addend) {
+                setSlot(slot, static_cast<ByteAddr>(*symbol->value()) + *addend);
+            }
+        }
+    }
+
+    /**
+     * Reads the compact form of relative relocations. An even entry is an
+     * address. An odd one is a bitmap for the words that follow.
+     */
+    void parseRelativeRelocations() {
+        for (std::size_t i = 0; i < shdrs_.size(); ++i) {
+            if (shdrs_[i].sh_type != SHT_RELR && shdrs_[i].sh_type != SHT_ANDROID_RELR) continue;
+            const auto *section = sections_[i].get();
+            const ByteSize wordSize = sizeof(typename Elf::Addr);
+            auto apply = [&](ByteAddr slot) {
+                auto value = readAddress(slot);
+                if (value && isRelro(findSection(slot))) setSlot(slot, *value);
+            };
+            ByteAddr where = 0;
+            typename Elf::Addr entry;
+            for (ByteAddr addr = section->addr(); addr < section->endAddr(); addr += wordSize) {
+                if (section->readBytes(addr, &entry, wordSize) != wordSize) break;
+                byteOrder_.convertFrom(entry);
+                if (!(entry & 1)) {
+                    apply(static_cast<ByteAddr>(entry));
+                    where = static_cast<ByteAddr>(entry) + wordSize;
+                } else {
+                    for (int bit = 1; bit < wordSize * CHAR_BIT; ++bit) {
+                        if ((entry >> bit) & 1) apply(where + (bit - 1) * wordSize);
+                    }
+                    where += (wordSize * CHAR_BIT - 1) * wordSize;
+                }
+            }
+        }
+    }
+
+    /**
+     * Decodes one stub of the procedure linkage table.
+     *
+     * \param[in] words     Six instructions.
+     * \param[in] pc        Address of the first of them.
+     * \param[out] slot     Slot of the global offset table with the address of the function.
+     *
+     * \return Number of instructions in the stub, or zero.
+     */
+    int decodeStub(const quint32 (&words)[6], ByteAddr pc, ByteAddr &slot) const {
+        if (ehdr_.e_machine == EM_AARCH64) {
+            // [BTI C]; ADRP X16; LDR X17, [X16, #n]; ADD X16, X16, #n; [AUTIA1716]; BR X17
+            int i = words[0] == 0xd503245f;
+            if ((words[i] & 0x9f00001f) != 0x90000010 || (words[i + 1] & 0xffc003ff) != 0xf9400211 ||
+                (words[i + 2] & 0xffc003ff) != 0x91000210) return 0;
+            const quint64 page = ((words[i] >> 5) & 0x7ffff) << 2 | ((words[i] >> 29) & 3);
+            const auto offset = (static_cast<qint64>(page << 43) >> 43) * 4096;
+            slot = ((pc + i * 4) & ~static_cast<ByteAddr>(4095)) + offset + ((words[i + 1] >> 10) & 4095) * 8;
+            i += 3;
+            if (words[i] == 0xd503219f) ++i;
+            return words[i] == 0xd61f0220 ? i + 1 : 0;
+        }
+        auto immediate = [](quint32 word) -> quint32 {
+            const unsigned rotation = (word >> 7) & 30, value = word & 255;
+            return rotation ? value >> rotation | value << (32 - rotation) : value;
+        };
+        if (words[0] == 0xe59fc004 && words[1] == 0xe08cc00f && words[2] == 0xe59cf000) {
+            // LDR IP, [PC, #4]; ADD IP, IP, PC; LDR PC, [IP]; .word
+            slot = static_cast<quint32>(pc + 12 + words[3]);
+            return 4;
+        }
+        if ((words[0] & 0xfffff000) != 0xe28fc000) return 0; // ADD IP, PC, #n
+        quint32 address = static_cast<quint32>(pc) + 8 + immediate(words[0]);
+        int i = 1;
+        while (i < 3 && (words[i] & 0xfffff000) == 0xe28cc000) address += immediate(words[i++]); // ADD IP, IP, #n
+        if ((words[i] & 0xfffff000) != 0xe5bcf000) return 0; // LDR PC, [IP, #n]!
+        slot = address + (words[i] & 0xfff);
+        return i + 1;
+    }
+
+    /**
+     * Finds stubs of the procedure linkage table. A call of a stub is a call
+     * of the function whose address is in the slot that the stub reads.
+     */
+    void recognizeStubs() {
+        if (slotSymbols_.empty() || (ehdr_.e_machine != EM_ARM && ehdr_.e_machine != EM_AARCH64) ||
+            (ehdr_.e_machine == EM_ARM && byteOrder_ != ByteOrder::LittleEndian)) return;
+
+        for (const auto &section : sections_) {
+            if (!section->isCode() || !section->name().startsWith(QLatin1String(".plt"))) continue;
+
+            bool first = true;
+            for (ByteAddr pc = section->addr(); pc < section->endAddr();) {
+                quint32 words[6] = {};
+                section->readBytes(pc, words, sizeof(words));
+                for (auto &word : words) byteOrder_.convertFrom(word);
+
+                ByteAddr slot = 0;
+                const int size = decodeStub(words, pc, slot);
+                const auto *symbol = size ? nc::find(slotSymbols_, slot) : nullptr;
+                if (!symbol) {
+                    pc += 4;
+                    continue;
+                }
+                // The stub in front of the others is for the linker.
+                if (first && pc > section->addr()) image_->addStub(section->addr(), pc, boost::none);
+                first = false;
+
+                // Binutils enter an ARM stub from Thumb code with BX PC; NOP.
+                auto begin = pc;
+                auto end = pc + size * 4;
+                // LLD fills the space up to the next stub with trap words.
+                quint32 filler = 0;
+                while (ehdr_.e_machine == EM_ARM && section->readBytes(end, &filler, 4) == 4) {
+                    byteOrder_.convertFrom(filler);
+                    if (filler != 0xd4d4d4d4) break;
+                    end += 4;
+                }
+                quint32 prefix = 0;
+                if (ehdr_.e_machine == EM_ARM && section->readBytes(pc - 4, &prefix, 4) == 4) {
+                    byteOrder_.convertFrom(prefix);
+                    if (prefix == 0x46c04778) begin -= 4;
+                }
+                for (auto entry : std::set<ByteAddr>{begin, pc}) {
+                    if (symbol->section() && symbol->value()) {
+                        image_->addStub(entry, end, static_cast<ByteAddr>(*symbol->value()));
+                    } else {
+                        image_->addStub(entry, end, boost::none);
+                        stubSymbols_.push_back(std::make_unique<core::image::Symbol>(
+                            core::image::SymbolType::FUNCTION, symbol->name(), entry, section.get()));
+                    }
+                }
+                pc = end;
             }
         }
     }

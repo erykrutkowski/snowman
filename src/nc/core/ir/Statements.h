@@ -157,6 +157,11 @@ public:
      */
     const Term *target() const { return target_.get(); }
 
+    /**
+     * \param[in] target    New call target (function address).
+     */
+    void setTarget(std::unique_ptr<Term> target);
+
     void print(QTextStream &out) const override;
 
 protected:

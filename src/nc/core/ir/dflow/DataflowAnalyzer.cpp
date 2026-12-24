@@ -24,6 +24,8 @@
 
 #include "DataflowAnalyzer.h"
 
+#include <climits>
+
 #include <boost/unordered_map.hpp>
 
 #include <nc/common/CancellationToken.h>
@@ -32,6 +34,7 @@
 
 #include <nc/core/arch/Architecture.h>
 #include <nc/core/arch/Instruction.h>
+#include <nc/core/image/Image.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/CFG.h>
 #include <nc/core/ir/Jump.h>
@@ -345,6 +348,24 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
     auto value = dataflow().getValue(term);
 
     if (definitions.empty()) {
+        if (image_ && term->asDereference() && memoryLocation.domain() != MemoryDomain::STACK) {
+            // Literal pools, the global offset table and other data that the
+            // program cannot change. The address can differ on the next
+            // iteration, therefore forget the previous result.
+            boost::optional<ConstantValue> constant;
+            if (memoryLocation && memoryLocation.domain() == MemoryDomain::MEMORY && memoryLocation.addr() % CHAR_BIT == 0 &&
+                memoryLocation.size() % CHAR_BIT == 0 && memoryLocation.size() <= 64) {
+                constant = image_->readConstant(memoryLocation.addr() / CHAR_BIT, memoryLocation.size() / CHAR_BIT);
+            }
+            if (constant) {
+                value->setAbstractValue(AbstractValue(SizedValue(term->size(), *constant)));
+                value->makeNotStackOffset();
+                value->makeNotProduct();
+                value->makeNotReturnAddress();
+            } else {
+                value->setAbstractValue(AbstractValue(term->size(), -1, -1));
+            }
+        }
         return value;
     }
 

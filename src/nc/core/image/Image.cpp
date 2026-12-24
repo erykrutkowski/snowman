@@ -24,13 +24,19 @@
 
 #include "Image.h"
 
+#include <climits>
+#include <iterator>
+
 #include <nc/common/Foreach.h>
 #include <nc/common/Range.h>
 #include <nc/common/make_unique.h>
 
+#include <nc/core/arch/Architecture.h>
 #include <nc/core/image/Image.h>
+#include <nc/core/ir/MemoryDomain.h>
 #include <nc/core/mangling/DefaultDemangler.h>
 
+#include "Reader.h"
 #include "Relocation.h"
 #include "Section.h"
 
@@ -78,8 +84,19 @@ const Symbol *Image::addSymbol(std::unique_ptr<Symbol> symbol) {
 
     symbols_.push_back(std::move(symbol));
 
-    if (result->value()) {
-        value2symbol_[*result->value()] = result;
+    // An undefined symbol usually has a zero value. It is not a symbol of
+    // the code or data at address zero.
+    if (result->value() && (*result->value() || result->section())) {
+        // Several symbols can have the same value. Prefer names of functions
+        // and data to section names and ARM mapping symbols such as $a.
+        auto rank = [](const Symbol *symbol) {
+            if (symbol->name().isEmpty() || symbol->type() == SymbolType::SECTION) return 0;
+            if (symbol->type() == SymbolType::FUNCTION) return 4;
+            if (symbol->type() == SymbolType::OBJECT) return 3;
+            return symbol->name().startsWith('$') ? 1 : 2;
+        };
+        auto &current = value2symbol_[*result->value()];
+        if (!current || rank(result) >= rank(current)) current = result;
     }
 
     return result;
@@ -100,6 +117,42 @@ const Relocation *Image::addRelocation(std::unique_ptr<Relocation> relocation) {
 
 const Relocation *Image::getRelocation(ByteAddr address) const {
     return nc::find(address2relocation_, address);
+}
+
+boost::optional<ConstantValue> Image::readConstant(ByteAddr address, ByteSize size) const {
+    if (size <= 0 || size > static_cast<ByteSize>(sizeof(ConstantValue)) || !platform().architecture()) return boost::none;
+
+    if (nc::contains(resolvedAddresses_, address)) {
+        if (size * CHAR_BIT != platform().architecture()->bitness()) return boost::none;
+        return static_cast<ConstantValue>(nc::find(resolvedAddresses_, address));
+    }
+
+    const auto *section = getSectionContainingAddress(address);
+    if (!section || !section->isAllocated() || !section->isReadable() || section->isWritable() || section->isBss() ||
+        size > section->endAddr() - address) return boost::none;
+
+    // A relocation can start anywhere inside or slightly before the value.
+    for (ByteAddr i = address - static_cast<ByteSize>(sizeof(ConstantValue)) + 1; i < address + size; ++i) {
+        const auto *relocation = getRelocation(i);
+        if (relocation && i + relocation->size() > address) return boost::none;
+    }
+    return Reader(this).readInt<ConstantValue>(address, size,
+        platform().architecture()->getByteOrder(ir::MemoryDomain::MEMORY));
+}
+
+void Image::addStub(ByteAddr begin, ByteAddr end, const boost::optional<ByteAddr> &target) {
+    assert(begin < end);
+    stubs_[begin] = Stub{end, target};
+}
+
+bool Image::isStub(ByteAddr address) const {
+    auto next = stubs_.upper_bound(address);
+    return next != stubs_.begin() && address < std::prev(next)->second.end;
+}
+
+ByteAddr Image::skipStub(ByteAddr address) const {
+    auto stub = stubs_.find(address);
+    return stub != stubs_.end() && stub->second.target ? *stub->second.target : address;
 }
 
 void Image::setDemangler(std::unique_ptr<mangling::Demangler> demangler) {

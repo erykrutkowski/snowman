@@ -274,7 +274,11 @@ typedef struct {
 #define	SHT_PREINIT_ARRAY	16	/* Pre-initialization function ptrs. */
 #define	SHT_GROUP		17	/* Section group. */
 #define	SHT_SYMTAB_SHNDX	18	/* Section indexes (see SHN_XINDEX). */
+#define	SHT_RELR		19		/* compact relative relocations */
 #define	SHT_LOOS		0x60000000	/* First of OS specific semantics */
+#define	SHT_ANDROID_REL		0x60000001	/* packed relocations - no addends */
+#define	SHT_ANDROID_RELA	0x60000002	/* packed relocations with addends */
+#define	SHT_ANDROID_RELR	0x6fffff00	/* SHT_RELR before its standardization */
 #define	SHT_LOSUNW		0x6ffffff4
 #define	SHT_SUNW_dof		0x6ffffff4
 #define	SHT_SUNW_cap		0x6ffffff5

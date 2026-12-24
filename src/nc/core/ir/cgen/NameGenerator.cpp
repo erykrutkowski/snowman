@@ -38,11 +38,25 @@ NameAndComment NameGenerator::getFunctionName(const Function *function) const {
             return getFunctionName(*address);
         }
     }
-    return tr("fun_noaddr_%1").arg(reinterpret_cast<uintptr_t>(function), 0, 16);
+    return tr("fun_noaddr_%1").arg(function->serial());
 }
 
+namespace {
+
+/** Whether a symbol only marks a change between ARM code, Thumb code and data. */
+bool isMappingSymbol(const image::Image &image, const image::Symbol *symbol) {
+    const auto &name = symbol->name();
+    return symbol->type() == image::SymbolType::NOTYPE && name.size() >= 2 && name[0] == '$' &&
+           QString("adtx").contains(name[1]) && (name.size() == 2 || name[2] == '.') &&
+           (image.platform().architecture()->name().startsWith(QLatin1String("arm")) ||
+            image.platform().architecture()->name() == QLatin1String("aarch64"));
+}
+
+} // anonymous namespace
+
 NameAndComment NameGenerator::getFunctionName(ByteAddr addr) const {
-    if (auto symbol = image_.getSymbol(addr)) {
+    auto symbol = image_.getSymbol(addr);
+    if (symbol && !isMappingSymbol(image_, symbol)) {
         if (auto result = getFunctionName(symbol)) {
             return result;
         }
@@ -97,12 +111,8 @@ NameAndComment NameGenerator::getGlobalVariableName(ByteAddr addr) const {
         }
     }
     if (auto symbol = image_.getSymbol(addr)) {
-        // ARM ELF $d markers identify literal pools. Multiple pools often
-        // have the same marker, so use the address for the variable name.
-        ByteAddr end = addr;
-        if (symbol->type() == image::SymbolType::NOTYPE && symbol->section() &&
-            (symbol->name() == QLatin1String("$d") || symbol->name().startsWith(QLatin1String("$d."))) &&
-            symbol->section()->codeMode(addr, end) == image::CodeMode::Data) {
+        // Many places have the same marker, so use the address.
+        if (isMappingSymbol(image_, symbol)) {
             return tr("g%1").arg(addr, 0, 16);
         }
         if (auto result = getGlobalVariableName(symbol)) {

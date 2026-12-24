@@ -30,6 +30,8 @@
 #include <cassert>
 #include <vector>
 
+#include <boost/unordered_map.hpp>
+
 #include <nc/common/CancellationToken.h>
 #include <nc/common/LogToken.h>
 #include <nc/common/Types.h>
@@ -43,6 +45,7 @@ namespace image {
 
 namespace ir {
     class BasicBlock;
+    class Call;
     class Jump;
     class JumpTarget;
     class Program;
@@ -55,6 +58,7 @@ namespace ir {
 
 namespace arch {
     class Disassembler;
+    class Instruction;
     class Instructions;
 }
 
@@ -73,6 +77,9 @@ class IRGenerator {
     const LogToken &log_; ///< Log token.
     std::unique_ptr<arch::Disassembler> disassembler_; ///< Disassembler.
     std::vector<ir::Jump *> relativeJumps_; ///< Jumps that seem to use a table of offsets.
+    std::vector<std::pair<ir::Call *, ByteAddr>> directCalls_; ///< Calls of known functions.
+    boost::unordered_map<ByteAddr, ByteAddr> thunks_; ///< Thunks of the linker and the functions that they jump to.
+    boost::unordered_map<const arch::Instruction *, ByteAddr> instruction2callee_; ///< Functions called by instructions.
 
 public:
     /**
@@ -124,6 +131,53 @@ private:
      * \returns The entries of the jump table.
      */
     std::vector<ByteAddr> getJumpTableEntries(const ir::Term *target, const ir::dflow::Dataflow &dataflow);
+
+    /**
+     * Finds the code that a linker adds when a function is too far away or
+     * uses another instruction set.
+     */
+    void computeThunks();
+
+    /**
+     * \param address Address of a callee.
+     *
+     * \return Address of the function that is called in the end.
+     */
+    ByteAddr skipThunks(ByteAddr address);
+
+    /**
+     * Replaces import stubs by the functions they stand for and ends the
+     * paths after calls of functions that do not return.
+     */
+    void resolveCalls();
+
+    /**
+     * Turns jumps to other functions into calls followed by a return.
+     * Otherwise, the code of the callee would become a part of the caller.
+     */
+    void makeTailCalls();
+
+    /**
+     * Finds functions that never return, because each path through them ends
+     * with a call of another such function, and ends the paths after their
+     * calls. The following instructions often belong to something else.
+     */
+    void propagateNoReturn();
+
+    /**
+     * Ends the path after a call that never returns.
+     *
+     * \param call Valid pointer to the call.
+     */
+    void endPath(ir::Call *call);
+
+    /**
+     * \param basicBlock Valid pointer to a basic block.
+     *
+     * \return True if a call is the last instruction of the basic block and
+     *         another function directly follows it.
+     */
+    bool endsWithLastCall(const ir::BasicBlock *basicBlock) const;
 
     /**
      * Resolves jumps through tables of offsets. Such an entry can have as

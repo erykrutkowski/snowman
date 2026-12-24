@@ -928,7 +928,7 @@ class Lifter {
             base = factory.value(base + index);
         }
         auto transfer = [&](unsigned reg, std::int64_t delta) {
-            auto address = base + constant(delta, 64);
+            const auto address = delta ? factory.value(base + constant(delta, 64)) : base;
             if (quad) {
                 using U = core::ir::UnaryOperator;
                 const auto low = dereference(address, 64);

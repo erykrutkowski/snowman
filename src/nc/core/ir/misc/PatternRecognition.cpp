@@ -27,6 +27,7 @@
 #include <climits>
 
 #include <nc/core/ir/Jump.h>
+#include <nc/core/ir/Statements.h>
 #include <nc/core/ir/Terms.h>
 #include <nc/core/ir/dflow/Dataflow.h>
 #include <nc/core/ir/dflow/Utils.h>
@@ -104,6 +105,7 @@ namespace {
  * Follows copies like getFirstCopy(). In addition, reads through a register
  * whose low part was written together with a zero high part. AArch64 defines
  * every X register this way when an instruction writes the W register.
+ * Likewise, a read of W sees the operand of the extension to X.
  */
 const Term *getOrigin(const Term *term, const dflow::Dataflow &dataflow) {
     for (std::size_t niterations = 0; niterations < 10; ++niterations) {
@@ -112,6 +114,18 @@ const Term *getOrigin(const Term *term, const dflow::Dataflow &dataflow) {
 
         const auto &location = dataflow.getMemoryLocation(term);
         const auto &chunks = dataflow.getDefinitions(term).chunks();
+        if (chunks.size() == 1 && chunks[0].location() == location && chunks[0].definitions().size() == 1) {
+            const auto *definition = chunks[0].definitions().front();
+            const auto *assignment = definition->statement() ? definition->statement()->asAssignment() : nullptr;
+            if (!assignment || assignment->left() != definition ||
+                dataflow.getMemoryLocation(definition).addr() != location.addr()) break;
+            const auto *extension = assignment->right()->asUnaryOperator();
+            if (!extension || (extension->operatorKind() != UnaryOperator::ZERO_EXTEND &&
+                               extension->operatorKind() != UnaryOperator::SIGN_EXTEND) ||
+                extension->operand()->size() != term->size()) break;
+            term = extension->operand();
+            continue;
+        }
         if (chunks.size() != 2 || chunks[0].location().addr() != location.addr() ||
             chunks[0].definitions().size() != 1 || chunks[1].definitions().size() != 1 ||
             chunks[0].location().size() + chunks[1].location().size() != location.size()) break;
