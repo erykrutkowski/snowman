@@ -422,4 +422,27 @@ begin surviving
     ldp x29, x30, [sp], #16
 end surviving
 
+// LLVM saves the flags in a register when it needs them again.
+begin saved_flags
+    cmp x0, x1
+    mrs x9, nzcv
+    cmp w2, w3
+    csel x10, x0, x2, lt
+    msr nzcv, x9
+    csel x11, x1, x3, hi
+    cset w12, vs
+    add x0, x10, x11, lsl #3
+    adc x0, x0, x12
+    eor x0, x0, x9, lsr #28
+end saved_flags
+begin flags_from_integer
+    lsl x9, x0, #28
+    msr nzcv, x9
+    csinv x0, x1, x2, le
+    cinc x0, x0, ls
+    cneg x0, x0, mi
+    msr nzcv, xzr
+    cinc x0, x0, cc
+end flags_from_integer
+
 .section .note.GNU-stack,"",%progbits

@@ -1486,6 +1486,22 @@ public:
             write(rd, term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::ARM_THREAD_ID, 64)));
             return;
         }
+        if ((word & 0xffffffe0) == 0xd53b4200) { // MRS Xt, NZCV
+            auto flag = [&](const core::arch::Register *reg, int bit) {
+                return zero_extend(regizter(reg), 64) << constant(bit, 64);
+            };
+            write(rd, flag(Registers::nf(), 31) | flag(Registers::zf(), 30) | flag(Registers::cf(), 29) | flag(Registers::vf(), 28));
+            return;
+        }
+        if ((word & 0xffffffe0) == 0xd51b4200) { // MSR NZCV, Xt
+            auto flag = [&](int bit) { return ~((read(rd, 64) & constant(ConstantValue(1) << bit, 64)) == constant(0, 64)); };
+            append[regizter(Registers::nf()) ^= flag(31)];
+            append[regizter(Registers::zf()) ^= flag(30)];
+            append[regizter(Registers::cf()) ^= flag(29)];
+            append[regizter(Registers::vf()) ^= flag(28)];
+            comparisonsFromFlags(append);
+            return;
+        }
         if (scalarInteger() || vector() || structures() || synchronization()) return;
         if (((word & 0x7e000000) == 0x1e000000 || (word & 0xdfbffc00) == 0x5e21d800) && scalarFloat()) return;
         if (lanes() || rearrangement() || checksum()) return;
