@@ -47,7 +47,7 @@ output run on the test machine.
 
 An example of the protected AArch64 case is the compiler-generated
 `GetArrayLength` wrapper. Snowman used to print `(*x0)->f558()` after the
-entry hint. It now retains `paciasp` and prints
+entry hint. It now prints
 `/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)`. This depends on
 the actual table and argument reads. An unrelated hint or receiver
 prevents the match.

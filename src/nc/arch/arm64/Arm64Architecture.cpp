@@ -79,7 +79,7 @@ static QString extensionToString(std::uint32_t word) {
 
 bool Instruction::isUnknown() const {
     const auto word = encoding();
-    if (decoded() || entryMarker() || word == 0xd50323bf || word == 0xd50323ff) {
+    if (decoded() || entryMarker() || isAuthentication()) {
         // UDF, which includes a zero word, is never the start of a function.
         return !(word >> 16);
     }
@@ -92,10 +92,8 @@ bool Instruction::isUnknown() const {
 void Instruction::print(QTextStream &out) const {
     if (const char *marker = entryMarker()) {
         out << marker;
-    } else if (encoding() == 0xd50323bf) {
-        out << "autiasp";
-    } else if (encoding() == 0xd50323ff) {
-        out << "autibsp";
+    } else if (isAuthentication()) {
+        out << (encoding() == 0xd50323bf ? "autiasp" : "autibsp");
     } else if (decoded_) {
         CapstoneInstruction::print(out);
     } else if (isCtz()) {

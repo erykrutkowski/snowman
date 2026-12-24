@@ -157,8 +157,8 @@ The annotation is a hint. A function that has a misleading name and imitates
 JNI code can still match. Calls stay unnamed if the pointer comes from an
 unknown function, or from a field of an object. At the entry of an AArch64
 function, [BTI](https://www.scs.stanford.edu/~zyedidia/arm64/bti.html) and
-[PACIASP](https://www.scs.stanford.edu/~zyedidia/arm64/pacia.html) stay
-visible. Authentication and possible traps are not simulated.
+[PACIASP](https://www.scs.stanford.edu/~zyedidia/arm64/pacia.html) appear only
+in the instruction listing. Authentication and possible traps are not simulated.
 See the [source comparison](arm-source-study.md) for design and credit.
 
 ## Reproduce the comparisons

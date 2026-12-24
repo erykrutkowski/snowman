@@ -987,11 +987,9 @@ public:
 
     void lift() {
         if (word == 0xd503201f) return; // NOP
-        if (instruction->entryMarker()) {
-            using Assembly = core::ir::InlineAssembly;
-            append(std::make_unique<Assembly>(Assembly::Role::EntryMarker));
-            return;
-        }
+        // Landing pads, and signatures of return addresses. They protect the
+        // program and have no counterpart in C++.
+        if (instruction->entryMarker() || instruction->isAuthentication()) return;
         if (isHint()) {
             append(std::make_unique<core::ir::InlineAssembly>(core::ir::InlineAssembly::Role::Barrier));
             return;

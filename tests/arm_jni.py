@@ -57,8 +57,7 @@ def ndk_calls(cli, tools, root, flags, protected=False):
             text = run(cli, directory / (kind + ".so"))
             (directory / (kind + ".cpp")).write_text(text, encoding="utf-8")
             if protected:
-                assert text.count('__asm__("paciasp")') == len(methods), text
-                assert text.count('__asm__("autiasp")') == len(methods), text
+                assert "__asm__" not in text, text
             for index, (method, types) in methods.items():
                 body = re.search(r"\bJava_sample_Ndk_" + method + r"\(.*?\n\}", text, re.S)
                 assert body and f"JNIEnv[{index}] {method} */" in body[0], (method, body and body[0])
@@ -91,7 +90,8 @@ def entry_markers(cli, tools, directory, flags):
             body = re.search(r"\bJava_sample_Entry_" + name + r"\(.*?\n\}", text, re.S)
             assert body and ("JNIEnv[" in body[0]) == bool(markers), text
             for marker in markers:
-                assert marker in listing and f'__asm__("{marker}")' in body[0], body[0]
+                assert marker in listing, listing
+                assert (f'__asm__("{marker}")' in body[0]) == (marker == "yield"), body[0]
                 assert "->f558(x0, x2)" in body[0], body[0]
 
 
