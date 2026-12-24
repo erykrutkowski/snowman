@@ -46,6 +46,7 @@ namespace likec {
     class Expression;
     class LabelDeclaration;
     class Statement;
+    class StructType;
     class Type;
 }
 
@@ -102,6 +103,15 @@ class DefinitionGenerator: public DeclarationGenerator {
     likec::FunctionDefinition *definition_;
 
     boost::unordered_map<const ir::vars::Variable *, likec::VariableDeclaration *> variableDeclarations_;
+    /** Local variable that other functions access as a structure. */
+    struct StructObject {
+        ByteSize begin; ///< Offset of the first byte in the stack frame.
+        ByteSize end; ///< Offset after the last byte.
+        const likec::StructType *type;
+        likec::VariableDeclaration *declaration; ///< Can be nullptr.
+    };
+    std::vector<StructObject> structObjects_; ///< Structures ordered by their offsets.
+    bool hasStructObjects_; ///< Whether the previous vector is valid.
     boost::unordered_map<BitAddr, const vars::Variable *> sharedVariables_; ///< Local variables with a pointer to them, by their address.
     boost::unordered_map<const BasicBlock *, likec::LabelDeclaration *> labels_;
     boost::unordered_map<const BasicBlock *, bool> catchingHandlers_; ///< Exception handlers; false if they only destroy objects.
@@ -423,6 +433,56 @@ private:
      * \return Valid pointer to the expression.
      */
     std::unique_ptr<likec::Expression> makeSharedVariableAddress(const Term *term);
+
+    /**
+     * Finds local variables whose addresses are passed to other functions as
+     * pointers to structures.
+     */
+    void findStructObjects();
+
+    /**
+     * \param[in] begin Offset in the stack frame.
+     * \param[in] end   Offset after the last byte.
+     *
+     * \return Pointer to the structure that covers all these bytes. Can be nullptr.
+     */
+    StructObject *getStructObject(ByteSize begin, ByteSize end);
+
+    /**
+     * \param[in] term Valid pointer to a term.
+     *
+     * \return True if the value of the term is an address of a local variable.
+     */
+    bool isLocalAddress(const Term *term);
+
+    /**
+     * \return Number of structures that have a declaration.
+     */
+    std::size_t getNumberOfStructObjects() const;
+
+    /**
+     * \param[in] object Structure in the stack frame.
+     *
+     * \return Expression for the entire structure.
+     */
+    std::unique_ptr<likec::Expression> makeStructObject(StructObject &object);
+
+    /**
+     * \param[in] object Structure in the stack frame.
+     * \param[in] offset Offset in the structure.
+     * \param[in] type   Type of the address.
+     *
+     * \return Expression for the address of a part of the structure.
+     */
+    std::unique_ptr<likec::Expression> makeStructObjectAddress(StructObject &object, ByteSize offset, const likec::Type *type);
+
+    /**
+     * \param[in] object Structure in the stack frame.
+     * \param[in] term   Valid pointer to a term that accesses the structure.
+     *
+     * \return Expression for the accessed part of the structure.
+     */
+    std::unique_ptr<likec::Expression> makeStructObjectAccess(StructObject &object, const Term *term);
 
     /**
      * Creates an access to a variable associated with a term.

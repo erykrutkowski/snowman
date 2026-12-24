@@ -32,7 +32,10 @@
 
 #include <cassert>
 #include <cstdint>
+#include <utility>
 #include <vector>
+
+#include <boost/unordered_map.hpp>
 
 #include <nc/core/ir/MemoryLocation.h>
 
@@ -53,6 +56,7 @@ namespace ir {
 
 class BasicBlock;
 class CFG;
+class Call;
 class Statement;
 class Term;
 class UnaryOperator;
@@ -92,6 +96,12 @@ class DataflowAnalyzer {
     Widening widening_; ///< Current widening mode.
     const arch::Register *armStackPointer_; ///< Stack pointer if the architecture is ARM or AArch64. Can be nullptr.
     bool valuesChanged_; ///< Whether an abstract value changed in the current iteration.
+
+    /**
+     * Offsets and sizes of the local variables that calls of functions like
+     * memset() fill or copy.
+     */
+    boost::unordered_map<const Call *, std::vector<std::pair<ByteSize, ByteSize>>> buffers_;
 
 public:
     /**
@@ -160,6 +170,15 @@ private:
      * \return True if new parts have been found. The dataflow must be recomputed then.
      */
     bool findFrameObjects();
+
+    /**
+     * If the call fills or copies a known number of bytes of a local variable,
+     * remembers the size of the variable.
+     *
+     * \param call          Valid pointer to a call.
+     * \param definitions   Definitions reaching the call.
+     */
+    void findBuffers(const Call *call, const ReachingDefinitions &definitions);
 
     /**
      * \return Pointer to the stack pointer register, if the architecture is a flavor

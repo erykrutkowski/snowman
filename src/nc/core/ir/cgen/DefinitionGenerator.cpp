@@ -80,8 +80,10 @@
 #include <nc/core/likec/FloatingConstant.h>
 #include <nc/core/likec/LabelIdentifier.h>
 #include <nc/core/likec/LabelStatement.h>
+#include <nc/core/likec/MemberAccessOperator.h>
 #include <nc/core/likec/Return.h>
 #include <nc/core/likec/String.h>
+#include <nc/core/likec/StructType.h>
 #include <nc/core/likec/Switch.h>
 #include <nc/core/likec/Tree.h>
 #include <nc/core/likec/Typecast.h>
@@ -109,7 +111,8 @@ DefinitionGenerator::DefinitionGenerator(CodeGenerator &parent, const Function *
     cfg_(std::make_unique<CFG>(function->basicBlocks(), CFG::JUMPS_AND_HANDLERS)),
     dominators_(std::make_unique<Dominators>(*cfg_, canceled)),
     hookStatements_(getHookStatements(function, dataflow_, parent.hooks())),
-    definition_(nullptr)
+    definition_(nullptr),
+    hasStructObjects_(false)
 {
     assert(function != nullptr);
 
@@ -179,7 +182,8 @@ likec::VariableDeclaration *DefinitionGenerator::makeLocalVariableDeclaration(co
 
     likec::VariableDeclaration *&result = variableDeclarations_[variable];
     if (!result) {
-        auto nameAndComment = parent().nameGenerator().getLocalVariableName(variable->memoryLocation(), variableDeclarations_.size());
+        auto nameAndComment = parent().nameGenerator().getLocalVariableName(variable->memoryLocation(),
+            variableDeclarations_.size() + getNumberOfStructObjects());
 
         auto variableDeclaration = std::make_unique<likec::VariableDeclaration>(
             std::move(nameAndComment.name()),
@@ -910,7 +914,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeTableElement(const D
         if (value.isConcrete()) {
             hasAddress = hasAddress || !term->asConstant();
             base += value.asConcrete().value();
-        } else if (dataflow_.isSharedVariableAddress(term)) {
+        } else if (isLocalAddress(term)) {
             return nullptr;
         } else if (const auto *substitute = liveness_.isLive(term) ? getSubstitute(term) : nullptr) {
             summands.push_back(substitute);
@@ -1053,7 +1057,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
     }
 #endif
 
-    if (dataflow_.isSharedVariableAddress(term)) {
+    if (isLocalAddress(term)) {
         if (auto address = makeSharedVariableAddress(term)) {
             return address;
         }
@@ -1768,6 +1772,10 @@ const likec::ArrayType *DefinitionGenerator::makeFrameObjectType(const vars::Var
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeFrameObjectAddress(const vars::Variable *variable, ByteSize offset,
                                                                                const likec::Type *type) {
+    const ByteSize position = variable->memoryLocation().addr() / CHAR_BIT + offset;
+    if (auto *object = getStructObject(position, position)) {
+        return makeStructObjectAddress(*object, position - object->begin, type);
+    }
     auto *declaration = makeVariableDeclaration(variable);
     const auto *elementType = declaration->type()->as<likec::PointerType>()->as<likec::ArrayType>()->elementType();
     const ByteSize elementSize = elementType->size() / CHAR_BIT;
@@ -1810,7 +1818,144 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeFrameObjectAccess(co
         makeFrameObjectAddress(variable, offset, tree().makePointerType(type)));
 }
 
+void DefinitionGenerator::findStructObjects() {
+    hasStructObjects_ = true;
+    if (dataflow_.escapes().empty()) return;
+
+    std::set<ByteSize> offsets;
+    foreach (const auto &termAndEscape, dataflow_.escapes()) offsets.insert(termAndEscape.second.offset);
+
+    std::vector<const Term *> pointers;
+    foreach (const auto &termAndValue, dataflow_.term2value()) {
+        if (termAndValue.second->isStackOffset() && termAndValue.first->isRead() && liveness_.isLive(termAndValue.first) &&
+            offsets.count(static_cast<ByteSize>(termAndValue.second->stackOffset()))) pointers.push_back(termAndValue.first);
+    }
+    // The order influences the names of the structures.
+    std::sort(pointers.begin(), pointers.end(), TermLess());
+
+    std::vector<StructObject> objects;
+    foreach (const auto *term, pointers) {
+        const auto *traits = parent().types().getType(term);
+        if (!traits->isPointer()) continue;
+        const auto *pointer = parent().makeType(traits)->as<likec::PointerType>();
+        const auto *type = pointer ? pointer->pointeeType()->as<likec::StructType>() : nullptr;
+        if (!type || !type->size()) continue;
+        const ByteSize begin = dataflow_.getValue(term)->stackOffset();
+        objects.push_back(StructObject{begin, static_cast<ByteSize>(begin + type->size() / CHAR_BIT), type, nullptr});
+    }
+
+    // The type can describe a larger structure than this one. Then it covers
+    // the registers saved for the caller, or a part of another variable.
+    objects.erase(std::remove_if(objects.begin(), objects.end(), [&](const StructObject &object) {
+        if (object.end > 0) return true;
+        const BitAddr begin = object.begin * CHAR_BIT, end = object.end * CHAR_BIT;
+        foreach (const auto &termAndLocation, dataflow_.term2location()) {
+            const auto &location = termAndLocation.second;
+            if (!location || location.domain() != MemoryDomain::STACK || location.endAddr() <= begin ||
+                location.addr() >= end || !(termAndLocation.first->isRead() || termAndLocation.first->isWrite())) continue;
+            if (location.addr() < begin || location.endAddr() > end) return true;
+            const auto *source = termAndLocation.first->isWrite() ? termAndLocation.first->source() : nullptr;
+            if (!source) continue;
+            if (dataflow_.getValue(source)->isReturnAddress()) return true;
+            if (const auto *unary = source->asUnaryOperator()) source = unary->operand();
+            if (source->asMemoryLocationAccess() && dataflow_.getDefinitions(source).empty()) return true;
+        }
+        foreach (const auto &frameObject, dataflow_.frameObjects()) {
+            if (frameObject.first < object.end && object.begin < frameObject.second &&
+                (frameObject.first < object.begin || object.end < frameObject.second)) return true;
+        }
+        return false;
+    }), objects.end());
+
+    // Prefer the largest structure at the same offset, and a structure to its
+    // members.
+    std::stable_sort(objects.begin(), objects.end(), [](const StructObject &a, const StructObject &b) {
+        return a.begin != b.begin ? a.begin < b.begin : a.end > b.end;
+    });
+    foreach (const auto &object, objects) {
+        if (structObjects_.empty() || structObjects_.back().end <= object.begin) structObjects_.push_back(object);
+    }
+}
+
+DefinitionGenerator::StructObject *DefinitionGenerator::getStructObject(ByteSize begin, ByteSize end) {
+    if (!hasStructObjects_) findStructObjects();
+    foreach (auto &object, structObjects_) {
+        if (object.begin <= begin && begin < object.end && end <= object.end) return &object;
+    }
+    return nullptr;
+}
+
+std::size_t DefinitionGenerator::getNumberOfStructObjects() const {
+    return std::count_if(structObjects_.begin(), structObjects_.end(),
+        [](const StructObject &object) { return object.declaration != nullptr; });
+}
+
+bool DefinitionGenerator::isLocalAddress(const Term *term) {
+    if (dataflow_.isSharedVariableAddress(term)) return true;
+    if (!term->isRead() || dataflow_.escapes().empty()) return false;
+    const auto *value = dataflow_.getValue(term);
+    if (!value->isStackOffset() || value->stackOffset() >= 0) return false;
+    const auto offset = static_cast<ByteSize>(value->stackOffset());
+    return getStructObject(offset, offset) != nullptr;
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeStructObject(StructObject &object) {
+    if (!object.declaration) {
+        auto nameAndComment = parent().nameGenerator().getLocalVariableName(
+            MemoryLocation(MemoryDomain::STACK, object.begin * CHAR_BIT, object.type->size()),
+            variableDeclarations_.size() + getNumberOfStructObjects() + 1);
+        auto declaration = std::make_unique<likec::VariableDeclaration>(std::move(nameAndComment.name()), object.type);
+        declaration->setComment(std::move(nameAndComment.comment()));
+        object.declaration = declaration.get();
+        definition()->block()->addDeclaration(std::move(declaration));
+    }
+    return std::make_unique<likec::VariableIdentifier>(object.declaration);
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeStructObjectAddress(StructObject &object, ByteSize offset,
+                                                                                const likec::Type *type) {
+    const auto *pointer = type->as<likec::PointerType>();
+    if (offset) {
+        const auto *member = object.type->getMember(offset * CHAR_BIT);
+        if (member && pointer && pointer->pointeeType() == member->type()) {
+            return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::REFERENCE,
+                std::make_unique<likec::MemberAccessOperator>(likec::MemberAccessOperator::DOT, makeStructObject(object), member));
+        }
+    }
+    std::unique_ptr<likec::Expression> result = std::make_unique<likec::UnaryOperator>(
+        likec::UnaryOperator::REFERENCE, makeStructObject(object));
+    if (!offset && pointer && pointer->pointeeType() == object.type) return result;
+    if (offset) {
+        result = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ADD,
+            std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                tree().makeIntegerType(tree().pointerSize(), true), std::move(result)),
+            std::make_unique<likec::IntegerConstant>(offset, tree().makeIntegerType(tree().pointerSize(), true)));
+    }
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type, std::move(result));
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeStructObjectAccess(StructObject &object, const Term *term) {
+    const auto &location = dataflow_.getMemoryLocation(term);
+    const auto *type = parent().makeType(parent().types().getType(term));
+    const ByteSize offset = location.addr() / CHAR_BIT - object.begin;
+
+    const auto *member = object.type->getMember(offset * CHAR_BIT);
+    if (member && member->type()->size() == type->size() &&
+        (member->type() == type || (member->type()->isInteger() && type->isInteger()))) {
+        std::unique_ptr<likec::Expression> access = std::make_unique<likec::MemberAccessOperator>(
+            likec::MemberAccessOperator::DOT, makeStructObject(object), member);
+        if (member->type() == type || term->isWrite()) return access;
+        return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, type, std::move(access));
+    }
+    return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::DEREFERENCE,
+        makeStructObjectAddress(object, offset, tree().makePointerType(type)));
+}
+
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeSharedVariableAddress(const Term *term) {
+    const auto position = static_cast<ByteSize>(dataflow_.getValue(term)->stackOffset());
+    if (auto *object = getStructObject(position, position)) {
+        return makeStructObjectAddress(*object, position - object->begin, parent().makeType(parent().types().getType(term)));
+    }
     if (const auto object = dataflow_.getPointedFrameObject(term)) {
         const auto *variable = parent().variables().getFrameObject(function_, *object);
         assert(variable != nullptr && "A frame object must have a variable.");
@@ -1858,6 +2003,13 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const
 
     auto variable = parent().variables().getVariable(term);
     assert(variable != nullptr);
+
+    if (termLocation.domain() == MemoryDomain::STACK && termLocation.addr() < 0 && termLocation.addr() % CHAR_BIT == 0 &&
+        termLocation.size() % CHAR_BIT == 0) {
+        if (auto *object = getStructObject(termLocation.addr() / CHAR_BIT, termLocation.endAddr() / CHAR_BIT)) {
+            return makeStructObjectAccess(*object, term);
+        }
+    }
 
     if (variable->isFrameObject()) {
         return makeFrameObjectAccess(variable, term);
@@ -2054,7 +2206,7 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
 #endif
 
     /* The address of a variable does not change. */
-    if (dataflow_.isSharedVariableAddress(term)) {
+    if (isLocalAddress(term)) {
         return true;
     }
 

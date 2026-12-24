@@ -659,7 +659,18 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
     if (node->type()->isPointer() && !node->type()->isStructurePointer()) {
         if (auto pointerType = typeCalculator_.getType(node->operand().get())->as<PointerType>()) {
             if (const StructType *structType = pointerType->pointeeType()->as<StructType>()) {
-                if (const MemberDeclaration *member = structType->getMember(0)) {
+                const auto *member = structType->getMember(0);
+                const auto *reference = node->operand()->as<UnaryOperator>();
+                const auto *target = node->type()->as<PointerType>()->pointeeType();
+                if (member && reference && reference->operatorKind() == UnaryOperator::REFERENCE) {
+                    // The address of the first member of a variable is no better
+                    // than the address of the variable, unless it has the right type.
+                    if (member->type() == target) {
+                        return std::make_unique<UnaryOperator>(UnaryOperator::REFERENCE,
+                            std::make_unique<MemberAccessOperator>(MemberAccessOperator::DOT,
+                                std::move(node->operand()->as<UnaryOperator>()->operand()), member));
+                    }
+                } else if (member) {
                     node->operand() = std::make_unique<UnaryOperator>(
                         UnaryOperator::REFERENCE,
                         std::make_unique<MemberAccessOperator>(MemberAccessOperator::ARROW,

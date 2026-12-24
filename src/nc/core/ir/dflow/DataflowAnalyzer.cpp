@@ -77,6 +77,7 @@ void DataflowAnalyzer::analyze(const CFG &cfg) {
     // Each pass makes the objects larger. Normally, the second pass
     // confirms the result of the first one.
     for (int npasses = 0; npasses < 8; ++npasses) {
+        buffers_.clear();
         interpret(cfg);
         if (!findFrameObjects()) break;
 
@@ -281,6 +282,54 @@ const arch::Register *DataflowAnalyzer::findArmStackPointer() const {
     return *stackPointer;
 }
 
+void DataflowAnalyzer::findBuffers(const Call *call, const ReachingDefinitions &definitions) {
+    static const struct {
+        const char *name;
+        int pointers; ///< The number of pointers to buffers. These are the first arguments.
+        int size;     ///< The index of the argument with the size.
+    } functions[] = {
+        {"memset", 1, 2}, {"memcpy", 2, 2}, {"memmove", 2, 2}, {"memcmp", 2, 2}, {"bzero", 1, 1},
+        {"__memset_chk", 1, 2}, {"__memcpy_chk", 2, 2}, {"__memmove_chk", 2, 2},
+        {"__aeabi_memset", 1, 1}, {"__aeabi_memset4", 1, 1}, {"__aeabi_memset8", 1, 1},
+        {"__aeabi_memclr", 1, 1}, {"__aeabi_memclr4", 1, 1}, {"__aeabi_memclr8", 1, 1},
+        {"__aeabi_memcpy", 2, 2}, {"__aeabi_memcpy4", 2, 2}, {"__aeabi_memcpy8", 2, 2},
+        {"__aeabi_memmove", 2, 2}, {"__aeabi_memmove4", 2, 2}, {"__aeabi_memmove8", 2, 2}
+    };
+    if (!armStackPointer_ || !image_) return;
+
+    // Values are not final before the last iteration.
+    buffers_.erase(call);
+
+    const auto &target = dataflow().getValue(call->target())->abstractValue();
+    const auto *symbol = target.isConcrete() ? image_->getSymbol(target.asConcrete().value()) : nullptr;
+    if (!symbol) return;
+    const auto function = std::find_if(std::begin(functions), std::end(functions),
+        [&](decltype(functions[0]) &candidate) { return symbol->name() == QLatin1String(candidate.name); });
+    if (function == std::end(functions)) return;
+
+    auto getArgument = [&](int index) -> const Value * {
+        const QString name = QLatin1String(architecture()->name() == QLatin1String("aarch64") ? "x" : "r") + QString::number(index);
+        foreach (const auto *reg, architecture()->registers()->registers()) {
+            if (reg->lowercaseName() != name) continue;
+            const auto argument = definitions.projected(reg->memoryLocation());
+            if (argument.chunks().size() != 1 || argument.chunks().front().location() != reg->memoryLocation() ||
+                argument.chunks().front().definitions().size() != 1) return nullptr;
+            return dataflow().getValue(argument.chunks().front().definitions().front());
+        }
+        return nullptr;
+    };
+
+    const auto *size = getArgument(function->size);
+    if (!size || !size->abstractValue().isConcrete()) return;
+    const auto nbytes = size->abstractValue().asConcrete().value();
+    for (int i = 0; i < function->pointers; ++i) {
+        const auto *pointer = getArgument(i);
+        if (!pointer || !pointer->isStackOffset() || pointer->stackOffset() >= 0 || nbytes == 0 ||
+            nbytes > static_cast<ConstantValue>(-pointer->stackOffset())) continue;
+        buffers_[call].push_back(std::make_pair(static_cast<ByteSize>(pointer->stackOffset()), static_cast<ByteSize>(nbytes)));
+    }
+}
+
 bool DataflowAnalyzer::findFrameObjects() {
     const auto *stackPointer = armStackPointer_;
     if (!stackPointer) return false;
@@ -320,7 +369,6 @@ bool DataflowAnalyzer::findFrameObjects() {
         if (source->asMemoryLocationAccess() && dataflow().getDefinitions(source).empty()) isSaved = true;
         if (isSaved) savedRegisters.insert(location.addr() / CHAR_BIT);
     }
-    if (locations.empty()) return false;
 
     /*
      * The size of an object is unknown. Like for pointers passed to calls,
@@ -434,6 +482,40 @@ bool DataflowAnalyzer::findFrameObjects() {
             if (base) addObject(descending ? std::min(lowest, *base) : *base, getLimit(*base));
         }
     }
+
+    /*
+     * Variables that are larger than what the function itself accesses first.
+     */
+    foreach (const auto &callAndBuffers, buffers_) {
+        foreach (const auto &buffer, callAndBuffers.second) {
+            const auto begin = buffer.first;
+            const auto end = std::min(begin + buffer.second, getLimit(begin));
+            const bool isScalar = std::any_of(locations.begin(), locations.end(), [&](const MemoryLocation &location) {
+                return location.addr() == begin * CHAR_BIT && location.endAddr() >= end * CHAR_BIT;
+            });
+            if (!isScalar) addObject(begin, end);
+        }
+    }
+
+    /*
+     * Buffers that only other functions access. They end where something
+     * else in the frame starts.
+     */
+    foreach (const auto &termAndEscape, dataflow().escapes()) {
+        const auto begin = termAndEscape.second.offset;
+        auto end = getLimit(begin);
+        bool isAccessed = false;
+        foreach (const auto &location, locations) {
+            if (location.endAddr() <= begin * CHAR_BIT) continue;
+            isAccessed = isAccessed || location.addr() <= begin * CHAR_BIT;
+            end = std::min<ByteSize>(end, (location.addr() - (CHAR_BIT - 1)) / CHAR_BIT);
+        }
+        if (isAccessed) continue;
+        foreach (const auto &otherTermAndEscape, dataflow().escapes()) {
+            if (otherTermAndEscape.second.offset > begin) end = std::min(end, otherTermAndEscape.second.offset);
+        }
+        addObject(begin, end);
+    }
     if (objects.empty()) return false;
 
     /*
@@ -495,6 +577,7 @@ void DataflowAnalyzer::execute(const Statement *statement, ReachingDefinitions &
         case Statement::CALL: {
             auto call = statement->asCall();
             computeValue(call->target(), definitions);
+            findBuffers(call, definitions);
             entryValues_ = 0;
             break;
         }
