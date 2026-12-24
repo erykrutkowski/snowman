@@ -270,7 +270,7 @@ void DataflowAnalyzer::interpret(const CFG &cfg) {
     remove_if(dataflow().escapes(), disappeared);
 }
 
-const arch::Register *DataflowAnalyzer::getArmStackPointer() const {
+const arch::Register *DataflowAnalyzer::findArmStackPointer() const {
     const auto &name = architecture()->name();
     if (!name.startsWith(QLatin1String("arm")) && name != QLatin1String("aarch64")) return nullptr;
 
@@ -282,7 +282,7 @@ const arch::Register *DataflowAnalyzer::getArmStackPointer() const {
 }
 
 bool DataflowAnalyzer::findFrameObjects() {
-    const auto *stackPointer = getArmStackPointer();
+    const auto *stackPointer = armStackPointer_;
     if (!stackPointer) return false;
 
     auto isStackPointer = [&](const Term *term) {
@@ -806,7 +806,7 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
     if (lowerBitsDefinitions) {
         // A pointer can refer to different local variables, unlike the stack
         // pointer itself.
-        const auto *stackPointer = getArmStackPointer();
+        const auto *stackPointer = armStackPointer_;
         const bool isPointer = stackPointer && memoryLocation.domain() != stackPointer->memoryLocation().domain();
         boost::optional<SignedConstantValue> offset;
 
@@ -1175,7 +1175,7 @@ void DataflowAnalyzer::handleEscape(const Term *term, const MemoryLocation &memo
 
     // A register pushed only in order to allocate the variable does not
     // initialize it.
-    if (const auto *stackPointer = getArmStackPointer()) {
+    if (const auto *stackPointer = armStackPointer_) {
         auto isAllocation = [&](const MemoryLocation &location, const Term *definition) {
             return location.domain() == MemoryDomain::STACK && location.addr() == begin && definition->isWrite() &&
                    isRegisterSave(definition, stackPointer->memoryLocation(), dataflow());

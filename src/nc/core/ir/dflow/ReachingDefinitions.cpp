@@ -56,37 +56,39 @@ void ReachingDefinitions::addDefinition(const MemoryLocation &mloc, const Term *
 void ReachingDefinitions::killDefinitions(const MemoryLocation &mloc) {
     assert(mloc);
 
-    if (chunks_.empty()) {
-        return;
-    }
+    // The chunks are sorted and do not overlap.
+    auto first = std::lower_bound(chunks_.begin(), chunks_.end(), mloc,
+        [](const Chunk &a, const MemoryLocation &b) -> bool {
+            return a.location().domain() < b.domain() ||
+                   (a.location().domain() == b.domain() && a.location().endAddr() <= b.addr());
+        });
+    auto last = first;
+    while (last != chunks_.end() && mloc.overlaps(last->location())) ++last;
+    if (first == last) return;
 
-    std::vector<Chunk> result;
-    result.reserve(chunks_.size() + 1);
+    const auto begin = first->location().addr();
+    const auto end = std::prev(last)->location().endAddr();
+    const MemoryLocation tail = mloc.endAddr() < end ?
+        MemoryLocation(mloc.domain(), mloc.endAddr(), end - mloc.endAddr()) : MemoryLocation();
 
-    foreach (auto &chunk, chunks_) {
-        if (!mloc.overlaps(chunk.location())) {
-            result.push_back(std::move(chunk));
-        } else {
-            if (chunk.location().addr() < mloc.addr()) {
-                if (mloc.endAddr() < chunk.location().endAddr()) {
-                    result.push_back(Chunk(
-                        MemoryLocation(mloc.domain(), chunk.location().addr(), mloc.addr() - chunk.location().addr()),
-                        chunk.definitions()));
-                } else {
-                    result.push_back(Chunk(
-                        MemoryLocation(mloc.domain(), chunk.location().addr(), mloc.addr() - chunk.location().addr()),
-                        std::move(chunk.definitions())));
-                }
-            }
-            if (mloc.endAddr() < chunk.location().endAddr()) {
-                result.push_back(Chunk(
-                    MemoryLocation(mloc.domain(), mloc.endAddr(), chunk.location().endAddr() - mloc.endAddr()),
-                    std::move(chunk.definitions())));
-            }
+    if (begin < mloc.addr()) {
+        const MemoryLocation head(mloc.domain(), begin, mloc.addr() - begin);
+        if (tail && std::next(first) == last) {
+            // The new definition is in the middle of the old one.
+            Chunk rest(tail, first->definitions());
+            *first = Chunk(head, std::move(first->definitions()));
+            chunks_.insert(last, std::move(rest));
+            selfTest();
+            return;
         }
+        *first = Chunk(head, std::move(first->definitions()));
+        ++first;
     }
-
-    chunks_ = std::move(result);
+    if (tail) {
+        --last;
+        *last = Chunk(tail, std::move(last->definitions()));
+    }
+    chunks_.erase(first, last);
 
     selfTest();
 }

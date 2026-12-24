@@ -90,6 +90,7 @@ class DataflowAnalyzer {
     };
 
     Widening widening_; ///< Current widening mode.
+    const arch::Register *armStackPointer_; ///< Stack pointer if the architecture is ARM or AArch64. Can be nullptr.
     bool valuesChanged_; ///< Whether an abstract value changed in the current iteration.
 
 public:
@@ -105,7 +106,8 @@ public:
     DataflowAnalyzer(Dataflow &dataflow, const arch::Architecture *architecture,
         const CancellationToken &canceled, const LogToken &log, const image::Image *image = nullptr):
         dataflow_(dataflow), architecture_(architecture), canceled_(canceled), log_(log), image_(image),
-        entry_(nullptr), entryValues_(0), widening_(Widening::NONE), valuesChanged_(false)
+        entry_(nullptr), entryValues_(0), widening_(Widening::NONE), armStackPointer_(findArmStackPointer()),
+        valuesChanged_(false)
     {
         assert(architecture != nullptr);
     }
@@ -163,7 +165,7 @@ private:
      * \return Pointer to the stack pointer register, if the architecture is a flavor
      *         of ARM, nullptr otherwise.
      */
-    const arch::Register *getArmStackPointer() const;
+    const arch::Register *findArmStackPointer() const;
 
 public:
 

@@ -55,6 +55,7 @@ Assignment::Assignment(std::unique_ptr<Term> left, std::unique_ptr<Term> right):
     assert(left_->size() == right_->size());
 
     left_->setStatement(this);
+    left_->setAccessType(Term::WRITE);
     right_->setStatement(this);
 }
 
@@ -72,6 +73,7 @@ Touch::Touch(std::unique_ptr<Term> term, Term::AccessType accessType):
     assert(term_);
 
     term_->setStatement(this);
+    term_->setAccessType(accessType);
 }
 
 std::unique_ptr<Statement> Touch::doClone() const {

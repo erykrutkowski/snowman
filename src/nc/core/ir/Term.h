@@ -83,6 +83,7 @@ public:
 
 private:
     const Statement *statement_; ///< Statement that this term belongs to.
+    AccessType accessType_; ///< How the statement uses this term.
     SmallBitSize size_; ///< Size of this term's value in bits.
     std::uint64_t serial_; ///< Position in the order of creation.
 
@@ -94,7 +95,7 @@ public:
      * \param[in] size Size of this term's value in bits.
      */
     Term(int kind, SmallBitSize size):
-        kind_(kind), statement_(nullptr), size_(size), serial_(nextSerial())
+        kind_(kind), statement_(nullptr), accessType_(READ), size_(size), serial_(nextSerial())
     {
         assert(size != 0);
     }
@@ -128,7 +129,17 @@ public:
     /**
      * \return Term's access type.
      */
-    AccessType accessType() const;
+    AccessType accessType() const {
+        assert(statement() && "Each term must belong to a statement.");
+        return accessType_;
+    }
+
+    /**
+     * Sets the access type. Only the constructors of statements call this.
+     *
+     * \param[in] accessType Access type of the term, but not of its children.
+     */
+    void setAccessType(AccessType accessType) { accessType_ = accessType; }
 
     /**
      * \return True if term is used for reading, false otherwise.
