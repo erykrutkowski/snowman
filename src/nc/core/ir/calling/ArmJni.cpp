@@ -122,6 +122,44 @@ MemoryLocation ArmJni::getReturnValueLocation(const Convention &convention, QCha
     return groups.front().front().resized(wide || (a64 && (kind == 'L' || kind == 'M')) ? 64 : 32);
 }
 
+bool ArmJni::getLayout(const Convention &convention, const QString &kinds, std::vector<MemoryLocation> &result) {
+    const auto &groups = convention.argumentGroups();
+    if (groups.empty() || groups.front().empty()) return false;
+    const auto &general = groups.front();
+    const bool a64 = general.front().size() == 64;
+    if (a64 && groups.size() < 2) return false;
+
+    std::size_t integer = 0, vector = 0;
+    BitAddr stack = convention.firstArgumentOffset();
+    foreach (auto kind, kinds) {
+        const bool floating = kind == 'F' || kind == 'D';
+        const bool wide = kind == 'J' || kind == 'D';
+        const BitSize size = wide || (a64 && (kind == 'L' || kind == 'M')) ? 64 : 32;
+        if (a64 && floating && vector < groups[1].size()) {
+            result.push_back(groups[1][vector++].resized(size));
+        } else if (a64 && !floating && integer < general.size()) {
+            result.push_back(general[integer++].resized(size));
+        } else if (a64) {
+            result.push_back(MemoryLocation(MemoryDomain::STACK, stack, size));
+            stack += 64;
+        } else {
+            // Wide arguments take an even pair. After the first argument
+            // on the stack, the remaining registers stay unused.
+            if (wide && integer % 2) ++integer;
+            if (integer + wide < general.size()) {
+                result.push_back(general[integer].resized(size));
+                integer += 1 + wide;
+            } else {
+                integer = general.size();
+                if (wide && stack % 64) stack += 32;
+                result.push_back(MemoryLocation(MemoryDomain::STACK, stack, size));
+                stack += size;
+            }
+        }
+    }
+    return true;
+}
+
 boost::optional<ArmJni> ArmJni::parse(const image::Symbol *symbol) {
     if (symbol->type() != image::SymbolType::FUNCTION || !symbol->value() ||
         !symbol->section() || !symbol->section()->isExecutable() ||

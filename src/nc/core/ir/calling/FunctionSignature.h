@@ -42,6 +42,7 @@ namespace calling {
  */
 class FunctionSignature {
     std::vector<std::shared_ptr<const Term>> arguments_; ///< Terms representing the arguments.
+    QString kinds_; ///< Kinds of the return value and the first arguments, if a prototype is known.
     std::vector<std::size_t> floatArguments_; ///< Positions confirmed by a parameter descriptor.
     bool variadic_; ///< True if the function is variadic.
     std::shared_ptr<const Term> returnValue_; ///< Term representing the return value.
@@ -76,6 +77,13 @@ public:
      * \param value Flag whether the function is variadic.
      */
     void setVariadic(bool value = true) { variadic_ = value; }
+
+    /**
+     * \return Letters of LibraryFunctions for the return value and for the
+     *         first arguments. Empty if the prototype is unknown.
+     */
+    const QString &kinds() const { return kinds_; }
+    void setKinds(const QString &kinds) { kinds_ = kinds; }
 
     /**
      * \return Pointer to the term containing the return value. Can be nullptr.

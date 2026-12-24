@@ -39,6 +39,7 @@
 #include <nc/core/ir/calling/CallHook.h>
 #include <nc/core/ir/calling/EntryHook.h>
 #include <nc/core/ir/calling/Hooks.h>
+#include <nc/core/ir/calling/LibraryFunctions.h>
 #include <nc/core/ir/calling/ReturnHook.h>
 #include <nc/core/ir/calling/Signatures.h>
 #include <nc/core/ir/dflow/Dataflows.h>
@@ -210,6 +211,30 @@ void TypeAnalyzer::uniteVariableTypes() {
     }
 }
 
+namespace {
+
+void setKind(Type *type, QChar kind) {
+    typedef calling::LibraryFunctions Functions;
+    switch (kind.toLatin1()) {
+        case Functions::INT: case Functions::LONG: case Functions::LONG_LONG:
+            type->makeInteger();
+            type->makeSigned();
+            break;
+        case Functions::UNSIGNED: case Functions::SIZE: case Functions::UNSIGNED_LONG_LONG:
+            type->makeInteger();
+            type->makeUnsigned();
+            break;
+        case Functions::POINTER:
+            type->makePointer();
+            break;
+        case Functions::FLOAT: case Functions::DOUBLE:
+            type->makeFloat();
+            break;
+    }
+}
+
+} // anonymous namespace
+
 void TypeAnalyzer::uniteArgumentTypes() {
     foreach (auto function, functions_.list()) {
         const auto &dataflow = *dataflows_.at(function);
@@ -230,10 +255,24 @@ void TypeAnalyzer::uniteArgumentTypes() {
                 if (auto call = statement->asCall()) {
                     if (auto callHook = hooks_.getCallHook(call)) {
                         if (auto signature = signatures_.getSignature(call)) {
+                            // The calls of a library function have nothing in common:
+                            // memcpy() and free() accept all kinds of pointers.
+                            const auto &kinds = signature->kinds();
+                            int index = 0;
                             foreach (const auto &term, signature->arguments()) {
-                                types_.getType(term.get())->unionSet(types_.getType(callHook->getArgumentTerm(term.get())));
+                                auto argument = callHook->getArgumentTerm(term.get());
+                                if (++index < kinds.size() && kinds[index] != calling::LibraryFunctions::UNKNOWN) {
+                                    setKind(types_.getType(term.get()), kinds[index]);
+                                    setKind(types_.getType(argument), kinds[index]);
+                                } else {
+                                    types_.getType(term.get())->unionSet(types_.getType(argument));
+                                }
                             }
-                            if (auto returnValue = signature->returnValue().get()) {
+                            auto returnValue = signature->returnValue().get();
+                            if (returnValue && !kinds.isEmpty() && kinds[0] != calling::LibraryFunctions::UNKNOWN) {
+                                setKind(types_.getType(returnValue), kinds[0]);
+                                setKind(types_.getType(callHook->getReturnValueTerm(returnValue)), kinds[0]);
+                            } else if (returnValue) {
                                 types_.getType(returnValue)->unionSet(types_.getType(callHook->getReturnValueTerm(returnValue)));
                             }
                         }
@@ -242,7 +281,12 @@ void TypeAnalyzer::uniteArgumentTypes() {
                     if (dflow::isReturn(jump, dataflow)) {
                         if (auto returnHook = hooks_.getReturnHook(jump)) {
                             if (auto signature = signatures_.getSignature(function)) {
-                                if (auto returnValue = signature->returnValue().get()) {
+                                const auto &kinds = signature->kinds();
+                                const auto *returnValue = signature->returnValue().get();
+                                if (returnValue && !kinds.isEmpty() && kinds[0] != calling::LibraryFunctions::UNKNOWN) {
+                                    setKind(types_.getType(returnValue), kinds[0]);
+                                    setKind(types_.getType(returnHook->getReturnValueTerm(returnValue)), kinds[0]);
+                                } else if (returnValue) {
                                     types_.getType(returnValue)->unionSet(types_.getType(returnHook->getReturnValueTerm(returnValue)));
                                 }
                             }

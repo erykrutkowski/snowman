@@ -168,6 +168,8 @@ std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation
                 const auto pair = argumentLocation.resized(2 * argumentLocation.size());
                 if (isArgumentPair(pair) && pair.covers(argumentLocations[i + 1]) && nc::contains(arguments, pair) &&
                     (hole.empty() || nc::contains(proven, pair))) {
+                    // An odd register is skipped to align the pair.
+                    if (hole.size() == 1 && i % 2 == 0) hole.clear();
                     result.insert(result.end(), hole.begin(), hole.end());
                     hole.clear();
                     result.push_back(pair);
@@ -193,6 +195,14 @@ std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation
         }
         if (!hole.empty()) groupIsFilled = false;
 
+        // The last register is skipped when a pair does not fit any more.
+        if (!argumentPairs_.empty() && hole.size() == 1 && hole.front() == argumentLocations.back()) {
+            foreach (const auto &location, arguments) {
+                if (location.domain() == MemoryDomain::STACK && location.addr() == firstArgumentOffset() &&
+                    location.size() == 2 * argumentAlignment()) groupIsFilled = true;
+            }
+        }
+
         someGroupIsFilled = someGroupIsFilled || groupIsFilled;
     }
 
@@ -211,6 +221,10 @@ std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation
             BitAddr nextArgumentOffset = firstArgumentOffset();
 
             foreach (const auto &memoryLocation, arguments) {
+                if (!argumentPairs_.empty() && memoryLocation.size() == 2 * argumentAlignment() &&
+                    memoryLocation.addr() % memoryLocation.size() == 0) {
+                    nextArgumentOffset = roundUp(nextArgumentOffset, memoryLocation.size());
+                }
                 if (nextArgumentOffset <= memoryLocation.addr() &&
                     memoryLocation.addr() < nextArgumentOffset + argumentAlignment())
                 {
