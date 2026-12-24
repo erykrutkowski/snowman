@@ -1516,7 +1516,7 @@ public:
         } else if ((word & 0x1f000000) == 0x10000000) {
             const auto delta = signedField((((word >> 5) & 0x7ffff) << 2) | ((word >> 29) & 3), 21);
             const auto target = word >> 31 ? (pc & ~Bits(4095)) + delta * 4096 : pc + delta;
-            write(rd, constant(target, 64));
+            write(rd, term(std::make_unique<core::ir::Constant>(SizedValue(64, target), true)));
         } else if ((word & 0x1f800000) == 0x12800000) {
             // MOVZ, MOVN and MOVK. MOVK replaces exactly one halfword.
             const unsigned op = (word >> 29) & 3;

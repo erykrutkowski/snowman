@@ -42,14 +42,23 @@ namespace ir {
  */
 class Constant: public Term {
     ConstantValue value_; ///< Value of the constant.
+    bool address_; ///< Whether the instruction computes an address.
 
 public:
     /**
      * Class constructor.
      *
-     * \param[in] value Value of the constant.
+     * \param[in] value   Value of the constant.
+     * \param[in] address Whether the constant is an address for sure, e.g.
+     *                    because it is relative to the program counter.
      */
-    Constant(const SizedValue &value): Term(INT_CONST, value.size()), value_(value.value()) {}
+    Constant(const SizedValue &value, bool address = false):
+        Term(INT_CONST, value.size()), value_(value.value()), address_(address) {}
+
+    /**
+     * \return True if the constant is an address for sure.
+     */
+    bool isAddress() const { return address_; }
 
     /**
      * \return Value of the constant.

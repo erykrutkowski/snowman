@@ -1662,7 +1662,10 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
         return std::make_unique<likec::IntegerConstant>(value, tree().makeIntegerType(value.size(), type->isUnsigned()));
     }
 
-    if (auto address = parent().makeKnownAddress(value.value(), type->isPointer() || !type->isInteger())) return address;
+    // Any number below the size of the program looks like an address.
+    if (parent().image().platform().architecture()->name() != QLatin1String("aarch64") || dflow::mayBeAddress(term, dataflow_)) {
+        if (auto address = parent().makeKnownAddress(value.value(), type->isPointer() || !type->isInteger())) return address;
+    }
 
 #ifdef NC_PREFER_GLOBAL_VARIABLES_TO_CONSTANTS
     if (type->pointee() && type->pointee()->size()) {

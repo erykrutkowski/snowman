@@ -41,6 +41,7 @@
 #include <nc/core/ir/calling/Hooks.h>
 #include <nc/core/ir/calling/Signatures.h>
 #include <nc/core/ir/dflow/Dataflows.h>
+#include <nc/core/ir/dflow/Utils.h>
 #include <nc/core/ir/dflow/Value.h>
 #include <nc/core/ir/types/Type.h>
 #include <nc/core/ir/types/Types.h>
@@ -301,14 +302,18 @@ std::unique_ptr<likec::Expression> CodeGenerator::makeKnownAddress(ConstantValue
 
 const std::set<ByteAddr> &CodeGenerator::dataAddresses() {
     if (dataAddresses_.empty()) {
+        const bool isAArch64 = image().platform().architecture()->name() == QLatin1String("aarch64");
         // The address of a page is only a part of an address.
         const ByteAddr pageMask = 0xfff;
         foreach (const auto &functionAndDataflow, dataflows()) {
             foreach (const auto &termAndValue, functionAndDataflow.second->term2value()) {
                 const auto &value = termAndValue.second->abstractValue();
-                if (value.size() != tree().pointerSize() || !value.isConcrete()) continue;
+                const auto *term = termAndValue.first;
+                if (value.size() != tree().pointerSize() || !value.isConcrete() || !(term->isRead() || term->isWrite())) continue;
                 const auto address = static_cast<ByteAddr>(value.asConcrete().value());
-                if (address & pageMask) dataAddresses_.insert(address);
+                if (!(address & pageMask) || dataAddresses_.count(address) || !image().getSectionContainingAddress(address) ||
+                    (isAArch64 && !dflow::mayBeAddress(term, *functionAndDataflow.second))) continue;
+                dataAddresses_.insert(address);
             }
         }
         foreach (const auto *symbol, image().symbols()) {

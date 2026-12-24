@@ -117,6 +117,57 @@ bool isRegisterSave(const Term *write, const MemoryLocation &stackPointer, const
     return false;
 }
 
+namespace {
+
+/**
+ * Checks where a known value comes from.
+ *
+ * \param certain Whether the origin must be an address for sure.
+ */
+bool hasAddress(const Term *term, const Dataflow &dataflow, bool certain, int depth) {
+    if (depth > 4) return !certain;
+    term = getFirstCopy(term, dataflow);
+    if (const auto *constant = term->asConstant()) return constant->isAddress();
+    if (const auto *binary = term->asBinaryOperator()) {
+        switch (binary->operatorKind()) {
+            case BinaryOperator::ADD:
+                return hasAddress(binary->left(), dataflow, certain, depth + 1) ||
+                       hasAddress(binary->right(), dataflow, certain, depth + 1);
+            case BinaryOperator::SUB:
+                return hasAddress(binary->left(), dataflow, certain, depth + 1);
+            case BinaryOperator::OR:
+                // MOVZ and MOVK can build an absolute address.
+                return !certain && binary->size() == 64;
+            default:
+                return false;
+        }
+    }
+    if (const auto *unary = term->asUnaryOperator()) {
+        return unary->operatorKind() == UnaryOperator::TRUNCATE && hasAddress(unary->operand(), dataflow, certain, depth + 1);
+    }
+    if (term->isRead() && term->asMemoryLocationAccess()) {
+        const auto &chunks = dataflow.getDefinitions(term).chunks();
+        if (chunks.size() == 1 && chunks.front().location() == dataflow.getMemoryLocation(term)) {
+            foreach (const auto *definition, chunks.front().definitions()) {
+                const bool result = definition->source() ? hasAddress(definition->source(), dataflow, certain, depth + 1) : !certain;
+                if (result != certain) return result;
+            }
+            return certain;
+        }
+    }
+    return !certain;
+}
+
+} // anonymous namespace
+
+bool isAddress(const Term *term, const Dataflow &dataflow) {
+    return hasAddress(term, dataflow, true, 0);
+}
+
+bool mayBeAddress(const Term *term, const Dataflow &dataflow) {
+    return hasAddress(term, dataflow, false, 0);
+}
+
 bool isCleared(const Term *definition) {
     if (!definition->isWrite() || !definition->source()) return false;
     const auto *intrinsic = definition->source()->asIntrinsic();

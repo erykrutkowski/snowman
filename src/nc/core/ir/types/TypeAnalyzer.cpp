@@ -533,13 +533,14 @@ void TypeAnalyzer::analyze(const BinaryOperator *binary) {
                     } else if (rightValue->isProduct()) {
                         leftType->makePointer();
                     } else if (leftValue->abstractValue().isConcrete()) {
-                        if (leftValue->abstractValue().asConcrete().value() < 4096) {
+                        // Small numbers, also negative ones, are offsets.
+                        if (leftValue->abstractValue().asConcrete().absoluteValue() < 4096 && !dflow::isAddress(binary->left(), dataflow)) {
                             leftType->makeInteger();
                         } else {
                             leftType->makePointer();
                         }
                     } else if (rightValue->abstractValue().isConcrete()) {
-                        if (rightValue->abstractValue().asConcrete().value() < 4096) {
+                        if (rightValue->abstractValue().asConcrete().absoluteValue() < 4096 && !dflow::isAddress(binary->right(), dataflow)) {
                             rightType->makeInteger();
                         } else {
                             rightType->makePointer();

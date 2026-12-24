@@ -35,7 +35,7 @@ namespace core {
 namespace ir {
 
 std::unique_ptr<Term> Constant::doClone() const {
-    return std::make_unique<Constant>(value());
+    return std::make_unique<Constant>(value(), isAddress());
 }
 
 void Constant::doCallOnChildren(const std::function<void(Term *)> &) {}
