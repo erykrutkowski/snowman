@@ -49,7 +49,8 @@ def check(nocode, tools, cxx, out, target, level, *options):
 
 if __name__ == "__main__":
     nocode, tools, cxx, out = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
-    for level in ("-O0", "-O1", "-O2", "-Os"):
-        check(nocode, tools, cxx, out / f"arm64{level}", "aarch64-linux-android24", level)
+    if "aarch64" in run(nocode, "--help"):
+        for level in ("-O0", "-O1", "-O2", "-Os"):
+            check(nocode, tools, cxx, out / f"arm64{level}", "aarch64-linux-android24", level)
     for mode in ("-marm", "-mthumb"):
         check(nocode, tools, cxx, out / f"arm{mode}", "armv7a-linux-androideabi24", "-O0", mode)

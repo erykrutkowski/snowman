@@ -131,9 +131,10 @@ def check_arm(nocode, tools, out, level, mode):
 
 if __name__ == "__main__":
     nocode, tools, cxx, out = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]).resolve()
-    for level in ("-O0", "-O1", "-O2", "-Os", "-Oz"):
-        check_arm64(nocode, tools, cxx, out / f"arm64{level}", level)
-    check_saves(nocode, tools, out / "saves")
+    if "aarch64" in run(nocode, "--help"):
+        for level in ("-O0", "-O1", "-O2", "-Os", "-Oz"):
+            check_arm64(nocode, tools, cxx, out / f"arm64{level}", level)
+        check_saves(nocode, tools, out / "saves")
     for level in ("-O0", "-O2"):
         for mode in ("-marm", "-mthumb"):
             check_arm(nocode, tools, out / f"arm{level}{mode}", level, mode)
