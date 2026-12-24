@@ -154,8 +154,9 @@ def check(nocode, expected, path):
         for first, result in ((0xe0a00001, 2), (0xe0b00001, 1)):
             text = arm32(0xe3a00000, 0xe3a01000, 0xe3500000, first, 0xe0a00001)
             assert f"return {result};" in text, text
-        # A shifted carry input must stay explicit until the full shifter is modeled.
-        assert "adc r0, r0, r1, lsl #1" in arm32(0xe0a00081)
+        # CMP R0,#0 always sets C, so this computes 1 + (20 << 1) + 1.
+        text = arm32(0xe3a00000, 0xe3a01014, 0xe3500000, 0xe3a00001, 0xe0a00081)
+        assert "return 42;" in text and "__asm__" not in text, text
         for words, result in (
                 ((0xe3a0002c, 0xe3a01cfe, 0xe6a00471), "42"),
                 ((0xe3a00c01, 0xe3a01802, 0xe6f00871), "0x102"),

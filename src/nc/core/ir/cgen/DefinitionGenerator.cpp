@@ -1311,6 +1311,9 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const I
                 a64 ? "3:3:13:0:2" : "cp15:0:c13:c0:3")));
             return call;
         }
+        case Intrinsic::ARM_EXCLUSIVE_FAILED:
+            return makeIntrinsicCall(QLatin1String("__exclusive_store_failed"),
+                                     tree().makeIntegerType(intrinsic->size(), true));
         case Intrinsic::UNDEFINED:
             return makeIntrinsicCall(
                 QLatin1String("__undefined"),
@@ -1623,7 +1626,8 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
             sourceSubstitute = source;
         }
         if (sourceSubstitute->asIntrinsic() &&
-            sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID) return false;
+            (sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID ||
+             sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_EXCLUSIVE_FAILED)) return false;
         if (sourceSubstitute->kind() == Term::UNARY_OPERATOR || sourceSubstitute->kind() == Term::BINARY_OPERATOR) {
             /* We do not want to substitute complex expressions multiple times. */
             return false;
@@ -1653,7 +1657,8 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
         case Term::INT_CONST:
             return true;
         case Term::INTRINSIC: {
-            if (term->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID) {
+            if (term->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID ||
+                term->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_EXCLUSIVE_FAILED) {
                 // A call or an opaque system instruction can change the register.
                 return allOfStatementsBetween(term->statement(), destination, *cfg_,
                     [](const Statement *s) {

@@ -1,0 +1,151 @@
+"""Compare recovered ARM code with reference results from an independent emulator.
+
+The assembly fixtures are local and trusted. The golden checksums were produced
+by QEMU. Pass --qemu=DIR to run the fixtures again and check those checksums.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import re
+import resource
+import subprocess
+import sys
+
+from corpus import command, FIXTURES
+from images import run
+
+if not __debug__:
+    raise RuntimeError("The test suite requires Python assertions. Remove -O and PYTHONOPTIMIZE.")
+
+MODES = {
+    "arm": ("arm32_semantics.S", ["--target=armv7a-linux-androideabi24", "-marm"], "qemu-arm"),
+    "thumb": ("arm32_semantics.S", ["--target=armv7a-linux-androideabi24", "-mthumb"], "qemu-arm"),
+    "arm64": ("arm64_semantics.S", ["--target=aarch64-linux-android24"], "qemu-aarch64"),
+}
+PRELUDE = """
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <type_traits>
+using int1_t = bool;
+using uint1_t = bool;
+using int128_t = __int128_t;
+using uint128_t = __uint128_t;
+// Fail every third attempt, so a lost retry loop changes the result.
+static int attempts;
+static void *__zero_stack_offset() { return &attempts; }
+template<class T> static T __builtin_bitreverse(T value) {
+    T result = 0;
+    for (unsigned i = 0; i < sizeof(T) * 8; ++i) result |= (value >> i & 1) << (sizeof(T) * 8 - 1 - i);
+    return result;
+}
+#if !__has_builtin(__builtin_bitreverse64)
+#define __builtin_bitreverse32 __builtin_bitreverse<uint32_t>
+#define __builtin_bitreverse64 __builtin_bitreverse<uint64_t>
+#endif
+static bool __exclusive_store_failed() { return ++attempts % 3 == 0; }
+"""
+
+
+def names(tools, source, flags):
+    text = subprocess.run([tools / "clang", *flags, "-E", "-P", source], check=True, timeout=60,
+                          stdout=subprocess.PIPE, encoding="utf-8").stdout
+    macros = {m[1]: m[2] for m in re.finditer(r"^\.macro (\w+)[^\n]*\n(.*?)^\.endm", text, re.M | re.S)}
+    text = re.sub(r"^\.macro .*?^\.endm", "", text, flags=re.M | re.S)
+    result = []
+    for line in text.splitlines():
+        found = re.match(r"(\w+) (\w+)", line)
+        if found and (found[1] == "begin" or "begin \\name" in macros.get(found[1], "")):
+            result.append(found[2])
+    return result
+
+
+def adapter(name, text, a64):
+    """Call a recovered function with the registers named by its parameters."""
+    found = re.search(rf"^(\w+) {name}\(([^)]*)\) \{{", text, re.M)
+    assert found, (name, "was not recovered")
+    # The fixtures use a contiguous prefix of the argument registers. In
+    # AAPCS32 a 64-bit value starts in an even register.
+    arguments, index = [], 0
+    for parameter in filter(None, found[2].split(", ")):
+        kind = parameter.rsplit(None, 1)[0]
+        wide = not a64 and "64" in kind
+        index += index & wide
+        assert index + wide < 4, (name, found[2])
+        value = f"(uint64_t({'abcd'[index + 1]}) << 32 | {'abcd'[index]})" if wide else "abcd"[index]
+        arguments.append(f"({kind})({value})")
+        index += 1 + wide
+    call = f"recovered::{name}({', '.join(arguments)})"
+    if found[1] == "void":
+        call += ", 0"
+    return f"static Word call_{name}(Word a, Word b, Word c, Word d) {{ return ({call}); }}"
+
+
+def execute(binary, *emulator):
+    text = subprocess.run([*emulator, binary], check=True, timeout=60, stdout=subprocess.PIPE, encoding="utf-8").stdout
+    return dict(line.split() for line in text.splitlines())
+
+
+def check(cli, tools, cxx, root, mode, qemu, ubsan, update):
+    fixture, flags, emulator = MODES[mode]
+    a64 = mode == "arm64"
+    source, golden = FIXTURES / fixture, FIXTURES / f"{mode}_semantics.txt"
+    functions = names(tools, source, flags)
+    defines = ["-DTEST_A64"] if a64 else []
+    expected = dict(line.split() for line in golden.read_text(encoding="utf-8").splitlines()) if golden.exists() else {}
+    if qemu:
+        target = root / mode / "target"
+        target.mkdir(parents=True, exist_ok=True)
+        entries = [f'extern "C" Word {name}(Word, Word, Word, Word);' for name in functions]
+        entries += ["static const Entry ENTRIES[] = {", *[f'    {{"{name}", {name}}},' for name in functions], "};"]
+        (target / "entries.inc").write_text("\n".join(entries) + "\n", encoding="utf-8")
+        command(tools / "clang++", *flags, *defines, "-DTEST_TARGET", "-O1", "-static", "-nostdlib",
+                "-ffreestanding", "-fno-stack-protector", "-iquote", target, FIXTURES / "semantics.cpp", source, "-o", target / "reference")
+        reference = execute(target / "reference", Path(qemu) / emulator)
+        if update:
+            golden.write_text("".join(f"{k} {v}\n" for k, v in reference.items()), encoding="utf-8")
+            expected = reference
+        assert reference == expected, {k for k in reference.items() ^ expected.items()}
+    assert list(expected) == functions, set(expected) ^ set(functions)
+
+    # A stripped object has no mapping symbols, so test it separately.
+    host = root / mode / "host"
+    host.mkdir(parents=True, exist_ok=True)
+    command(tools / "clang", *flags, "-c", source, "-o", host / "fixture.o")
+    command(tools / "ld.lld", "-shared", host / "fixture.o", "-o", host / "normal.so")
+    command(tools / "ld.lld", "-shared", "--strip-all", host / "fixture.o", "-o", host / "stripped.so")
+    failures = []
+    for kind in ("normal", "stripped"):
+        text = run(cli, host / (kind + ".so"))
+        # Barriers and hints stay visible. Everything else has C++ semantics.
+        opaque = re.findall(r'__asm__\("([^"]*)"\);', text)
+        assert all(re.match(r"(dmb|dsb|isb|clrex|prfm|yield)\b", code) for code in opaque), (mode, kind, opaque)
+        text = re.sub(r'__asm__\("[^"]*"\);', ";", text)
+        (host / (kind + ".cpp")).write_text(text, encoding="utf-8")
+        body = [PRELUDE, "namespace recovered {", f'#include "{kind}.cpp"', "}"]
+        body += [adapter(name, text, a64) for name in functions]
+        body += ["static const Entry ENTRIES[] = {", *[f'    {{"{name}", call_{name}}},' for name in functions], "};"]
+        (host / "entries.inc").write_text("\n".join(body) + "\n", encoding="utf-8")
+        options = ["-fsanitize=undefined", "-fno-sanitize-recover=all"] if ubsan else []
+        # Registers wrap around. Recovered signed variables do too.
+        command(cxx, "-std=c++20", "-O1", "-w", "-fwrapv", *defines, *options, "-iquote", host,
+                FIXTURES / "semantics.cpp", "-o", host / kind)
+        actual = execute(host / kind)
+        failures += [(kind, name) for name in functions if actual[name] != expected[name]]
+    assert not failures, (mode, failures)
+    print(mode, len(functions), "functions match the reference results", flush=True)
+
+
+if __name__ == "__main__":
+    # A crash is a test failure, not a system crash report. Linux skips a
+    # core dump handler entirely when the limit is one byte.
+    resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+    cli, llvm, cxx, root = sys.argv[1:5]
+    qemu = next((a[7:] for a in sys.argv if a.startswith("--qemu=")), None)
+    chosen = [a[7:] for a in sys.argv if a.startswith("--mode=")]
+    modes = chosen or [m for m in MODES if m != "arm64" or "aarch64" in run(cli, "--help")]
+    with ThreadPoolExecutor(len(modes)) as pool:
+        jobs = [pool.submit(check, cli, Path(llvm), cxx, Path(root).resolve(), mode, qemu,
+                            "--ubsan" in sys.argv, "--update" in sys.argv) for mode in modes]
+        for job in jobs:
+            job.result()

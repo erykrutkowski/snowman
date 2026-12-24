@@ -142,7 +142,9 @@ void IRGenerator::computeJumpTargets(ir::BasicBlock *basicBlock) {
                  * Inline assembly can do unpredictable things.
                  * Therefore, clear the reaching definitions.
                  */
-                definitions.clear();
+                if (!statement->as<ir::InlineAssembly>()->preservesRegisters()) {
+                    definitions.clear();
+                }
                 break;
             }
             case ir::Statement::CALL: {

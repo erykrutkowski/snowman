@@ -235,6 +235,14 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const ReachingDefinition
                     value->makeNotReturnAddress();
                     break;
                 }
+                case Intrinsic::ARM_EXCLUSIVE_FAILED: {
+                    // The status is always zero or one.
+                    value->setAbstractValue(AbstractValue(term->size(), -1, 1));
+                    value->makeNotStackOffset();
+                    value->makeNotProduct();
+                    value->makeNotReturnAddress();
+                    break;
+                }
                 case Intrinsic::ZERO_STACK_OFFSET: {
                     value->setAbstractValue(AbstractValue(term->size(), -1, -1));
                     value->makeStackOffset(0);
