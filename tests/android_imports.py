@@ -67,6 +67,10 @@ def check(nocode, tools, directory, mode, flags):
         _, apply = body(text, "apply")
         assert "goto" not in apply and re.search(r"\((?:\w+<\w+>\()*[rwx][01]", apply), (mode, layout, apply)
 
+        # A pointer to a function has its name in both instruction sets.
+        _, install = body(text, "install")
+        assert re.search(r"\bset_handler\((?:\w+<[\w *]+>\()*report\)", install), (mode, layout, install)
+
         # All cases of the table belong to the function.
         _, choose = body(text, "choose")
         cases = re.findall(r"^    case \d+:", choose, re.M)

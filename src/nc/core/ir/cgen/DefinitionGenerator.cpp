@@ -1380,7 +1380,11 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
 #ifdef NC_PREFER_FUNCTIONS_TO_CONSTANTS
     if (auto section = parent().image().getSectionContainingAddress(value.value())) {
         if (section->isCode()) {
-            if (auto functionDeclaration = parent().makeFunctionDeclaration(value.value())) {
+            // Bit 0 of a pointer to an ARM function selects Thumb state.
+            auto address = static_cast<ByteAddr>(value.value());
+            auto end = section->endAddr();
+            if ((address & 1) && section->codeMode(address - 1, end) == image::CodeMode::Thumb) --address;
+            if (auto functionDeclaration = parent().makeFunctionDeclaration(address)) {
                 return std::make_unique<likec::FunctionIdentifier>(functionDeclaration);
             }
         }

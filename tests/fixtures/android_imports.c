@@ -94,3 +94,9 @@ int dispatch(struct ops *ops, int x) {
 int apply(int (*function)(int), int x) {
     return function(x);
 }
+
+/* A pointer to a Thumb function is an odd number. */
+void set_handler(void (*handler)(int));
+void install(void) {
+    set_handler(report);
+}
