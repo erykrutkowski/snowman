@@ -694,7 +694,7 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
         auto constant = node->operand()->as<IntegerConstant>();
         if (constant && constant->type()->size() == target->size()) {
             auto result = std::make_unique<IntegerConstant>(constant->value(), target);
-            result->setTerm(constant->term());
+            if (constant->term()) result->setTerm(constant->term());
             if (target->isSigned()) result->spellSign();
             // Narrow operands are promoted to int, like the literal itself.
             if (target->size() < typeCalculator_.tree().intSize() || typeCalculator_.getType(result.get()) == target) {
