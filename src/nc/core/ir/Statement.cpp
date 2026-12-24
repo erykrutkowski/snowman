@@ -28,11 +28,11 @@ namespace nc {
 namespace core {
 namespace ir {
 
-std::unique_ptr<Statement> Statement::clone() const {
+std::unique_ptr<Statement> Statement::clone(const arch::Instruction *instruction) const {
     auto result = doClone();
 
-    if (instruction()) {
-        result->setInstruction(instruction());
+    if (instruction) {
+        result->setInstruction(instruction);
     }
 
     return result;

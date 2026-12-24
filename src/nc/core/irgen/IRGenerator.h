@@ -170,6 +170,22 @@ private:
     bool isIndirectTailCall(const ir::BasicBlock *basicBlock) const;
 
     /**
+     * Copies code that a compiler moved out of several functions back to the
+     * places it came from. LLVM does this for AArch64 at -Oz. Such code uses
+     * the registers and the stack frame of its callers directly, so a call
+     * following the usual convention would lose its effects.
+     */
+    void inlineOutlinedCode();
+
+    /**
+     * \param basicBlock Valid pointer to the entry of a called function.
+     *
+     * \return True if the function is a part of its callers: its name says so,
+     *         or the code does something that no other function can do.
+     */
+    bool isOutlinedCode(const ir::BasicBlock *basicBlock) const;
+
+    /**
      * Finds registers that can contain a return address on ARM32: those that
      * the program sets from LR or from the stack.
      */

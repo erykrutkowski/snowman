@@ -135,7 +135,16 @@ public:
      *
      * \returns Valid pointer to the clone.
      */
-    std::unique_ptr<Statement> clone() const;
+    std::unique_ptr<Statement> clone() const { return clone(instruction()); }
+
+    /**
+     * Clones the statement for use in the place of another instruction.
+     *
+     * \param instruction Pointer to the instruction of the clone. Can be nullptr.
+     *
+     * \returns Valid pointer to the clone.
+     */
+    std::unique_ptr<Statement> clone(const arch::Instruction *instruction) const;
 
     /* The following functions are defined in Statements.h. */
 
