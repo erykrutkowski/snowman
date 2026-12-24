@@ -233,6 +233,16 @@ public:
     const likec::Type *makeVariableType(const vars::Variable *variable);
 
     /**
+     * The bits of a value can have another type in the function than the
+     * value has in the prototype, e.g. after they were moved between registers.
+     *
+     * \param term Valid pointer to a term representing an argument or a return value.
+     *
+     * \return Valid pointer to the LikeC type of the argument or the return value.
+     */
+    const likec::Type *makePrototypeType(const Term *term);
+
+    /**
      * \param[in] variable Valid pointer to a global variable.
      *
      * \return Valid pointer to corresponding global variable declaration.

@@ -61,6 +61,7 @@ private:
     std::vector<std::vector<MemoryLocation>> argumentGroups_; ///< Groups of locations through which arguments of different kinds can be passed.
     std::vector<MemoryLocation> returnValueLocations_; ///< List of memory locations that can be used for passing return values.
     std::vector<MemoryLocation> returnValueExtensions_; ///< Registers that continue the first return value location.
+    std::vector<MemoryLocation> scratchRegisters_; ///< Registers compilers use for temporary values before the return registers.
     std::vector<MemoryLocation> argumentPairs_; ///< ABI-approved aligned pairs used by a single wide transfer.
 
     bool calleeCleanup_; ///< Callee cleans up arguments.
@@ -90,6 +91,12 @@ public:
      * \return MemoryLocation of stack pointer register.
      */
     const MemoryLocation &stackPointer() const { return stackPointer_; }
+
+    /**
+     * \return Registers that compilers use for temporary values before they
+     *         consider the return registers, in the order of preference.
+     */
+    const std::vector<MemoryLocation> &scratchRegisters() const { return scratchRegisters_; }
 
     /**
      * \return Offset of the first argument in a function's stack frame.
@@ -229,6 +236,13 @@ protected:
      * \param memoryLocation Memory location right after the previous one.
      */
     void addReturnValueExtension(const MemoryLocation &memoryLocation);
+
+    /**
+     * Adds the next register for temporary values.
+     *
+     * \param[in] memoryLocation Valid memory location of the register.
+     */
+    void addScratchRegister(const MemoryLocation &memoryLocation) { scratchRegisters_.push_back(memoryLocation); }
 
     /**
      * Sets whether callee cleans up arguments.

@@ -18,6 +18,7 @@ public:
     ByteOrder getByteOrder(core::ir::Domain) const override { return ByteOrder::LittleEndian; }
     std::unique_ptr<core::arch::Disassembler> createDisassembler() const override;
     std::unique_ptr<core::irgen::InstructionAnalyzer> createInstructionAnalyzer() const override;
+    RegisterClass getRegisterClass(const core::ir::MemoryLocation &memoryLocation) const override;
 };
 
 class Instruction final: public core::arch::CapstoneInstruction<CS_ARCH_ARM64, 4> {

@@ -287,6 +287,16 @@ private:
     BitSize getReturnedSize(const Jump *jump, const MemoryLocation &location);
 
     /**
+     * \param[in] function   Valid pointer to a function.
+     * \param[in] definition Valid pointer to a term that writes to the return register.
+     * \param[in] location   Memory location of the return register.
+     *
+     * \return True if the function prepares its result there. Otherwise, a
+     *         compiler would have used another register, because some are free.
+     */
+    bool isPreparedResult(const Function *function, const Term *definition, const MemoryLocation &location);
+
+    /**
      * \param definition    Write to the register after the first return value location.
      * \param lower         The first return value location.
      * \param dataflow      Dataflow information of the function.

@@ -123,6 +123,22 @@ public:
     virtual bool isGlobalMemory(const ir::MemoryLocation &memoryLocation) const;
 
     /**
+     * What functions pass in a register.
+     */
+    enum RegisterClass {
+        ANY_REGISTER,    ///< Values of any type.
+        INTEGER_REGISTER,///< Integers and pointers only.
+        FLOAT_REGISTER   ///< Floating-point values and vectors only.
+    };
+
+    /**
+     * \param[in] memoryLocation Valid memory location of an argument or a return value.
+     *
+     * \return What functions pass at this location.
+     */
+    virtual RegisterClass getRegisterClass(const ir::MemoryLocation &memoryLocation) const;
+
+    /**
      * \return List of available calling conventions.
      */
     const std::vector<const ir::calling::Convention *> &conventions() const {

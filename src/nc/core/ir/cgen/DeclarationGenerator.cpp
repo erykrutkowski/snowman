@@ -78,7 +78,7 @@ std::unique_ptr<likec::FunctionDeclaration> DeclarationGenerator::createDeclarat
 
 const likec::Type *DeclarationGenerator::makeReturnType() {
     if (signature()->returnValue()) {
-        return parent().makeType(parent().types().getType(signature()->returnValue().get()));
+        return parent().makePrototypeType(signature()->returnValue().get());
     }
     return tree().makeVoidType();
 }
@@ -87,7 +87,7 @@ likec::ArgumentDeclaration *DeclarationGenerator::makeArgumentDeclaration(const 
     auto nameAndComment = parent().nameGenerator().getArgumentName(term, declaration()->arguments().size() + 1);
 
     auto argumentDeclaration = std::make_unique<likec::ArgumentDeclaration>(
-        std::move(nameAndComment.name()), parent().makeType(parent().types().getType(term)));
+        std::move(nameAndComment.name()), parent().makePrototypeType(term));
     argumentDeclaration->setComment(std::move(nameAndComment.comment()));
 
     auto result = argumentDeclaration.get();

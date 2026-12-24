@@ -35,6 +35,7 @@
 #include <nc/core/image/Relocation.h>
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/Functions.h>
+#include <nc/core/ir/Terms.h>
 #include <nc/core/ir/calling/Hooks.h>
 #include <nc/core/ir/calling/Signatures.h>
 #include <nc/core/ir/types/Type.h>
@@ -175,6 +176,24 @@ const likec::Type *CodeGenerator::makeVariableType(const vars::Variable *variabl
     }
 
     return tree().makeIntegerType(variable->memoryLocation().size(), true);
+}
+
+const likec::Type *CodeGenerator::makePrototypeType(const Term *term) {
+    assert(term != nullptr);
+
+    const auto *type = makeType(types().getType(term));
+    const auto *access = term->asMemoryLocationAccess();
+    if (!access || (type->size() != 32 && type->size() != 64)) return type;
+
+    switch (image().platform().architecture()->getRegisterClass(access->memoryLocation())) {
+        case arch::Architecture::INTEGER_REGISTER:
+            return type->isFloat() ? tree().makeIntegerType(type->size(), true) : type;
+        case arch::Architecture::FLOAT_REGISTER:
+            return type->isFloat() ? type : tree().makeFloatType(type->size());
+        case arch::Architecture::ANY_REGISTER:
+            break;
+    }
+    return type;
 }
 
 likec::VariableDeclaration *CodeGenerator::makeGlobalVariableDeclaration(const vars::Variable *variable) {

@@ -267,6 +267,13 @@ private:
     std::unique_ptr<likec::Statement> makeJump(const Jump *jump, const JumpTarget &target, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB);
 
     /**
+     * \param term Valid pointer to a term representing an argument or a return value.
+     *
+     * \return Valid pointer to an expression having the type used in the prototype.
+     */
+    std::unique_ptr<likec::Expression> makePrototypeValue(const Term *term);
+
+    /**
      * Creates a switch statement consisting of jumps only for a jump via a
      * table that is not a part of a switch region.
      *

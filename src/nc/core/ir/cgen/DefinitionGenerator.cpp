@@ -141,7 +141,8 @@ std::unique_ptr<likec::FunctionDefinition> DefinitionGenerator::createDefinition
             auto variable = parent().variables().getVariable(term);
             assert(variable != nullptr && "Each term with a memory location must belong to a variable.");
 
-            if (variable->memoryLocation() == dataflow_.getMemoryLocation(term)) {
+            const auto *type = parent().makeType(parent().types().getType(term));
+            if (variable->memoryLocation() == dataflow_.getMemoryLocation(term) && type == parent().makePrototypeType(term)) {
                 auto &variableDeclaration = variableDeclarations_[variable];
                 assert(!variableDeclaration);
                 variableDeclaration = makeArgumentDeclaration(term);
@@ -151,7 +152,8 @@ std::unique_ptr<likec::FunctionDefinition> DefinitionGenerator::createDefinition
                     std::make_unique<likec::BinaryOperator>(
                         likec::BinaryOperator::ASSIGN,
                         makeVariableAccess(term),
-                        std::make_unique<likec::VariableIdentifier>(variableDeclaration))));
+                        std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type,
+                            std::make_unique<likec::VariableIdentifier>(variableDeclaration)))));
             }
         }
     }
@@ -758,7 +760,7 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::doMakeStatement(const Sta
                 callOperator->setComment(callSignature->comment());
                 if (auto callHook = parent().hooks().getCallHook(call)) {
                     foreach (const auto &argument, callSignature->arguments()) {
-                        callOperator->addArgument(makeExpression(callHook->getArgumentTerm(argument.get())));
+                        callOperator->addArgument(makePrototypeValue(callHook->getArgumentTerm(argument.get())));
                     }
 
                     if (callSignature->returnValue()) {
@@ -822,7 +824,7 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const Jump *jump
             if (signature()->returnValue()) {
                 if (auto returnHook = parent().hooks().getReturnHook(jump)) {
                     return std::make_unique<likec::Return>(
-                        makeExpression(returnHook->getReturnValueTerm(signature()->returnValue().get())));
+                        makePrototypeValue(returnHook->getReturnValueTerm(signature()->returnValue().get())));
                 }
             }
             return std::make_unique<likec::Return>();
@@ -834,6 +836,13 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const Jump *jump
     } else {
         return std::make_unique<likec::Goto>(std::make_unique<likec::String>(QLatin1String("???")));
     }
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makePrototypeValue(const Term *term) {
+    auto value = makeExpression(term);
+    const auto *type = parent().makePrototypeType(term);
+    if (type == parent().makeType(parent().types().getType(term))) return value;
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type, std::move(value));
 }
 
 std::unique_ptr<likec::Statement> DefinitionGenerator::makeSwitch(const JumpTarget &target, const BasicBlock *nextBB,

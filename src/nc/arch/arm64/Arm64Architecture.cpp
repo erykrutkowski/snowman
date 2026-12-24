@@ -157,6 +157,10 @@ public:
         addReturnValueLocation(Registers::x0()->memoryLocation());
         addReturnValueExtension(Registers::x1()->memoryLocation());
         addReturnValueLocation(Registers::d0()->memoryLocation());
+        // The order in which LLVM allocates registers.
+        for (int i = 8; i < 16; ++i) {
+            addScratchRegister(Registers::getRegister(Registers::X0 + i)->memoryLocation());
+        }
         addEnterStatement(std::make_unique<core::ir::Assignment>(
             std::make_unique<core::ir::MemoryLocationAccess>(Registers::x30()->memoryLocation()),
             std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::RETURN_ADDRESS, 64)));
@@ -183,6 +187,15 @@ std::unique_ptr<core::arch::Disassembler> Arm64Architecture::createDisassembler(
 
 std::unique_ptr<core::irgen::InstructionAnalyzer> Arm64Architecture::createInstructionAnalyzer() const {
     return std::make_unique<Analyzer>(this);
+}
+
+core::arch::Architecture::RegisterClass Arm64Architecture::getRegisterClass(const core::ir::MemoryLocation &memoryLocation) const {
+    const auto *reg = registers()->getRegister(memoryLocation);
+    const QString name = reg ? reg->lowercaseName() : QString();
+    if (name.size() < 2 || !name[1].isDigit()) return ANY_REGISTER;
+    if (name[0] == QLatin1Char('x') || name[0] == QLatin1Char('w')) return INTEGER_REGISTER;
+    if (name[0] == QLatin1Char('d') || name[0] == QLatin1Char('s')) return FLOAT_REGISTER;
+    return ANY_REGISTER;
 }
 
 }}} // namespace nc::arch::arm64

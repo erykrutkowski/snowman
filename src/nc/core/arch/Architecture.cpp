@@ -81,6 +81,10 @@ bool Architecture::isGlobalMemory(const ir::MemoryLocation &memoryLocation) cons
     return memoryLocation.domain() == ir::MemoryDomain::MEMORY;
 }
 
+Architecture::RegisterClass Architecture::getRegisterClass(const ir::MemoryLocation &) const {
+    return ANY_REGISTER;
+}
+
 void Architecture::addCallingConvention(std::unique_ptr<ir::calling::Convention> convention) {
     assert(convention != nullptr);
     assert(getCallingConvention(convention->name()) == nullptr &&

@@ -4,6 +4,7 @@
 #include "SignatureAnalyzer.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 
 #include <boost/range/adaptor/map.hpp>
@@ -924,6 +925,64 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUsedReturnValueLocations(const
  * they do, it is the upper half of the result, unless the instruction has
  * another purpose.
  */
+bool SignatureAnalyzer::isPreparedResult(const Function *function, const Term *definition, const MemoryLocation &location) {
+    const auto *convention = hooks_.conventions().getConvention(getCalleeId(function));
+    if (!convention || convention->scratchRegisters().empty() || location != convention->returnValueLocations().front()) return false;
+
+    const auto &dataflow = *dataflows_.at(function);
+    const auto written = [&]() {
+        std::vector<bool> result(convention->scratchRegisters().size());
+        foreach (const auto *basicBlock, function->basicBlocks()) {
+            foreach (const auto *statement, basicBlock->statements()) {
+                const auto *assignment = statement->asAssignment();
+                const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+                if (!access) continue;
+                for (std::size_t i = 0; i < result.size(); ++i) {
+                    if (convention->scratchRegisters()[i].overlaps(access->memoryLocation())) result[i] = true;
+                }
+            }
+        }
+        return result;
+    }();
+    if (!written.front() || std::find(written.begin(), written.end(), false) == written.end()) return false;
+
+    // A value computed from the first argument can stay in its register, and
+    // an argument of a call has to be there.
+    const auto &entryReads = function2entryValues_[function].reads();
+    std::vector<const Term *> definitions(1, definition);
+    for (std::size_t i = 0; i < definitions.size(); ++i) {
+        const auto *statement = definitions[i]->statement();
+        const auto *assignment = statement ? statement->asAssignment() : nullptr;
+        if (!assignment || assignment->left() != definitions[i] || !assignment->instruction()) return false;
+
+        bool derived = false;
+        std::function<void(const Term *)> visit = [&](const Term *term) {
+            const auto &read = dataflow.getMemoryLocation(term);
+            if (read && read.overlaps(location)) {
+                derived = derived || std::any_of(entryReads.begin(), entryReads.end(),
+                    [&](const EntryValues::Read &entryRead) { return entryRead.first == term; });
+                foreach (const auto &chunk, dataflow.getDefinitions(term).chunks()) {
+                    foreach (const Term *other, chunk.definitions()) {
+                        if (!nc::contains(definitions, other)) definitions.push_back(other);
+                    }
+                }
+            }
+            term->callOnChildren(visit);
+        };
+        visit(assignment->right());
+        if (derived) return false;
+    }
+    foreach (const auto *call, nc::find(function2calls_, function)) {
+        const auto &passed = dataflow.getDefinitions(hooks_.getCallHook(call)->snapshotStatement()).projected(location);
+        foreach (const auto &chunk, passed.chunks()) {
+            foreach (const Term *other, chunk.definitions()) {
+                if (nc::contains(definitions, other)) return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool SignatureAnalyzer::isUpperHalf(const Term *definition, const MemoryLocation &lower, const dflow::Dataflow &dataflow,
                                     const dflow::Uses &uses) {
     const auto *assignment = definition->statement() ? definition->statement()->asAssignment() : nullptr;
@@ -1064,6 +1123,7 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
                             break;
                         }
                     }
+                    if (used && isPreparedResult(function, definition, locationAndTerm.first)) used = false;
                     if (!used) {
                         // A single wide transfer to the return register pair
                         // is stronger evidence than independent writes to R0/R1.
