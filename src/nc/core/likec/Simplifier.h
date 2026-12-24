@@ -42,6 +42,7 @@ class While;
  */
 class Simplifier {
     TypeCalculator typeCalculator_;
+    const Type *returnType_; ///< Return type of the current function.
 
 public:
     /**
@@ -74,6 +75,15 @@ private:
      * \return Valid pointer to an expression of the given type with the same bits.
      */
     std::unique_ptr<Expression> makeBitCast(const Type *type, std::unique_ptr<Expression> operand);
+
+    /**
+     * \param type Valid pointer to a type.
+     * \param node Expression. The function takes its parts if it succeeds.
+     *
+     * \return Access to the same memory as an object of the given type, or nullptr
+     *         if the expression is not an access through a converted pointer.
+     */
+    std::unique_ptr<Expression> convertAccess(const Type *type, std::unique_ptr<Expression> &node);
     std::unique_ptr<MemberAccessOperator> simplify(std::unique_ptr<MemberAccessOperator> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<Typecast> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<UnaryOperator> node);
@@ -83,12 +93,49 @@ private:
     std::unique_ptr<DoWhile> simplify(std::unique_ptr<DoWhile> node);
     std::unique_ptr<ExpressionStatement> simplify(std::unique_ptr<ExpressionStatement> node);
     std::unique_ptr<Goto> simplify(std::unique_ptr<Goto> node);
-    std::unique_ptr<If> simplify(std::unique_ptr<If> node);
+    std::unique_ptr<Statement> simplify(std::unique_ptr<If> node);
     std::unique_ptr<LabelStatement> simplify(std::unique_ptr<LabelStatement> node);
     std::unique_ptr<Return> simplify(std::unique_ptr<Return> node);
     std::unique_ptr<While> simplify(std::unique_ptr<While> node);
     std::unique_ptr<Switch> simplify(std::unique_ptr<Switch> node);
     std::unique_ptr<Expression> simplifyBooleanExpression(std::unique_ptr<Expression> node);
+
+    /**
+     * Removes code that nothing can reach, jumps to the statement that follows
+     * anyway, and the nesting after branches that always leave.
+     *
+     * \param node Valid pointer to a statement.
+     *
+     * \return True if something has changed.
+     */
+    bool simplifyFlow(Statement *node);
+    bool simplifyFlow(Block *node);
+
+    /**
+     * Replaces jumps over the following statements by conditions.
+     *
+     * \param statements Statements of a block.
+     *
+     * \return True if something has changed.
+     */
+    bool simplifyJumps(std::vector<std::unique_ptr<Statement>> &statements);
+
+    /**
+     * \param condition Valid pointer to a condition.
+     *
+     * \return Valid pointer to the opposite condition.
+     */
+    std::unique_ptr<Expression> negate(std::unique_ptr<Expression> condition);
+
+    /**
+     * Removes a cast that an implicit conversion to the same type repeats.
+     *
+     * \param type Valid pointer to the type which the expression is converted to.
+     * \param node Valid pointer to the expression.
+     *
+     * \return Valid pointer to the expression.
+     */
+    std::unique_ptr<Expression> removeConversion(const Type *type, std::unique_ptr<Expression> node);
 
     /**
      * Simplifies all the nodes in the given range.

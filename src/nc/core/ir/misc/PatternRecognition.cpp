@@ -27,6 +27,7 @@
 #include <climits>
 #include <utility>
 
+#include <nc/common/Foreach.h>
 #include <nc/core/ir/Jump.h>
 #include <nc/core/ir/Statements.h>
 #include <nc/core/ir/Terms.h>
@@ -377,6 +378,19 @@ BoundsCheck recognizeBoundsCheck(const Jump *jump, const BasicBlock *ifPassed, c
     }
 
     return BoundsCheck();
+}
+
+const BasicBlock *getOnlyTableTarget(const Jump *jump, const dflow::Dataflow &dataflow) {
+    assert(jump != nullptr);
+
+    const auto &target = jump->thenTarget();
+    if (!jump->isUnconditional() || !target.table() || !target.address()) return nullptr;
+    const auto &address = dataflow.getValue(target.address())->abstractValue();
+    if (!address.isConcrete()) return nullptr;
+    foreach (const auto &entry, *target.table()) {
+        if (entry.basicBlock() && static_cast<ConstantValue>(entry.address()) == address.asConcrete().value()) return entry.basicBlock();
+    }
+    return nullptr;
 }
 
 }}}} // namespace nc::core::ir::misc

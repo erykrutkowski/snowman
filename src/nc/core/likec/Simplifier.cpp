@@ -1,13 +1,22 @@
 #include "Simplifier.h"
 
+#include <algorithm>
+#include <iterator>
+#include <vector>
+
+#include <boost/optional.hpp>
+#include <boost/unordered_map.hpp>
+
 #include <nc/common/Foreach.h>
 #include <nc/common/Unreachable.h>
 #include <nc/common/make_unique.h>
 
 #include "BinaryOperator.h"
 #include "CallOperator.h"
+#include "CaseLabel.h"
 #include "CompilationUnit.h"
 #include "Declaration.h"
+#include "DefaultLabel.h"
 #include "DoWhile.h"
 #include "Expression.h"
 #include "ExpressionStatement.h"
@@ -18,6 +27,8 @@
 #include "If.h"
 #include "InitializerList.h"
 #include "IntegerConstant.h"
+#include "LabelDeclaration.h"
+#include "LabelIdentifier.h"
 #include "LabelStatement.h"
 #include "MemberAccessOperator.h"
 #include "Return.h"
@@ -55,7 +66,7 @@ std::unique_ptr<T> as(std::unique_ptr<U> ptr) {
 
 } // anonymous namespace
 
-Simplifier::Simplifier(Tree &tree) : typeCalculator_(tree) {
+Simplifier::Simplifier(Tree &tree) : typeCalculator_(tree), returnType_(nullptr) {
 }
 
 std::unique_ptr<CompilationUnit> Simplifier::simplify(std::unique_ptr<CompilationUnit> node) {
@@ -81,8 +92,244 @@ std::unique_ptr<Declaration> Simplifier::simplify(std::unique_ptr<Declaration> n
     unreachable();
 }
 
+namespace {
+
+/**
+ * \return True if the code after the statement does not run after it.
+ */
+bool leaves(const Statement *node) {
+    switch (node->statementKind()) {
+        case Statement::BREAK:
+        case Statement::CONTINUE:
+        case Statement::GOTO:
+        case Statement::RETURN:
+            return true;
+        case Statement::BLOCK: {
+            const auto &statements = node->as<Block>()->statements();
+            return !statements.empty() && leaves(statements.back());
+        }
+        case Statement::IF: {
+            const auto *branch = node->as<If>();
+            return branch->elseStatement() && leaves(branch->thenStatement()) && leaves(branch->elseStatement());
+        }
+        default:
+            return false;
+    }
+}
+
+/**
+ * Forgets the jumps in code that is about to be removed.
+ */
+void releaseLabels(TreeNode *node) {
+    if (auto *expression = node->as<Expression>()) {
+        if (auto *label = expression->as<LabelIdentifier>()) label->declaration()->incReferenceCount(-1);
+    }
+    node->callOnChildren([](TreeNode *child) { releaseLabels(child); });
+}
+
+/**
+ * \return The label to which a goto jumps, or nullptr.
+ */
+const LabelDeclaration *getJumpLabel(const Statement *node) {
+    const auto *jump = node->as<Goto>();
+    const auto *label = jump ? jump->destination()->as<LabelIdentifier>() : nullptr;
+    return label ? label->declaration() : nullptr;
+}
+
+/**
+ * Moves code that only one goto leads to, and that leads nowhere else, to the
+ * place of the goto.
+ */
+class TailMover {
+    enum {
+        MAX_DEPTH = 12 ///< The nesting must not get deeper than that.
+    };
+
+    /**
+     * The loop or switch that a break and a continue refer to.
+     */
+    struct Context {
+        const Statement *breakTarget;
+        const Statement *continueTarget;
+        int depth;
+
+        Context(): breakTarget(nullptr), continueTarget(nullptr), depth(0) {}
+
+        bool operator==(const Context &that) const {
+            return breakTarget == that.breakTarget && continueTarget == that.continueTarget;
+        }
+    };
+
+    /**
+     * Code after a label.
+     */
+    struct Tail {
+        Block *place; ///< An empty block at the old place.
+        std::vector<std::unique_ptr<Statement>> statements;
+    };
+
+    bool sameContext_; ///< Whether to move code only within the same loop.
+    const Block *function_; ///< The body of the function.
+    boost::unordered_map<const LabelDeclaration *, Context> jumps_;
+    boost::unordered_map<const LabelDeclaration *, Tail> tails_;
+
+public:
+    explicit TailMover(bool sameContext): sameContext_(sameContext), function_(nullptr) {}
+
+    bool move(Block *function) {
+        function_ = function;
+        findJumps(function, Context());
+        findTails(function, Context());
+        if (tails_.empty()) return false;
+        const bool result = replaceJumps(function, 0);
+        foreach (auto &labelAndTail, tails_) {
+            labelAndTail.second.place->statements() = std::move(labelAndTail.second.statements);
+        }
+        return result;
+    }
+
+private:
+    /**
+     * Calls a function for all direct substatements.
+     */
+    template<class Function>
+    static void forEachChild(Statement *node, Context context, Function function) {
+        if (auto *block = node->as<Block>()) {
+            foreach (auto &statement, block->statements()) function(statement, context);
+            return;
+        }
+        ++context.depth;
+        if (auto *branch = node->as<If>()) {
+            function(branch->thenStatement(), context);
+            if (branch->elseStatement()) function(branch->elseStatement(), context);
+        } else if (auto *loop = node->as<While>()) {
+            context.breakTarget = context.continueTarget = node;
+            function(loop->body(), context);
+        } else if (auto *loop = node->as<DoWhile>()) {
+            context.breakTarget = context.continueTarget = node;
+            function(loop->body(), context);
+        } else if (auto *witch = node->as<Switch>()) {
+            context.breakTarget = node;
+            function(witch->body(), context);
+        }
+    }
+
+    void findJumps(Statement *node, const Context &context) {
+        if (const auto *label = getJumpLabel(node)) jumps_[label] = context;
+        forEachChild(node, context, [this](std::unique_ptr<Statement> &child, const Context &childContext) {
+            findJumps(child.get(), childContext);
+        });
+    }
+
+    /**
+     * \return Whether the statement has the same meaning at another place.
+     *
+     * \param context The innermost loop or switch inside of the code to move.
+     * \param depth   The nesting depth of the code.
+     */
+    static bool isMovable(Statement *node, const Context &context, int &depth) {
+        depth = std::max(depth, context.depth);
+        switch (node->statementKind()) {
+            case Statement::LABEL_STATEMENT:
+                return false;
+            case Statement::CASE_LABEL:
+            case Statement::DEFAULT_LABEL:
+                return context.breakTarget && context.breakTarget->is<Switch>();
+            case Statement::BREAK:
+                return context.breakTarget != nullptr;
+            case Statement::CONTINUE:
+                return context.continueTarget != nullptr;
+            default:
+                break;
+        }
+        bool result = true;
+        forEachChild(node, context, [&](std::unique_ptr<Statement> &child, const Context &childContext) {
+            result = result && isMovable(child.get(), childContext, depth);
+        });
+        return result;
+    }
+
+    void findTails(Statement *node, const Context &context) {
+        forEachChild(node, context, [this](std::unique_ptr<Statement> &child, const Context &childContext) {
+            findTails(child.get(), childContext);
+        });
+
+        auto *block = node->as<Block>();
+        // The variables of the function are visible everywhere.
+        if (!block || (!block->declarations().empty() && block != function_)) return;
+        auto &statements = block->statements();
+        for (std::size_t i = 1; i + 1 < statements.size(); ++i) {
+            const auto *label = statements[i]->as<LabelStatement>();
+            if (!label || label->identifier()->declaration()->referenceCount() != 1 || !leaves(statements[i - 1].get())) continue;
+            const auto jump = jumps_.find(label->identifier()->declaration());
+            if (jump == jumps_.end() || (sameContext_ && !(jump->second == context))) continue;
+
+            // Within the same loop, every break and continue is all right.
+            Context inner;
+            if (sameContext_) inner.breakTarget = inner.continueTarget = block;
+            std::size_t end = i + 1;
+            int depth = 0;
+            while (end < statements.size() && !statements[end]->is<CaseLabel>() && !statements[end]->is<DefaultLabel>() &&
+                   isMovable(statements[end].get(), inner, depth)) {
+                if (leaves(statements[end++].get())) break;
+            }
+            if (end == i + 1 || !leaves(statements[end - 1].get()) || jump->second.depth + depth > MAX_DEPTH) continue;
+
+            auto &tail = tails_[label->identifier()->declaration()];
+            std::move(statements.begin() + i + 1, statements.begin() + end, std::back_inserter(tail.statements));
+            statements.erase(statements.begin() + i + 2, statements.begin() + end);
+            auto place = std::make_unique<Block>();
+            tail.place = place.get();
+            statements[i + 1] = std::move(place);
+        }
+    }
+
+    bool replaceJumps(Statement *node, int nesting) {
+        bool result = false;
+        Context context;
+        context.depth = nesting;
+        forEachChild(node, context, [&](std::unique_ptr<Statement> &child, const Context &childContext) {
+            const auto tail = childContext.depth < MAX_DEPTH ? tails_.find(getJumpLabel(child.get())) : tails_.end();
+            if (tail != tails_.end()) {
+                releaseLabels(child.get());
+                auto block = std::make_unique<Block>();
+                block->statements() = std::move(tail->second.statements);
+                tails_.erase(tail);
+                child = std::move(block);
+                result = true;
+            }
+            result |= replaceJumps(child.get(), childContext.depth);
+        });
+        return result;
+    }
+};
+
+/**
+ * Replaces "else { if }" by "else if".
+ */
+void removeElseBlocks(TreeNode *node) {
+    if (auto *statement = node->as<Statement>()) {
+        if (auto *branch = statement->as<If>()) {
+            auto *block = branch->elseStatement() ? branch->elseStatement()->as<Block>() : nullptr;
+            if (block && block->declarations().empty() && block->statements().size() == 1 &&
+                block->statements().front()->is<If>()) {
+                auto next = std::move(block->statements().front());
+                branch->elseStatement() = std::move(next);
+            }
+        }
+        node->callOnChildren([](TreeNode *child) { removeElseBlocks(child); });
+    }
+}
+
+} // anonymous namespace
+
 std::unique_ptr<FunctionDefinition> Simplifier::simplify(std::unique_ptr<FunctionDefinition> node) {
+    returnType_ = node->type()->returnType();
     node->block() = simplify(std::move(node->block()));
+    do {
+        while (simplifyFlow(node->block().get())) {}
+    } while (TailMover(true).move(node->block().get()) || TailMover(false).move(node->block().get()));
+    removeElseBlocks(node->block().get());
     node->labels() = simplify(std::move(node->labels()));
     return node;
 }
@@ -489,14 +736,23 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
          * will automatically be upgraded to the type of the left hand side
          * only works for integer types.
          */
-        if (auto src = node->right()->as<Typecast>()) {
-            auto destType = typeCalculator_.getType(node->left().get());
-            auto cstType = typeCalculator_.getType(src->operand().get());
-            if (src->type() == destType && destType->isInteger() && cstType->isInteger() &&
-                destType->size() >= cstType->size()) {
-                if (destType->as<IntegerType>()->isSigned() == cstType->as<IntegerType>()->isSigned()) {
-                    node->right() = std::move(src->operand());
-                    return simplify(std::move(node));
+        node->right() = removeConversion(typeCalculator_.getType(node->left().get()), std::move(node->right()));
+
+        // Write a number with its own type instead of converting it.
+        auto *value = node->right().get();
+        if (auto *typecast = value->as<Typecast>()) {
+            if (typecast->type()->isPointer()) value = typecast->operand().get();
+        }
+        if (auto *conversion = value->as<CallOperator>()) {
+            const auto *name = conversion->callee()->as<UndeclaredIdentifier>();
+            if (name && conversion->arguments().size() == 1 && name->name().startsWith(QLatin1String("std::bit_cast<"))) {
+                const auto *type = typeCalculator_.getType(conversion->arguments()[0].get());
+                if (type->isFloat() && type->size() == typeCalculator_.getType(node->left().get())->size()) {
+                    if (auto left = convertAccess(type, node->left())) {
+                        node->left() = std::move(left);
+                        auto argument = std::move(conversion->arguments()[0]);
+                        node->right() = std::move(argument);
+                    }
                 }
             }
         }
@@ -552,6 +808,13 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<CallOperator> n
     // final types must agree, including the precision and signedness.
     if (outer && node->arguments().size() == 1 && QString(outer->name()).startsWith(QLatin1String("std::bit_cast<"))) {
         const auto *type = typeCalculator_.getType(node.get());
+        auto *converted = node->arguments()[0]->as<Typecast>();
+        if (converted && converted->type()->isInteger() && converted->type()->size() == type->size()) {
+            const auto *constant = converted->operand()->as<IntegerConstant>();
+            if (constant && type->isFloat() && constant->value().size() == type->size()) {
+                return std::make_unique<FloatingConstant>(constant->value(), type->as<FloatType>());
+            }
+        }
         if (auto literal = node->arguments()[0]->as<FloatingConstant>()) {
             if (type->isInteger() && type->size() == literal->bits().size()) {
                 return std::make_unique<IntegerConstant>(literal->bits(), type->as<IntegerType>());
@@ -561,6 +824,12 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<CallOperator> n
                 return std::make_unique<FloatingConstant>(constant->value(), type->as<FloatType>());
             }
         }
+        // Read the memory with the right type instead of converting the value.
+        auto *access = node->arguments()[0]->as<Typecast>();
+        if (type->isFloat() && access && typeCalculator_.getType(access->operand().get())->size() == type->size()) {
+            if (auto result = convertAccess(type, access->operand())) return result;
+        }
+        if (auto result = convertAccess(type, node->arguments()[0])) return result;
         auto nested = node->arguments()[0]->as<CallOperator>();
         auto inner = nested ? nested->callee()->as<UndeclaredIdentifier>() : nullptr;
         if (inner && nested->arguments().size() == 1 && QString(inner->name()).startsWith(QLatin1String("std::bit_cast<")) &&
@@ -586,6 +855,11 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<CallOperator> n
 
 std::unique_ptr<MemberAccessOperator> Simplifier::simplify(std::unique_ptr<MemberAccessOperator> node) {
     node->compound() = simplify(std::move(node->compound()));
+    // (&x)->y is x.y.
+    auto *reference = node->compound()->as<UnaryOperator>();
+    if (reference && node->accessKind() == MemberAccessOperator::ARROW && reference->operatorKind() == UnaryOperator::REFERENCE) {
+        return std::make_unique<MemberAccessOperator>(MemberAccessOperator::DOT, std::move(reference->operand()), node->member());
+    }
     return node;
 }
 
@@ -718,6 +992,19 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
         }
     }
 
+    // Bits that the first of two conversions adds or keeps for nothing.
+    if (target && target->size() > 1) {
+        while (auto inner = node->operand()->as<Typecast>()) {
+            const auto *middle = inner->type()->as<IntegerType>();
+            const auto *source = typeCalculator_.getType(inner->operand().get())->as<IntegerType>();
+            if (!middle || !source || middle->size() == 1) break;
+            const bool sameExtension = source->size() <= middle->size() &&
+                (source->isUnsigned() ? source->size() < middle->size() || middle->isUnsigned() : middle->isSigned());
+            if (middle->size() < target->size() && !sameExtension) break;
+            node->operand() = std::move(inner->operand());
+        }
+    }
+
     // Select the sign of a constant in its spelling.
     if (target && target->size() > 1) {
         auto constant = node->operand()->as<IntegerConstant>();
@@ -765,6 +1052,19 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
     return node;
 }
 
+std::unique_ptr<Expression> Simplifier::convertAccess(const Type *type, std::unique_ptr<Expression> &node) {
+    auto *access = node->as<UnaryOperator>();
+    if (!access || access->operatorKind() != UnaryOperator::DEREFERENCE) return nullptr;
+    auto *address = access->operand()->as<Typecast>();
+    if (!address || !address->type()->isPointer()) return nullptr;
+    const auto *pointee = address->type()->as<PointerType>()->pointeeType();
+    if (!pointee->isScalar() || pointee->size() != type->size()) return nullptr;
+
+    return simplify(std::make_unique<UnaryOperator>(UnaryOperator::DEREFERENCE,
+        std::make_unique<Typecast>(Typecast::REINTERPRET_CAST,
+            typeCalculator_.tree().makePointerType(address->type()->size(), type), std::move(address->operand()))));
+}
+
 std::unique_ptr<Expression> Simplifier::makeBitCast(const Type *type, std::unique_ptr<Expression> operand) {
     assert(type->size() == 32 || type->size() == 64);
 
@@ -808,6 +1108,23 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<UnaryOperator> 
             node->operand() = simplifyBooleanExpression(std::move(node->operand()));
 
             if (auto binary = node->operand()->as<BinaryOperator>()) {
+                switch (binary->operatorKind()) {
+                    case BinaryOperator::LOGICAL_AND:
+                        binary->setOperatorKind(BinaryOperator::LOGICAL_OR);
+                        binary->left() = negate(std::move(binary->left()));
+                        binary->right() = negate(std::move(binary->right()));
+                        return std::move(node->operand());
+                    case BinaryOperator::LOGICAL_OR:
+                        binary->setOperatorKind(BinaryOperator::LOGICAL_AND);
+                        binary->left() = negate(std::move(binary->left()));
+                        binary->right() = negate(std::move(binary->right()));
+                        return std::move(node->operand());
+                    case BinaryOperator::COMMA:
+                        binary->right() = negate(std::move(binary->right()));
+                        return std::move(node->operand());
+                    default:
+                        break;
+                }
                 // With NaNs, !(a < b) and a >= b have different truth tables.
                 if (typeCalculator_.getType(binary->left().get())->isFloat() ||
                     typeCalculator_.getType(binary->right().get())->isFloat()) break;
@@ -870,7 +1187,12 @@ std::unique_ptr<Expression> Simplifier::simplifyBooleanExpression(std::unique_pt
             }
         }
     } else if (auto binary = node->as<BinaryOperator>()) {
-        if (binary->operatorKind() == BinaryOperator::NEQ) {
+        if (binary->operatorKind() == BinaryOperator::LOGICAL_AND || binary->operatorKind() == BinaryOperator::LOGICAL_OR) {
+            binary->left() = simplifyBooleanExpression(std::move(binary->left()));
+            binary->right() = simplifyBooleanExpression(std::move(binary->right()));
+        } else if (binary->operatorKind() == BinaryOperator::COMMA) {
+            binary->right() = simplifyBooleanExpression(std::move(binary->right()));
+        } else if (binary->operatorKind() == BinaryOperator::NEQ) {
             if (isZero(binary->right().get())) {
                 return simplifyBooleanExpression(std::move(binary->left()));
             }
@@ -928,6 +1250,18 @@ std::unique_ptr<Statement> Simplifier::simplify(std::unique_ptr<Statement> node)
 std::unique_ptr<Block> Simplifier::simplify(std::unique_ptr<Block> node) {
     node->declarations() = simplify(std::move(node->declarations()));
     node->statements() = simplify(std::move(node->statements()));
+
+    // Simplified statements can leave blocks that nothing needs.
+    std::vector<std::unique_ptr<Statement>> statements;
+    foreach (auto &statement, node->statements()) {
+        auto *block = statement->as<Block>();
+        if (block && block->declarations().empty()) {
+            std::move(block->statements().begin(), block->statements().end(), std::back_inserter(statements));
+        } else {
+            statements.push_back(std::move(statement));
+        }
+    }
+    node->statements() = std::move(statements);
     return node;
 }
 
@@ -939,6 +1273,14 @@ std::unique_ptr<DoWhile> Simplifier::simplify(std::unique_ptr<DoWhile> node) {
 
 std::unique_ptr<ExpressionStatement> Simplifier::simplify(std::unique_ptr<ExpressionStatement> node) {
     node->expression() = simplify(std::move(node->expression()));
+
+    // Two parts of a variable can be a copy of each other in the program.
+    if (auto binary = node->expression()->as<BinaryOperator>()) {
+        const auto *left = binary->left()->as<VariableIdentifier>();
+        const auto *right = binary->right()->as<VariableIdentifier>();
+        if (binary->operatorKind() == BinaryOperator::ASSIGN && left && right &&
+            left->declaration() == right->declaration()) return nullptr;
+    }
     return node;
 }
 
@@ -947,7 +1289,34 @@ std::unique_ptr<Goto> Simplifier::simplify(std::unique_ptr<Goto> node) {
     return node;
 }
 
-std::unique_ptr<If> Simplifier::simplify(std::unique_ptr<If> node) {
+std::unique_ptr<Expression> Simplifier::removeConversion(const Type *type, std::unique_ptr<Expression> node) {
+    while (auto typecast = node->as<Typecast>()) {
+        const auto *from = typeCalculator_.getType(typecast->operand().get())->as<IntegerType>();
+        const auto *to = type->as<IntegerType>();
+        if (!from || !to || typecast->type() != type || to->size() < from->size() || to->size() == 1) break;
+        // Keep a cast that shows an extension according to another sign.
+        const auto *constant = typecast->operand()->as<IntegerConstant>();
+        if (from->isSigned() != to->isSigned() && !(constant && constant->value().signedValue() >= 0)) break;
+        node = std::move(typecast->operand());
+    }
+    return node;
+}
+
+namespace {
+
+/** \return True if a goto or a switch can lead into the statement. */
+bool hasLabels(const TreeNode *node) {
+    if (const auto *statement = node->as<Statement>()) {
+        if (statement->is<LabelStatement>() || statement->is<CaseLabel>() || statement->is<DefaultLabel>()) return true;
+    }
+    bool result = false;
+    const_cast<TreeNode *>(node)->callOnChildren([&](TreeNode *child) { result = result || hasLabels(child); });
+    return result;
+}
+
+} // anonymous namespace
+
+std::unique_ptr<Statement> Simplifier::simplify(std::unique_ptr<If> node) {
     node->thenStatement() = simplify(std::move(node->thenStatement()));
 
     if (node->elseStatement()) {
@@ -972,7 +1341,296 @@ std::unique_ptr<If> Simplifier::simplify(std::unique_ptr<If> node) {
 
     node->condition() = simplifyBooleanExpression(simplify(std::move(node->condition())));
 
+    // The analysis can prove that the compiler has checked a special case
+    // for nothing, for example the overflow of a division.
+    boost::optional<bool> value;
+    if (const auto *constant = node->condition()->as<IntegerConstant>()) {
+        value = constant->value().value() != 0;
+    } else if (const auto *unary = node->condition()->as<UnaryOperator>()) {
+        const auto *operand = unary->operand()->as<IntegerConstant>();
+        if (unary->operatorKind() == UnaryOperator::LOGICAL_NOT && operand) value = operand->value().value() == 0;
+    }
+    if (value) {
+        auto &taken = *value ? node->thenStatement() : node->elseStatement();
+        const auto &dead = *value ? node->elseStatement() : node->thenStatement();
+        if (!dead || !hasLabels(dead.get())) {
+            if (dead) releaseLabels(dead.get());
+            return taken ? std::move(taken) : std::make_unique<Block>();
+        }
+    }
+
     return node;
+}
+
+namespace {
+
+/**
+ * \return True if the statement is only a jump.
+ */
+bool isJump(const Statement *node) {
+    if (const auto *block = node->as<Block>()) {
+        return block->declarations().empty() && block->statements().size() == 1 && isJump(block->statements().front());
+    }
+    return leaves(node) && !node->is<If>();
+}
+
+bool isEmpty(const Statement *node) {
+    const auto *block = node->as<Block>();
+    return block && block->declarations().empty() && block->statements().empty();
+}
+
+bool hasSideEffects(const TreeNode *node) {
+    if (const auto *expression = node->as<Expression>()) {
+        if (expression->is<CallOperator>()) return true;
+        if (const auto *binary = expression->as<BinaryOperator>()) {
+            if (binary->operatorKind() == BinaryOperator::ASSIGN) return true;
+        }
+        if (const auto *unary = expression->as<UnaryOperator>()) {
+            if (unary->operatorKind() == UnaryOperator::PREFIX_INCREMENT ||
+                unary->operatorKind() == UnaryOperator::PREFIX_DECREMENT) return true;
+        }
+    }
+    bool result = false;
+    const_cast<TreeNode *>(node)->callOnChildren([&](TreeNode *child) { result = result || hasSideEffects(child); });
+    return result;
+}
+
+/**
+ * Removes the jumps to the given labels at the end of a statement which they follow.
+ */
+bool removeLastJumps(std::unique_ptr<Statement> &node, const std::vector<const LabelDeclaration *> &labels) {
+    if (const auto *label = getJumpLabel(node.get())) {
+        if (std::find(labels.begin(), labels.end(), label) == labels.end()) return false;
+        releaseLabels(node.get());
+        node = std::make_unique<Block>();
+        return true;
+    }
+    if (auto *block = node->as<Block>()) {
+        if (block->statements().empty() || !removeLastJumps(block->statements().back(), labels)) return false;
+        if (isEmpty(block->statements().back().get())) block->statements().pop_back();
+        return true;
+    }
+    if (auto *branch = node->as<If>()) {
+        const bool changed = removeLastJumps(branch->thenStatement(), labels);
+        return (branch->elseStatement() && removeLastJumps(branch->elseStatement(), labels)) || changed;
+    }
+    return false;
+}
+
+typedef std::vector<const LabelDeclaration *> Labels;
+
+/**
+ * \return True if a statement ends with a jump to one of the labels, at least on one path.
+ */
+bool hasLastJump(const Statement *node, const Labels &labels) {
+    if (const auto *label = getJumpLabel(node)) return std::find(labels.begin(), labels.end(), label) != labels.end();
+    if (const auto *block = node->as<Block>()) {
+        return !block->statements().empty() && hasLastJump(block->statements().back(), labels);
+    }
+    if (const auto *branch = node->as<If>()) {
+        return hasLastJump(branch->thenStatement(), labels) ||
+               (branch->elseStatement() && hasLastJump(branch->elseStatement(), labels));
+    }
+    return false;
+}
+
+/**
+ * \return The labels at the beginning of a statement.
+ */
+Labels getFirstLabels(const Statement *node) {
+    Labels result;
+    if (const auto *block = node ? node->as<Block>() : nullptr) {
+        foreach (const auto *statement, block->statements()) {
+            const auto *label = statement->as<LabelStatement>();
+            if (!label) break;
+            result.push_back(label->identifier()->declaration());
+        }
+    }
+    return result;
+}
+
+/**
+ * \return The label to which a statement that is only a goto jumps, or nullptr.
+ */
+const LabelDeclaration *getOnlyJumpLabel(const Statement *node) {
+    if (const auto *block = node->as<Block>()) {
+        return block->statements().size() == 1 ? getOnlyJumpLabel(block->statements().front()) : nullptr;
+    }
+    return getJumpLabel(node);
+}
+
+} // anonymous namespace
+
+std::unique_ptr<Expression> Simplifier::negate(std::unique_ptr<Expression> condition) {
+    return simplifyBooleanExpression(simplify(
+        std::make_unique<UnaryOperator>(UnaryOperator::LOGICAL_NOT, std::move(condition))));
+}
+
+bool Simplifier::simplifyJumps(std::vector<std::unique_ptr<Statement>> &statements) {
+    enum {
+        MAX_REFERENCES = 3 ///< Every goto to the same label adds a level of nesting.
+    };
+    const auto isCase = [](const Statement *node) { return node->is<CaseLabel>() || node->is<DefaultLabel>(); };
+
+    bool changed = false;
+    for (std::size_t i = statements.size(); i-- > 0;) {
+        auto *branch = statements[i]->as<If>();
+        if (!branch || branch->elseStatement() || i + 1 == statements.size()) continue;
+
+        const auto take = [&](std::size_t end) -> std::unique_ptr<Statement> {
+            auto block = std::make_unique<Block>();
+            std::move(statements.begin() + i + 1, statements.begin() + end, std::back_inserter(block->statements()));
+            statements.erase(statements.begin() + i + 1, statements.begin() + end);
+            return block;
+        };
+
+        if (const auto *label = getOnlyJumpLabel(branch->thenStatement().get())) {
+            const auto isTarget = [&](const Statement *node) {
+                const auto labels = getFirstLabels(node);
+                return std::find(labels.begin(), labels.end(), label) != labels.end();
+            };
+            // if (a) goto L; if (b) { L: ... }
+            auto *next = statements[i + 1]->as<If>();
+            const bool isThen = next && isTarget(next->thenStatement().get());
+            if (isThen || (next && isTarget(next->elseStatement().get()))) {
+                releaseLabels(branch->thenStatement().get());
+                next->condition() = std::make_unique<BinaryOperator>(
+                    isThen ? BinaryOperator::LOGICAL_OR : BinaryOperator::LOGICAL_AND,
+                    isThen ? std::move(branch->condition()) : negate(std::move(branch->condition())),
+                    std::move(next->condition()));
+                statements.erase(statements.begin() + i);
+                changed = true;
+                continue;
+            }
+            // if (a) goto L; ... L:
+            if (label->referenceCount() > MAX_REFERENCES) continue;
+            for (std::size_t j = i + 1; j < statements.size() && !isCase(statements[j].get()); ++j) {
+                const auto *target = statements[j]->as<LabelStatement>();
+                if (!target || target->identifier()->declaration() != label) continue;
+                if (j > i + 1 && !leaves(statements[j - 1].get())) {
+                    releaseLabels(branch->thenStatement().get());
+                    branch->condition() = negate(std::move(branch->condition()));
+                    branch->thenStatement() = take(j);
+                    changed = true;
+                }
+                break;
+            }
+            continue;
+        }
+
+        // if (a) { L: ... return; } ... goto L;
+        const auto labels = getFirstLabels(branch->thenStatement().get());
+        if (labels.empty() || !leaves(branch->thenStatement().get())) continue;
+        for (std::size_t j = i + 1; j < statements.size() && !isCase(statements[j].get()); ++j) {
+            if (!leaves(statements[j].get())) continue;
+            if (hasLastJump(statements[j].get(), labels)) {
+                auto target = std::move(branch->thenStatement());
+                branch->condition() = negate(std::move(branch->condition()));
+                branch->thenStatement() = take(j + 1);
+                auto &moved = target->as<Block>()->statements();
+                statements.insert(statements.begin() + i + 1,
+                    std::make_move_iterator(moved.begin()), std::make_move_iterator(moved.end()));
+                changed = true;
+            }
+            break;
+        }
+    }
+    return changed;
+}
+
+bool Simplifier::simplifyFlow(Statement *node) {
+    if (auto *block = node->as<Block>()) {
+        return simplifyFlow(block);
+    } else if (auto *branch = node->as<If>()) {
+        const bool changed = simplifyFlow(branch->thenStatement().get());
+        return (branch->elseStatement() && simplifyFlow(branch->elseStatement().get())) || changed;
+    } else if (auto *loop = node->as<While>()) {
+        return simplifyFlow(loop->body().get());
+    } else if (auto *loop = node->as<DoWhile>()) {
+        return simplifyFlow(loop->body().get());
+    } else if (auto *witch = node->as<Switch>()) {
+        return simplifyFlow(witch->body().get());
+    }
+    return false;
+}
+
+bool Simplifier::simplifyFlow(Block *node) {
+    bool changed = false;
+
+    std::vector<std::unique_ptr<Statement>> result;
+    auto add = [&](std::unique_ptr<Statement> statement) {
+        auto *block = statement->as<Block>();
+        if (block && block->declarations().empty()) {
+            std::move(block->statements().begin(), block->statements().end(), std::back_inserter(result));
+        } else {
+            result.push_back(std::move(statement));
+        }
+    };
+
+    foreach (auto &statement, node->statements()) {
+        if (auto *label = statement->as<LabelStatement>()) {
+            if (label->identifier()->declaration()->referenceCount() == 0) {
+                changed = true;
+                continue;
+            }
+        }
+        if (!result.empty() && leaves(result.back().get()) && !hasLabels(statement.get())) {
+            releaseLabels(statement.get());
+            changed = true;
+            continue;
+        }
+        changed |= simplifyFlow(statement.get());
+
+        auto *branch = statement->as<If>();
+        if (branch && branch->elseStatement()) {
+            // if (a) { L: ... } else { ... goto L; }
+            if (leaves(branch->elseStatement().get()) &&
+                (hasLastJump(branch->elseStatement().get(), getFirstLabels(branch->thenStatement().get())) ||
+                 (!leaves(branch->thenStatement().get()) && isJump(branch->elseStatement().get())))) {
+                std::swap(branch->thenStatement(), branch->elseStatement());
+                branch->condition() = negate(std::move(branch->condition()));
+            }
+            if (leaves(branch->thenStatement().get())) {
+                auto rest = std::move(branch->elseStatement());
+                result.push_back(std::move(statement));
+                add(std::move(rest));
+                changed = true;
+                continue;
+            }
+        }
+        add(std::move(statement));
+    }
+
+    changed |= simplifyJumps(result);
+
+    Labels labels; // The labels that directly follow the current statement.
+    for (std::size_t i = result.size(); i-- > 0;) {
+        if (auto *label = result[i]->as<LabelStatement>()) {
+            labels.push_back(label->identifier()->declaration());
+            continue;
+        }
+        if (!labels.empty() && removeLastJumps(result[i], labels)) changed = true;
+        labels.clear();
+
+        auto *branch = result[i]->as<If>();
+        if (branch && branch->elseStatement() && isEmpty(branch->elseStatement().get())) branch->elseStatement() = nullptr;
+        if (branch && isEmpty(branch->thenStatement().get())) {
+            if (branch->elseStatement()) {
+                branch->thenStatement() = std::move(branch->elseStatement());
+                branch->condition() = negate(std::move(branch->condition()));
+            } else if (hasSideEffects(branch->condition().get())) {
+                result[i] = std::make_unique<ExpressionStatement>(std::move(branch->condition()));
+            } else {
+                result[i] = std::make_unique<Block>();
+            }
+            changed = true;
+        }
+    }
+    result.erase(std::remove_if(result.begin(), result.end(),
+        [](const std::unique_ptr<Statement> &statement) { return isEmpty(statement.get()); }), result.end());
+
+    node->statements() = std::move(result);
+    return changed;
 }
 
 std::unique_ptr<LabelStatement> Simplifier::simplify(std::unique_ptr<LabelStatement> node) {
@@ -985,6 +1643,7 @@ std::unique_ptr<LabelStatement> Simplifier::simplify(std::unique_ptr<LabelStatem
 std::unique_ptr<Return> Simplifier::simplify(std::unique_ptr<Return> node) {
     if (node->returnValue()) {
         node->returnValue() = simplify(std::move(node->returnValue()));
+        if (returnType_) node->returnValue() = removeConversion(returnType_, std::move(node->returnValue()));
     }
     return node;
 }

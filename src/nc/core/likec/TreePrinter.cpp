@@ -342,6 +342,10 @@ void TreePrinter::doPrint(const Expression *node) {
                 const std::uint64_t raw = bits.value();
                 std::memcpy(&value, &raw, sizeof(value));
             }
+            if (std::isinf(value)) {
+                out_ << (value < 0 ? "(-INFINITY)" : "INFINITY");
+                break;
+            }
             if (!std::isfinite(value)) {
                 out_ << (single ? "std::bit_cast<float>(uint32_t{0x" : "std::bit_cast<double>(uint64_t{0x")
                      << QString::number(bits.value(), 16) << "})";
@@ -851,7 +855,11 @@ void TreePrinter::doPrint(const If *node) {
     printNestedStatement(node->thenStatement());
     if (node->elseStatement()) {
         out_ << " else ";
-        printNestedStatement(node->elseStatement());
+        if (node->elseStatement()->is<If>()) {
+            print(node->elseStatement());
+        } else {
+            printNestedStatement(node->elseStatement());
+        }
     }
 }
 

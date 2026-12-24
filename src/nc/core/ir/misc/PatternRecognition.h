@@ -99,6 +99,15 @@ BoundsCheck recognizeBoundsCheck(const Jump *jump, const BasicBlock *ifPassed, c
 JumpTableAccess recognizeJumpTableAccess(const Term *target, const dflow::Dataflow &dataflow);
 
 /**
+ * \param[in] jump      Valid pointer to a jump.
+ * \param[in] dataflow  Dataflow information.
+ *
+ * \return The basic block to which a jump through a table always goes because
+ *         its index is a known value. Otherwise, nullptr.
+ */
+const BasicBlock *getOnlyTableTarget(const Jump *jump, const dflow::Dataflow &dataflow);
+
+/**
  * \param[in] first     Valid pointer to a term.
  * \param[in] second    Valid pointer to a term.
  * \param[in] dataflow  Dataflow information.

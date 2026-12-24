@@ -64,12 +64,13 @@ private:
     Region *parent_; ///< Parent region.
     std::vector<Edge *> inEdges_; ///< Incoming edges.
     std::vector<Edge *> outEdges_; ///< Outgoing edges.
+    bool hasOtherPredecessors_; ///< Whether a jump to the node is not among the edges.
 
 public:
     /**
      * \param kind Kind of the node.
      */
-    Node(NodeKind kind): nodeKind_(kind), parent_(nullptr) {}
+    Node(NodeKind kind): nodeKind_(kind), parent_(nullptr), hasOtherPredecessors_(false) {}
 
     /**
      * Virtual destructor.
@@ -97,6 +98,18 @@ public:
      * \return Outgoing edges.
      */
     const std::vector<Edge *> &outEdges() const { return outEdges_; }
+
+    /**
+     * \return True if there is a jump to the node that is not among the
+     *         incoming edges, for example one into the middle of a loop.
+     *         Such a node needs a label.
+     */
+    bool hasOtherPredecessors() const { return hasOtherPredecessors_; }
+
+    /**
+     * Notes that there is a jump to the node that is not among the incoming edges.
+     */
+    void setHasOtherPredecessors() { hasOtherPredecessors_ = true; }
 
     /**
      * \return Valid pointer to the entry basic block of the node.

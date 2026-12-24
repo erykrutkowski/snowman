@@ -24,6 +24,8 @@
 
 #include "DefinitionGenerator.h"
 
+#include <functional>
+
 #include <nc/common/Foreach.h>
 #include <nc/common/Range.h>
 #include <nc/common/Unreachable.h>
@@ -90,6 +92,7 @@
 #include <nc/core/likec/Types.h>
 #include <nc/core/likec/UnaryOperator.h>
 #include <nc/core/likec/UndeclaredIdentifier.h>
+#include <nc/core/likec/TypeCalculator.h>
 #include <nc/core/likec/VariableIdentifier.h>
 #include <nc/core/likec/While.h>
 
@@ -143,6 +146,7 @@ std::unique_ptr<likec::FunctionDefinition> DefinitionGenerator::createDefinition
     functionDefinition->setComment(std::move(nameAndComment.comment()));
 
     setDefinition(functionDefinition.get());
+    findFloatVariables();
 
     if (auto entryHook = parent().hooks().getEntryHook(function_)) {
         foreach (const auto &argument, signature()->arguments()) {
@@ -153,7 +157,7 @@ std::unique_ptr<likec::FunctionDefinition> DefinitionGenerator::createDefinition
             auto variable = parent().variables().getVariable(term);
             assert(variable != nullptr && "Each term with a memory location must belong to a variable.");
 
-            const auto *type = parent().makeType(parent().types().getType(term));
+            const auto *type = makeAccessType(term);
             if (variable->memoryLocation() == dataflow_.getMemoryLocation(term) && type == parent().makePrototypeType(term)) {
                 auto &variableDeclaration = variableDeclarations_[variable];
                 assert(!variableDeclaration);
@@ -189,7 +193,9 @@ likec::VariableDeclaration *DefinitionGenerator::makeLocalVariableDeclaration(co
 
         auto variableDeclaration = std::make_unique<likec::VariableDeclaration>(
             std::move(nameAndComment.name()),
-            variable->isFrameObject() ? makeFrameObjectType(variable) : parent().makeVariableType(variable));
+            variable->isFrameObject() ? makeFrameObjectType(variable) :
+            nc::contains(floatVariables_, variable) ? tree().makeFloatType(variable->memoryLocation().size()) :
+            parent().makeVariableType(variable));
         variableDeclaration->setComment(std::move(nameAndComment.comment()));
 
         result = variableDeclaration.get();
@@ -883,12 +889,12 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::doMakeStatement(const Sta
                 auto variable = parent().variables().getVariable(low->left());
                 auto left = std::make_unique<likec::VariableIdentifier>(makeVariableDeclaration(variable));
                 left->setTerm(low->left());
+                auto right = makeExpression(low->right());
+                const auto castKind = isFloat(right.get()) ? likec::Typecast::REINTERPRET_CAST : likec::Typecast::STATIC_CAST;
                 return std::make_unique<likec::ExpressionStatement>(
                     std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ASSIGN,
                         std::move(left), std::make_unique<likec::Typecast>(
-                            parent().makeType(parent().types().getType(low->right()))->isFloat() ?
-                                likec::Typecast::REINTERPRET_CAST : likec::Typecast::STATIC_CAST,
-                            tree().makeIntegerType(32, true), makeExpression(low->right()))));
+                            castKind, tree().makeIntegerType(32, true), std::move(right))));
             }
 
             std::unique_ptr<likec::Expression> left(makeExpression(assignment->left()));
@@ -899,7 +905,7 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::doMakeStatement(const Sta
                     std::move(left),
                     std::make_unique<likec::Typecast>(
                         likec::Typecast::REINTERPRET_CAST,
-                        parent().makeType(parent().types().getType(assignment->left())),
+                        makeAccessType(assignment->left()),
                         std::move(right))));
         }
         case Statement::JUMP: {
@@ -959,7 +965,7 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::doMakeStatement(const Sta
                                     makeExpression(returnValueTerm),
                                     std::make_unique<likec::Typecast>(
                                         likec::Typecast::REINTERPRET_CAST,
-                                        parent().makeType(parent().types().getType(returnValueTerm)),
+                                        makeAccessType(returnValueTerm),
                                         std::move(callOperator))));
                         }
                     }
@@ -992,10 +998,29 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const BasicBlock
         return std::make_unique<likec::Break>();
     } else if (target == continueBB) {
         return std::make_unique<likec::Continue>();
+    } else if (auto result = makeSharedReturn(target)) {
+        return result;
     } else {
         return std::make_unique<likec::Goto>(
                 std::make_unique<likec::LabelIdentifier>(makeLabel(target)));
     }
+}
+
+std::unique_ptr<likec::Statement> DefinitionGenerator::makeSharedReturn(const BasicBlock *basicBlock) {
+    const auto *jump = basicBlock->getJump();
+    if (!jump || !jump->isUnconditional() || !jump->thenTarget().address() || jump->thenTarget().table() ||
+        !dflow::isReturnAddress(jump->thenTarget().address(), dataflow_) || hasStatements(basicBlock)) return nullptr;
+
+    auto result = makeJump(jump, jump->thenTarget(), nullptr, nullptr, nullptr);
+
+    // Do not repeat long computations.
+    std::size_t size = 0;
+    std::function<void(likec::TreeNode *)> count = [&](likec::TreeNode *node) {
+        ++size;
+        node->callOnChildren(count);
+    };
+    count(result.get());
+    return size <= 12 ? std::move(result) : nullptr;
 }
 
 std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const Jump *jump, const JumpTarget &target,
@@ -1016,6 +1041,9 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const Jump *jump
             return std::make_unique<likec::Return>();
         }
         if (target.table()) {
+            if (const auto *basicBlock = misc::getOnlyTableTarget(jump, dataflow_)) {
+                return makeJump(basicBlock, nextBB, breakBB, continueBB);
+            }
             if (auto witch = makeSwitch(jump, target, nextBB, continueBB)) return witch;
         }
         const auto &address = dataflow_.getValue(target.address())->abstractValue();
@@ -1123,6 +1151,164 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makePrototypeValue(const
     return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type, std::move(value));
 }
 
+bool DefinitionGenerator::isFloat(const likec::Expression *expression) {
+    return likec::TypeCalculator(tree()).getType(expression)->isFloat();
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeSubstitute(const Term *term, const Term *value) {
+    auto result = makeExpression(value);
+    if (floatVariables_.empty() || !isFloat(result.get()) || makeAccessType(term)->isFloat()) return result;
+
+    const auto size = likec::TypeCalculator(tree()).getType(result.get())->size();
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, tree().makeIntegerType(size, true), std::move(result));
+}
+
+const likec::Type *DefinitionGenerator::makeAccessType(const Term *term) {
+    if (dataflow_.getMemoryLocation(term) && nc::contains(floatVariables_, parent().variables().getVariable(term))) {
+        return tree().makeFloatType(term->size());
+    }
+    return parent().makeType(parent().types().getType(term));
+}
+
+void DefinitionGenerator::findFloatVariables() {
+    enum Use {
+        COPY,  ///< The value only goes to or comes from another place.
+        FLOAT, ///< Something needs a floating-point number.
+        OTHER  ///< Something needs an integer, an address, or a part of the value.
+    };
+    struct Uses {
+        bool isFloat;
+        bool isOther;
+
+        Uses(): isFloat(false), isOther(false) {}
+    };
+    boost::unordered_map<const vars::Variable *, Uses> variables;
+    std::vector<std::pair<const vars::Variable *, const vars::Variable *>> copies;
+
+    const auto getVariable = [&](const Term *term) -> const vars::Variable * {
+        return dataflow_.getMemoryLocation(term) ? parent().variables().getVariable(term) : nullptr;
+    };
+    const auto addUse = [&](const Term *term, Use use) {
+        const auto *variable = getVariable(term);
+        if (!variable || !liveness_.isLive(term)) return;
+        auto &uses = variables[variable];
+        const bool isWhole = dataflow_.getMemoryLocation(term) == variable->memoryLocation();
+        uses.isFloat |= isWhole && use == FLOAT;
+        uses.isOther |= !isWhole || use == OTHER;
+    };
+    std::function<void(const Term *, Use)> addUses = [&](const Term *term, Use use) {
+        if (const auto *unary = term->asUnaryOperator()) {
+            switch (unary->operatorKind()) {
+                case UnaryOperator::FLOAT_VALUE:
+                case UnaryOperator::BITS_TO_FLOAT:
+                case UnaryOperator::FLOAT_TO_BITS:
+                    return addUses(unary->operand(), use);
+                case UnaryOperator::FLOAT_NEGATE:
+                case UnaryOperator::FLOAT_ABS:
+                case UnaryOperator::FLOAT_SQRT:
+                case UnaryOperator::FLOAT_FLOOR:
+                case UnaryOperator::FLOAT_CEIL:
+                case UnaryOperator::FLOAT_TRUNC:
+                case UnaryOperator::FLOAT_ROUND:
+                case UnaryOperator::FLOAT_CONVERT:
+                case UnaryOperator::FLOAT_TO_SIGNED:
+                case UnaryOperator::FLOAT_TO_UNSIGNED:
+                case UnaryOperator::FLOAT_IS_NAN:
+                    return addUses(unary->operand(), FLOAT);
+                default:
+                    return addUses(unary->operand(), OTHER);
+            }
+        }
+        if (const auto *binary = term->asBinaryOperator()) {
+            const bool isFloat = binary->operatorKind() >= BinaryOperator::FLOAT_ADD && binary->operatorKind() <= BinaryOperator::FLOAT_UNORDERED;
+            addUses(binary->left(), isFloat ? FLOAT : OTHER);
+            addUses(binary->right(), isFloat ? FLOAT : OTHER);
+            return;
+        }
+        addUse(term, use);
+        term->callOnChildren([&](const Term *child) { addUses(child, OTHER); });
+    };
+    // What an assignment says about the variable on its left side.
+    const auto getValueUse = [](const Term *term) {
+        while (const auto *unary = term->asUnaryOperator()) {
+            switch (unary->operatorKind()) {
+                case UnaryOperator::FLOAT_VALUE:
+                case UnaryOperator::BITS_TO_FLOAT:
+                case UnaryOperator::FLOAT_TO_BITS:
+                    term = unary->operand();
+                    continue;
+                case UnaryOperator::FLOAT_TO_SIGNED:
+                case UnaryOperator::FLOAT_TO_UNSIGNED:
+                case UnaryOperator::FLOAT_IS_NAN:
+                    return OTHER;
+                default:
+                    return unary->operatorKind() >= UnaryOperator::FLOAT_NEGATE ? FLOAT : OTHER;
+            }
+        }
+        if (const auto *binary = term->asBinaryOperator()) {
+            return binary->operatorKind() >= BinaryOperator::FLOAT_ADD && binary->operatorKind() <= BinaryOperator::FLOAT_FMA ? FLOAT : OTHER;
+        }
+        return term->isRead() || term->asConstant() ? COPY : OTHER;
+    };
+    const auto addPrototype = [&](const Term *term) {
+        addUse(term, parent().makePrototypeType(term)->isFloat() ? FLOAT : OTHER);
+    };
+
+    foreach (const auto *basicBlock, function_->basicBlocks()) {
+        foreach (const auto *statement, basicBlock->statements()) {
+            if (const auto *assignment = statement->asAssignment()) {
+                // The hooks only mark the arguments and the results.
+                if (!liveness_.isLive(assignment->left()) || nc::contains(hookStatements_, statement)) continue;
+                addUse(assignment->left(), getValueUse(assignment->right()));
+                assignment->left()->callOnChildren([&](const Term *child) { addUses(child, OTHER); });
+                addUses(assignment->right(), COPY);
+
+                const auto *source = assignment->right();
+                while (const auto *unary = source->asUnaryOperator()) source = unary->operand();
+                const auto *from = source->isRead() ? getVariable(source) : nullptr;
+                const auto *to = getVariable(assignment->left());
+                if (from && to && from != to) copies.push_back(std::make_pair(from, to));
+            } else if (const auto *jump = statement->asJump()) {
+                if (jump->condition()) addUses(jump->condition(), OTHER);
+                if (jump->thenTarget().address()) addUses(jump->thenTarget().address(), OTHER);
+                if (jump->elseTarget().address()) addUses(jump->elseTarget().address(), OTHER);
+                const auto *hook = signature()->returnValue() ? parent().hooks().getReturnHook(jump) : nullptr;
+                if (hook) addPrototype(hook->getReturnValueTerm(signature()->returnValue().get()));
+            } else if (const auto *call = statement->asCall()) {
+                addUses(call->target(), OTHER);
+                const auto callSignature = parent().signatures().getSignature(call);
+                const auto *hook = callSignature ? parent().hooks().getCallHook(call) : nullptr;
+                if (!hook) continue;
+                foreach (const auto &argument, callSignature->arguments()) addPrototype(hook->getArgumentTerm(argument.get()));
+                if (callSignature->returnValue()) addPrototype(hook->getReturnValueTerm(callSignature->returnValue().get()));
+            }
+        }
+    }
+    if (const auto *hook = parent().hooks().getEntryHook(function_)) {
+        foreach (const auto &argument, signature()->arguments()) addPrototype(hook->getArgumentTerm(argument.get()));
+    }
+
+    // Copies have the same type.
+    bool changed;
+    do {
+        changed = false;
+        foreach (const auto &copy, copies) {
+            auto &from = variables[copy.first], &to = variables[copy.second];
+            if (from.isFloat && !from.isOther && !to.isFloat && !to.isOther) to.isFloat = changed = true;
+            if (to.isFloat && !to.isOther && !from.isFloat && !from.isOther) from.isFloat = changed = true;
+        }
+    } while (changed);
+
+    foreach (const auto &variableAndUses, variables) {
+        const auto *variable = variableAndUses.first;
+        const auto size = variable->memoryLocation().size();
+        if (variableAndUses.second.isFloat && !variableAndUses.second.isOther && variable->isLocal() &&
+            !variable->isFrameObject() && (size == 32 || size == 64) && !parent().makeVariableType(variable)->isFloat()) {
+            floatVariables_.insert(variable);
+        }
+    }
+}
+
 std::unique_ptr<likec::Statement> DefinitionGenerator::makeSwitch(const Jump *jump, const JumpTarget &target,
                                                                   const BasicBlock *nextBB, const BasicBlock *continueBB) {
     assert(target.address() && target.table());
@@ -1205,7 +1391,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
 
     if (term->isRead()) {
         if (const Term *substitute = getSubstitute(term)) {
-            return makeExpression(substitute);
+            return makeSubstitute(term, substitute);
         }
         if (const Term *whole = getSubstitutedDefinition(term)) {
             // An instruction reads the low part of a register, and often
@@ -1216,7 +1402,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
                  extension->operatorKind() == UnaryOperator::SIGN_EXTEND) &&
                 parent().makeType(parent().types().getType(extension->operand()))->isInteger()) whole = extension->operand();
             return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
-                parent().makeType(parent().types().getType(term)), makeExpression(whole));
+                parent().makeType(parent().types().getType(term)), makeSubstitute(term, whole));
         }
     }
 
@@ -1292,7 +1478,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
             return operand;
         case UnaryOperator::BITS_TO_FLOAT: {
             if (!parent().makeType(parent().types().getType(unary))->isFloat()) return operand;
-            if (parent().makeType(parent().types().getType(unary->operand()))->isFloat()) return operand;
+            if (isFloat(operand.get())) return operand;
             auto type = tree().makeFloatType(unary->size());
             const auto &bits = dataflow_.getValue(unary->operand())->abstractValue();
             if (bits.isConcrete()) return std::make_unique<likec::FloatingConstant>(bits.asConcrete(), type);
@@ -1303,7 +1489,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
             return call;
         }
         case UnaryOperator::FLOAT_TO_BITS: {
-            if (!parent().makeType(parent().types().getType(unary->operand()))->isFloat()) return operand;
+            if (!isFloat(operand.get())) return operand;
             if (parent().makeType(parent().types().getType(unary))->isFloat()) return operand;
             if (const auto *literal = operand->as<likec::FloatingConstant>()) {
                 if (literal->bits().size() == unary->size()) {

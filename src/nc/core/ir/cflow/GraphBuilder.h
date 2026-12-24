@@ -31,6 +31,10 @@ namespace ir {
 
 class Function;
 
+namespace dflow {
+    class Dataflow;
+}
+
 namespace cflow {
 
 class Graph;
@@ -46,8 +50,10 @@ class GraphBuilder {
      *
      * \param[out] graph Result graph.
      * \param[in] function Function to build control flow graph for.
+     * \param[in] dataflow Dataflow information for this function. Edges of
+     *                     conditional jumps that never happen are left out.
      */
-    void operator()(Graph &graph, const ir::Function *function) const;
+    void operator()(Graph &graph, const ir::Function *function, const dflow::Dataflow &dataflow) const;
 };
 
 } // namespace cflow

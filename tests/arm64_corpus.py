@@ -81,7 +81,7 @@ def check_tables(nocode, tools, cxx, out):
         assert "0xfc, 0xfd, 0xfe, 0xff" in text and len(bodies) == 17, sorted(bodies)
         # Nothing follows a call that does not return.
         for name, call in (("first_cleanup", "resume|fun_\\w+"), ("second_cleanup", "resume|fun_\\w+"), ("spilled_table", "abort")):
-            assert re.search(rf"\b({call})\(\w*\);\n    +\}} else \{{", bodies[name]), bodies[name]
+            assert re.search(rf"\b({call})\(\w*\);\n( +\}}|$)", bodies[name]), bodies[name]
         # Calls and jumps through integers are not valid in C++.
         valid = "void abort();\n" + re.sub(r"goto x0->f8;|\(\*x0\)->f28\(.*\);", "abort();", text)
         (path / "arm64_tables.cpp").write_text(valid, encoding="utf-8")

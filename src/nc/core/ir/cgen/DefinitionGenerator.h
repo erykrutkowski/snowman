@@ -104,6 +104,9 @@ class DefinitionGenerator: public DeclarationGenerator {
     likec::FunctionDefinition *definition_;
 
     boost::unordered_map<const ir::vars::Variable *, likec::VariableDeclaration *> variableDeclarations_;
+
+    /** Local variables that only hold floating-point numbers, although their type says something else. */
+    boost::unordered_set<const ir::vars::Variable *> floatVariables_;
     /** Local variable that other functions access as a structure. */
     struct StructObject {
         ByteSize begin; ///< Offset of the first byte in the stack frame.
@@ -318,6 +321,16 @@ private:
     std::unique_ptr<likec::Statement> makeJump(const BasicBlock *target, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB);
 
     /**
+     * Many functions have a single block with the return instruction.
+     *
+     * \param[in] basicBlock    Valid pointer to the target of a jump.
+     *
+     * \return Pointer to a return statement that can replace a goto to the
+     *         basic block, or nullptr if the basic block does more than that.
+     */
+    std::unique_ptr<likec::Statement> makeSharedReturn(const BasicBlock *basicBlock);
+
+    /**
      * Creates an appropriate LikeC statement for a jump to the given target.
      *
      * \param[in] jump          Valid pointer to a jump statement.
@@ -345,6 +358,36 @@ private:
      * \return Valid pointer to an expression having the type used in the prototype.
      */
     std::unique_ptr<likec::Expression> makePrototypeValue(const Term *term);
+
+    /**
+     * Finds variables that the function only copies and calculates with. All
+     * the fields of some structures have the same type. If one of them is a
+     * pointer, the variables for the other ones would become pointers, too.
+     */
+    void findFloatVariables();
+
+    /**
+     * \param[in] term Valid pointer to a term.
+     *
+     * \return Valid pointer to the type of a variable or of the memory which the term accesses.
+     */
+    const likec::Type *makeAccessType(const Term *term);
+
+    /**
+     * \param[in] expression Valid pointer to an expression.
+     *
+     * \return True if the expression is a floating-point number.
+     */
+    bool isFloat(const likec::Expression *expression);
+
+    /**
+     * \param[in] term Valid pointer to a read term.
+     * \param[in] value Valid pointer to the term whose value the read term has.
+     *
+     * \return Valid pointer to an expression for the value. If it is a
+     *         floating-point number, but the term is not, these are its bits.
+     */
+    std::unique_ptr<likec::Expression> makeSubstitute(const Term *term, const Term *value);
 
     /**
      * Creates a switch statement consisting of jumps only for a jump via a

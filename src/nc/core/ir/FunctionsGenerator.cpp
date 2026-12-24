@@ -37,6 +37,7 @@
 #include "Functions.h"
 #include "Program.h"
 #include "Statements.h"
+#include "Terms.h"
 
 #include <nc/core/arch/Instruction.h>
 
@@ -59,6 +60,76 @@ void dfs(
         if (visited.find(successor) == visited.end()) {
             dfs(cfg, successor, visited, trace);
         }
+    }
+}
+
+/**
+ * \return The register to which a statement writes a constant, or nullptr.
+ */
+const MemoryLocationAccess *getConstantWrite(const Statement *statement) {
+    const auto *assignment = statement ? statement->asAssignment() : nullptr;
+    return assignment && assignment->right()->asConstant() ? assignment->left()->asMemoryLocationAccess() : nullptr;
+}
+
+/**
+ * Lets jumps to blocks that only jump on go directly to the final target, and
+ * removes these blocks. Unoptimized code has many of them. They would hide
+ * conditions with several parts, breaks, and continues.
+ */
+void skipJumpsToJumps(Function *function) {
+    auto getNext = [&](const BasicBlock *basicBlock) -> BasicBlock * {
+        if (basicBlock == function->entry()) return nullptr;
+        auto *jump = basicBlock->getJump();
+        auto *next = jump && jump->isUnconditional() ? jump->thenTarget().basicBlock() : nullptr;
+        if (!next || basicBlock->statements().front() == jump) return next;
+        // 32-bit ARM instructions first set the program counter.
+        const auto *first = getConstantWrite(basicBlock->statements().front());
+        const auto *second = getConstantWrite(next->statements().front());
+        return first && second && first->memoryLocation() == second->memoryLocation() &&
+               basicBlock->statements().size() == 2 ? next : nullptr;
+    };
+    auto getFinal = [&](BasicBlock *basicBlock) -> BasicBlock * {
+        boost::unordered_set<const BasicBlock *> visited;
+        auto *result = basicBlock;
+        while (auto *next = getNext(result)) {
+            // An endless loop.
+            if (!visited.insert(result).second) return basicBlock;
+            result = next;
+        }
+        return result;
+    };
+
+    boost::unordered_set<const BasicBlock *> skipped, used;
+    auto redirect = [&](JumpTarget &target, const JumpTarget &other) {
+        if (!target.basicBlock()) return;
+        auto *final = getFinal(target.basicBlock());
+        // Conditional jumps have two different targets.
+        if (final == target.basicBlock() || final == other.basicBlock()) return;
+        skipped.insert(target.basicBlock());
+        target.setBasicBlock(final);
+    };
+    foreach (auto *basicBlock, function->basicBlocks()) {
+        if (auto *jump = basicBlock->getJump()) {
+            redirect(jump->thenTarget(), jump->elseTarget());
+            redirect(jump->elseTarget(), jump->thenTarget());
+        }
+    }
+    if (skipped.empty()) return;
+
+    // Skipped blocks can still be exception handlers or entries of jump tables.
+    CFG cfg(function->basicBlocks(), CFG::JUMPS_AND_HANDLERS);
+    std::vector<const BasicBlock *> trace;
+    foreach (const auto *basicBlock, function->basicBlocks()) {
+        if (!contains(skipped, basicBlock) && !getNext(basicBlock) && !contains(used, basicBlock)) {
+            dfs(cfg, basicBlock, used, trace);
+        }
+    }
+    std::vector<const BasicBlock *> unused;
+    foreach (const auto *basicBlock, function->basicBlocks()) {
+        if (getNext(basicBlock) && !contains(used, basicBlock)) unused.push_back(basicBlock);
+    }
+    foreach (const auto *basicBlock, unused) {
+        function->basicBlocks().erase(basicBlock);
     }
 }
 
@@ -178,6 +249,7 @@ std::unique_ptr<Function> FunctionsGenerator::makeFunction(const std::vector<con
         assert(clonedEntry != nullptr && "Entry must have been cloned.");
 
         function->setEntry(clonedEntry);
+        skipJumpsToJumps(function.get());
     }
 
     return function;

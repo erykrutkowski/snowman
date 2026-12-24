@@ -226,7 +226,7 @@ void MasterAnalyzer::structuralAnalysis(Context &context, const ir::Function *fu
 
     std::unique_ptr<ir::cflow::Graph> graph(new ir::cflow::Graph());
 
-    ir::cflow::GraphBuilder()(*graph, function);
+    ir::cflow::GraphBuilder()(*graph, function, *context.dataflows()->at(function));
     ir::cflow::StructureAnalyzer(*graph, *context.dataflows()->at(function)).analyze();
 
     context.graphs()->emplace(function, std::move(graph));
