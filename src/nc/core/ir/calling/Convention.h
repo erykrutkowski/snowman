@@ -60,6 +60,7 @@ private:
 
     std::vector<std::vector<MemoryLocation>> argumentGroups_; ///< Groups of locations through which arguments of different kinds can be passed.
     std::vector<MemoryLocation> returnValueLocations_; ///< List of memory locations that can be used for passing return values.
+    std::vector<MemoryLocation> returnValueExtensions_; ///< Registers that continue the first return value location.
     std::vector<MemoryLocation> argumentPairs_; ///< ABI-approved aligned pairs used by a single wide transfer.
 
     bool calleeCleanup_; ///< Callee cleans up arguments.
@@ -151,6 +152,12 @@ public:
     const std::vector<MemoryLocation> &returnValueLocations() const { return returnValueLocations_; }
 
     /**
+     * \return Registers that contain the rest of a value that does not fit into
+     *         the first return value location. They directly follow it.
+     */
+    const std::vector<MemoryLocation> &returnValueExtensions() const { return returnValueExtensions_; }
+
+    /**
      * \param memoryLocation A memory location.
      *
      * \return Possible return value location covering given memory location.
@@ -215,6 +222,13 @@ protected:
      * \param location Valid memory location.
      */
     void addReturnValueLocation(const MemoryLocation &location);
+
+    /**
+     * Adds a register that continues the first return value location.
+     *
+     * \param memoryLocation Memory location right after the previous one.
+     */
+    void addReturnValueExtension(const MemoryLocation &memoryLocation);
 
     /**
      * Sets whether callee cleans up arguments.

@@ -144,5 +144,11 @@ fadd_d b2b451698782e105
 fmsub_d e08e5a9ac5c93576
 fnmul_d f1ab32395c066be9
 fcvtzs_d f5383897e702e105
-float_single 2c378dcabf2118c5
+float_single 302d3b98f282e105
 fcmp_d f743d6ad306e9d45
+split_pair 7291c75fbab8641d
+upper_word 4ecb9cdabc1d1c65
+both_words 4ad341e3677878b9
+lower_word 1ae688700301d4c5
+pass_pair 7291c75fbab8641d
+upper_of_passed bc7a13ab583b3c9d

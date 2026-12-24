@@ -1,6 +1,7 @@
-/* Included twice by the register enumeration and the register constructor. */
+/* Included twice by the register enumeration and the register constructor.
+ * X0 and X1 are adjacent, since together they return up to 128 bits. */
 REG(x0, X0, 0, 0, 64, "")
-REG(x1, X1, 1, 0, 64, "")
+REG(x1, X1, 0, 64, 64, "")
 REG(x2, X2, 2, 0, 64, "")
 REG(x3, X3, 3, 0, 64, "")
 REG(x4, X4, 4, 0, 64, "")
@@ -32,7 +33,7 @@ REG(x29, X29, 29, 0, 64, "")
 REG(x30, X30, 30, 0, 64, "")
 REG(sp, SP, 31, 0, 64, "")
 REG(w0, W0, 0, 0, 32, "")
-REG(w1, W1, 1, 0, 32, "")
+REG(w1, W1, 0, 64, 32, "")
 REG(w2, W2, 2, 0, 32, "")
 REG(w3, W3, 3, 0, 32, "")
 REG(w4, W4, 4, 0, 32, "")

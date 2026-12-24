@@ -60,7 +60,7 @@ def check(nocode, path):
         ((0xd2800001, 0xf100003f, 0xda9f13e0, RET), "-1"),  # CSETM EQ
         ((0xd2800001, 0xda82e020, RET), "0"),  # CSINV AL always selects X1
         ((MOV7, 0xd2800801, 0x9ac12c00, RET), "7"),  # rotate by 64
-        ((MOV42, 0xd2800801, 0x93c00020, RET), "42"),  # EXTR by 0 uses Rm
+        ((MOV42, 0xd2800802, 0x93c00040, RET), "42"),  # EXTR by 0 uses Rm
         ((MOV7, 0xd2800421, 0x1ac12000, RET), "14"),  # W shift by 33
         ((MOV42, 0x937c0c00, RET), "-96"),  # SBFIZ X0, X0, 4, 4
         ((MOV42, 0x131d0c00, RET), "0xffffffd0"),  # SBFIZ W0 clears upper X0

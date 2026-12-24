@@ -237,10 +237,13 @@ bool EntryValues::isAvailable(const Call *call, const MemoryLocation &location) 
 }
 
 bool EntryValues::isIntact(const Call *call, const MemoryLocation &location) const {
+    // Two adjacent registers can pass a single argument.
+    BitSize size = 0;
     foreach (const auto &reg, nc::find(intact_, call)) {
         if (reg.covers(location)) return true;
+        if (location.covers(reg)) size += reg.size();
     }
-    return false;
+    return size == location.size();
 }
 
 }}}} // namespace nc::core::ir::calling

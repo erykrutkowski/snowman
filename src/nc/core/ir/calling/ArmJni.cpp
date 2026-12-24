@@ -118,9 +118,8 @@ MemoryLocation ArmJni::getReturnValueLocation(const Convention &convention, QCha
     if (a64 && (kind == 'F' || kind == 'D')) {
         return groups.size() > 1 ? groups[1].front().resized(wide ? 64 : 32) : MemoryLocation();
     }
-    // R0:R1 is not modeled as one return value.
-    if (!a64 && wide) return MemoryLocation();
-    return groups.front().front().resized(a64 && (wide || kind == 'L' || kind == 'M') ? 64 : 32);
+    // AArch32 returns 64 bits in R0:R1.
+    return groups.front().front().resized(wide || (a64 && (kind == 'L' || kind == 'M')) ? 64 : 32);
 }
 
 boost::optional<ArmJni> ArmJni::parse(const image::Symbol *symbol) {

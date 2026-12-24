@@ -82,6 +82,9 @@ class SignatureAnalyzer {
     /** Mapping of terms that represent potential return values in the hooks to callee ids. */
     boost::unordered_map<const Term *, CalleeId> speculativeReturnValueTerm2calleeId_;
 
+    /** Mapping from the terms for the other result registers in a hook to the term for the first one. */
+    boost::unordered_map<const Term *, const Term *> extensionTerm2returnValueTerm_;
+
     /** Mapping from a function to the term use information for this function. */
     boost::unordered_map<const Function *, std::unique_ptr<dflow::Uses>> function2uses_;
 
@@ -265,6 +268,17 @@ private:
      *         return and never read.
      */
     std::vector<MemoryLocation> getUnusedReturnValueLocations(const Jump *jump);
+
+    /**
+     * \param definition    Write to the register after the first return value location.
+     * \param lower         The first return value location.
+     * \param dataflow      Dataflow information of the function.
+     * \param uses          Uses of terms in the function.
+     *
+     * \return True if the otherwise unused value is a part of the return value.
+     */
+    bool isUpperHalf(const Term *definition, const MemoryLocation &lower, const dflow::Dataflow &dataflow,
+                     const dflow::Uses &uses);
 
     /**
      * \param term Valid pointer to a term.

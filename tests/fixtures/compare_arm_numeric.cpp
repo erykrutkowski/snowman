@@ -178,6 +178,7 @@ static void scalars(double a, double b, double c) {
     FP(offset_f(x));
     FP(affine_f(x, y, z));
     FP(add_d(a, b));
+    FP(pass_d(a));
     FP(diff_d(a, b, c));
     FP(widen(x));
     FP(narrow(a));

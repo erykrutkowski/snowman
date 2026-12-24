@@ -155,6 +155,7 @@ public:
         }
         addArgumentGroup(std::move(floats));
         addReturnValueLocation(Registers::x0()->memoryLocation());
+        addReturnValueExtension(Registers::x1()->memoryLocation());
         addReturnValueLocation(Registers::d0()->memoryLocation());
         addEnterStatement(std::make_unique<core::ir::Assignment>(
             std::make_unique<core::ir::MemoryLocationAccess>(Registers::x30()->memoryLocation()),

@@ -185,7 +185,13 @@ vector ins_elem_b, mov v0.b[2], v1.b[13]
 vector ins_elem_h, mov v0.h[6], v1.h[1]
 vector ins_elem_s, mov v0.s[0], v1.s[3]
 vector ins_elem_d, mov v0.d[1], v1.d[0]
-vector scalar_clears, fmov s0, s1
+/* Bits 32 to 63 have no defined value after a write to an S register. */
+.macro clears
+    fmov s0, s1
+    fmov w0, s0
+    fmov d0, x0
+.endm
+vector scalar_clears, clears
 vector double_clears, fmov d0, d1
 
 .macro lane name, insn:vararg
@@ -344,12 +350,37 @@ float fadd_d, fadd d0, d1, d2
 float fmsub_d, fmsub d0, d1, d2, d0
 float fnmul_d, fnmul d0, d1, d2
 float fcvtzs_d, fcvtzs x0, d1
-float float_single, fcvt s0, d1
+.macro round_trip
+    fcvt s0, d1
+    fcvt d0, s0
+.endm
+float float_single, round_trip
 begin fcmp_d
     scvtf d1, x1
     scvtf d2, x2
     fcmp d1, d2
     flags
 end fcmp_d
+
+// Results of 128 bits use X0 and X1.
+begin split_pair
+    eor x2, x0, x1, lsl #3
+    add x0, x0, x1
+    mov x1, x2
+end split_pair
+
+.macro caller name, target, insn
+begin \name
+    stp x29, x30, [sp, #-16]!
+    bl \target
+    \insn
+    ldp x29, x30, [sp], #16
+end \name
+.endm
+caller upper_word, split_pair, "mov x0, x1"
+caller both_words, split_pair, "eor x0, x0, x1, ror #7"
+caller lower_word, split_pair, "add x0, x0, #1"
+caller pass_pair, split_pair
+caller upper_of_passed, pass_pair, "mvn x0, x1"
 
 .section .note.GNU-stack,"",%progbits

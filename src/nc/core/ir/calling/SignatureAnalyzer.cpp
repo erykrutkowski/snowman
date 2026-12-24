@@ -145,6 +145,11 @@ void SignatureAnalyzer::computeMappings() {
                     foreach (const auto &locationAndTerm, hooks_.getCallHook(call)->speculativeReturnValueTerms()) {
                         speculativeReturnValueTerm2calleeId_[locationAndTerm.second] = id;
                     }
+                    foreach (const auto &locationAndTerm, hooks_.getCallHook(call)->speculativeExtensionTerms()) {
+                        speculativeReturnValueTerm2calleeId_[locationAndTerm.second] = id;
+                        extensionTerm2returnValueTerm_[locationAndTerm.second] =
+                            hooks_.getCallHook(call)->speculativeReturnValueTerms().front().second;
+                    }
                 } else if (auto jump = statement->asJump()) {
                     if (dflow::isReturn(jump, dataflow)) {
                         auto id = getCalleeId(function);
@@ -154,6 +159,11 @@ void SignatureAnalyzer::computeMappings() {
 
                         foreach (const auto &locationAndTerm, hooks_.getReturnHook(jump)->speculativeReturnValueTerms()) {
                             speculativeReturnValueTerm2calleeId_[locationAndTerm.second] = id;
+                        }
+                        foreach (const auto &locationAndTerm, hooks_.getReturnHook(jump)->speculativeExtensionTerms()) {
+                            speculativeReturnValueTerm2calleeId_[locationAndTerm.second] = id;
+                            extensionTerm2returnValueTerm_[locationAndTerm.second] =
+                                hooks_.getReturnHook(jump)->speculativeReturnValueTerms().front().second;
                         }
                     }
                 }
@@ -548,6 +558,46 @@ bool SignatureAnalyzer::computeReturnValue(const CalleeId &calleeId) {
         returnValueLocation = it->second.location;
     }
 
+    // A function leaves the upper part of a large result in its registers.
+    if (returnValueLocation && !convention->returnValueExtensions().empty() &&
+        returnValueLocation.covers(convention->returnValueLocations().front())) {
+        const auto lower = convention->returnValueLocations().front();
+        while (returnValueLocation.size() > lower.size()) {
+            const std::size_t last = returnValueLocation.size() / lower.size() == 2 ? 0 : 1;
+            bool hasReturns = false, plausible = false;
+            foreach (auto function, referrers.functions) {
+                foreach (auto ret, nc::find(function2returns_, function)) {
+                    hasReturns = true;
+                    const auto *term = hooks_.getReturnHook(ret)->speculativeExtensionTerms()[last].second;
+                    foreach (const auto &chunk, dataflows_.at(function)->getDefinitions(term).chunks()) {
+                        foreach (const Term *definition, chunk.definitions()) {
+                            plausible = plausible || intersect(definition, chunk.location());
+                        }
+                    }
+                }
+            }
+            // Import stubs jump to an unknown address.
+            const bool unknownBody = std::all_of(referrers.functions.begin(), referrers.functions.end(),
+                [&](const Function *function) {
+                    return nc::find(function2returns_, function).empty() && nc::find(function2calls_, function).empty();
+                });
+            if (plausible || (!hasReturns && unknownBody)) break;
+            returnValueLocation = lower.resized(returnValueLocation.size() / 2);
+        }
+    }
+
+    // The callers of a function can ignore the upper half of its result.
+    if (returnValueLocation && !convention->returnValueExtensions().empty() &&
+        nc::contains(convention->returnValueLocations(), returnValueLocation) && !referrers.calls.empty()) {
+        foreach (auto function, referrers.functions) {
+            foreach (auto ret, nc::find(function2returns_, function)) {
+                foreach (const auto &memoryLocation, getUnusedReturnValueLocations(ret)) {
+                    if (memoryLocation.covers(returnValueLocation)) returnValueLocation = memoryLocation;
+                }
+            }
+        }
+    }
+
     auto &oldReturnValueLocation = id2returnValue_[calleeId];
     if (oldReturnValueLocation != returnValueLocation) {
         oldReturnValueLocation = returnValueLocation;
@@ -623,8 +673,11 @@ std::vector<std::pair<MemoryLocation, bool>> SignatureAnalyzer::getUndefinedUses
         return std::none_of(slotUses.begin(), slotUses.end(),
             [&](const dflow::Uses::Use &use) {
                 const auto *load = use.term()->statement()->asAssignment();
-                const bool dead = load && load->right() == use.term() && uses.getUses(load->left()).empty();
-                return use.term()->isRead() && !dead;
+                if (!load || load->right() != use.term()) return use.term()->isRead();
+                const auto &loadUses = uses.getUses(load->left());
+                return std::any_of(loadUses.begin(), loadUses.end(), [&](const dflow::Uses::Use &loadUse) {
+                    return intersect(loadUse.term(), loadUse.location());
+                });
             });
     };
     foreach (const auto &read, entryValues.reads()) {
@@ -777,7 +830,85 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUsedReturnValueLocations(const
         }
     }
 
+    // A read of the next register after the call can only be a read of the
+    // rest of a larger value. The callee does not preserve these registers.
+    const auto &dataflow = *dataflows_.at(function);
+    const auto &extensions = callHook->speculativeExtensionTerms();
+    auto isExtensionUse = [&](const dflow::Uses::Use &use) {
+        if (!intersect(use.term(), use.location())) return false;
+        if (const auto *returned = nc::find(extensionTerm2returnValueTerm_, use.term())) {
+            // The function returns the entire result of the call.
+            foreach (const auto &chunk, dataflow.getDefinitions(returned).chunks()) {
+                if (nc::contains(chunk.definitions(), callHook->speculativeReturnValueTerms().front().second)) return true;
+            }
+            return false;
+        }
+        // A predicated write and a read with the same predicate look as if
+        // the read could see the older value.
+        foreach (const auto &chunk, dataflow.getDefinitions(use.term()).chunks()) {
+            if (!chunk.location().overlaps(use.location())) continue;
+            foreach (const Term *definition, chunk.definitions()) {
+                if (!nc::contains(extensionTerm2returnValueTerm_, definition)) return false;
+            }
+        }
+        return true;
+    };
+    for (std::size_t i = extensions.size(); i-- > 0;) {
+        const auto &extensionUses = uses.getUses(extensions[i].second);
+        if (std::any_of(extensionUses.begin(), extensionUses.end(), isExtensionUse)) {
+            const auto first = callHook->speculativeReturnValueTerms().front().first;
+            const auto wide = first.resized(first.size() * (i == 0 ? 2 : 4));
+            result.erase(std::remove_if(result.begin(), result.end(),
+                [&](const MemoryLocation &location) { return location.overlaps(first); }), result.end());
+            result.push_back(wide);
+            break;
+        }
+    }
+
     return result;
+}
+
+/**
+ * Functions seldom leave an unused value in the second result register. If
+ * they do, it is the upper half of the result, unless the instruction has
+ * another purpose.
+ */
+bool SignatureAnalyzer::isUpperHalf(const Term *definition, const MemoryLocation &lower, const dflow::Dataflow &dataflow,
+                                    const dflow::Uses &uses) {
+    const auto *assignment = definition->statement() ? definition->statement()->asAssignment() : nullptr;
+    if (!assignment || assignment->left() != definition || !assignment->instruction()) return false;
+
+    // POP into an arbitrary register frees stack space.
+    const auto &source = dataflow.getMemoryLocation(assignment->right());
+    if (source && source.domain() == MemoryDomain::STACK && dataflow.getDefinitions(assignment->right()).empty()) return false;
+
+    auto isShifted = [](const Term *term) {
+        const auto *truncate = term->asUnaryOperator();
+        const auto *shift = truncate && truncate->operatorKind() == UnaryOperator::TRUNCATE ?
+            truncate->operand()->asBinaryOperator() : nullptr;
+        return shift && (shift->operatorKind() == BinaryOperator::SHR || shift->operatorKind() == BinaryOperator::SAR);
+    };
+
+    foreach (const auto *statement, assignment->basicBlock()->statements()) {
+        const auto *other = statement->instruction() == assignment->instruction() ? statement->asAssignment() : nullptr;
+        if (!other || other == assignment || !other->left()->asMemoryLocationAccess()) continue;
+        const auto &location = other->left()->asMemoryLocationAccess()->memoryLocation();
+        if (location.size() == 1) {
+            // A comparison of 64-bit values also computes a difference.
+            const auto &flagUses = uses.getUses(other->left());
+            if (std::any_of(flagUses.begin(), flagUses.end(), [&](const dflow::Uses::Use &use) {
+                    return use.term()->statement() && use.term()->statement()->instruction() != assignment->instruction();
+                })) return false;
+        } else if (location == lower) {
+            // Two registers with one instruction: a load, or a product with
+            // its halves in this order. A write-back does not qualify.
+            const bool loads = assignment->right()->asDereference() && other->right()->asDereference();
+            if (!loads && !isShifted(assignment->right())) return false;
+        } else if (location.domain() == lower.domain() && !other->right()->asConstant()) {
+            return false; // An assignment of a constant updates the program counter.
+        }
+    }
+    return true;
 }
 
 // A legacy scalar SSE load or calculation can leave zeroes above its
@@ -885,7 +1016,14 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
                     if (!used) {
                         // A single wide transfer to the return register pair
                         // is stronger evidence than independent writes to R0/R1.
-                        const auto &written = dataflow.getMemoryLocation(definition);
+                        auto written = dataflow.getMemoryLocation(definition);
+                        if (convention && locationAndTerm.first != convention->returnValueLocations().front()) {
+                            // S0 can be a half of a double that another function returned.
+                            if (auto calleeId = nc::find(speculativeReturnValueTerm2calleeId_, definition)) {
+                                const auto returned = nc::find(id2returnValue_, calleeId);
+                                if (returned && returned.covers(written)) written = returned;
+                            }
+                        }
                         if (convention && written.size() > locationAndTerm.first.size() &&
                             written.addr() == locationAndTerm.first.addr() &&
                             convention->isArgumentPair(written) && written.covers(locationAndTerm.first)) {
@@ -899,6 +1037,31 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
         }
 
         if (unusedPart && unusedPart.addr() == locationAndTerm.first.addr()) {
+            const auto &extensions = returnHook->speculativeExtensionTerms();
+            if (!extensions.empty() && unusedPart == locationAndTerm.first &&
+                locationAndTerm.first == returnHook->speculativeReturnValueTerms().front().first) {
+                foreach (const auto &chunk, dataflow.getDefinitions(extensions.front().second).chunks()) {
+                    foreach (const Term *definition, chunk.definitions()) {
+                        const auto part = intersect(definition, chunk.location());
+                        if (!part || part != extensions.front().first) continue;
+                        const auto &definitionUses = uses.getUses(definition);
+                        const bool used = std::any_of(definitionUses.begin(), definitionUses.end(),
+                            [&](const dflow::Uses::Use &use) {
+                                return use.term() != extensions.front().second && intersect(use.term(), use.location()) &&
+                                       !isDeadFlag(use.term(), uses);
+                            });
+                        // The rest of a result that another function returned
+                        // counts only together with its first register.
+                        if (const auto *first = nc::find(extensionTerm2returnValueTerm_, definition)) {
+                            foreach (const auto &lower, defs.chunks()) {
+                                if (nc::contains(lower.definitions(), first)) unusedPart.merge(part);
+                            }
+                        } else if (!used && isUpperHalf(definition, locationAndTerm.first, dataflow, uses)) {
+                            unusedPart.merge(part);
+                        }
+                    }
+                }
+            }
             result.push_back(unusedPart);
         }
     }

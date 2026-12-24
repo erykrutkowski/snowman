@@ -454,8 +454,17 @@ fromlane vmov_from_s8, vmov.s8 r0, d7[2]
 fromlane vmov_swapped, vmov r1, r0, d16
 fromlane vmov_odd_pair, vmov r3, r0, d7
 
+.macro clear
+    vmov.i8 q14, #0x11
+    vst1.8 {d28, d29}, [r12]
+    add r12, r12, #16
+    vst1.8 {d28, d29}, [r12]
+    sub r12, r12, #16
+.endm
+
 /* A frame with the arguments, and eight more words to overwrite. */
-.macro frame name, insn:vararg
+/* The instructions follow the name. A semicolon would end the macro call. */
+.macro frame name, first, second, third
 begin \name
     sub sp, sp, #64
     stm sp, {r0-r3}
@@ -463,7 +472,10 @@ begin \name
     stm r12, {r0-r3}
     add r12, sp, #32
     mov r1, sp
-    \insn
+    clear
+    \first
+    \second
+    \third
     ldr r0, [sp, #32]
     ldr r2, [sp, #36]
     eor r0, r0, r2, ror #5
@@ -480,24 +492,51 @@ begin \name
 end \name
 .endm
 
-.macro clear
-    vmov.i8 q14, #0x11
-    vst1.8 {d28, d29}, [r12]
-    add r12, r12, #16
-    vst1.8 {d28, d29}, [r12]
-    sub r12, r12, #16
-.endm
+frame vst1_copy, "vld1.32 {d16, d17}, [r1]", "vst1.32 {d16, d17}, [r12]"
+frame vst1_copy4, "vld1.8 {d16-d19}, [r1]!", "vst1.8 {d16-d19}, [r12]!"
+frame vst1_copy3, "mov r2, #8", "vld1.64 {d4-d6}, [r1], r2", "vst1.16 {d4-d6}, [r12], r2"
+frame vst1_copy1, "vld1.16 {d31}, [r1]!", "vst1.16 {d31}, [r12]!"
+frame vld1_lane, "vld1.32 {d28[1]}, [r1]!", "vst1.32 {d28}, [r12]"
+frame vld1_lane16, "vld1.16 {d29[2]}, [r1]", "vst1.32 {d28, d29}, [r12]"
+frame vld1_lane8, "vld1.8 {d28[3]}, [r1]!", "vst1.32 {d28, d29}, [r12]"
+frame vst1_lane, "vld1.32 {d16, d17}, [r1]", "vst1.32 {d17[1]}, [r12]!"
+frame vst1_lane16, "vld1.32 {d16, d17}, [r1]", "vst1.16 {d16[3]}, [r12]"
+frame vst1_lane8, "vld1.32 {d16, d17}, [r1]", "vst1.8 {d17[6]}, [r12]!"
+frame vld1_all, "vld1.32 {d16[], d17[]}, [r1]!", "vst1.32 {d16, d17}, [r12]"
+frame vld1_all8, "vld1.8 {d16[]}, [r1]", "vst1.32 {d16}, [r12]"
+frame vld1_all16, "vld1.16 {d16[], d17[]}, [r1]", "vst1.32 {d16, d17}, [r12]"
 
-frame vst1_copy, clear; vld1.32 {d16, d17}, [r1]; vst1.32 {d16, d17}, [r12]
-frame vst1_copy4, clear; vld1.8 {d16-d19}, [r1]!; vst1.8 {d16-d19}, [r12]!
-frame vst1_copy3, clear; mov r2, #8; vld1.64 {d4-d6}, [r1], r2; vst1.16 {d4-d6}, [r12], r2
-frame vst1_copy1, clear; vld1.16 {d31}, [r1]!; vst1.16 {d31}, [r12]!
-frame vld1_lane, clear; vld1.32 {d28[1]}, [r1]!; vst1.32 {d28}, [r12]
-frame vld1_lane16, clear; vld1.16 {d29[2]}, [r1]; vst1.32 {d28, d29}, [r12]
-frame vld1_lane8, clear; vld1.8 {d28[3]}, [r1]!; vst1.32 {d28, d29}, [r12]
-frame vst1_lane, clear; vld1.32 {d16, d17}, [r1]; vst1.32 {d17[1]}, [r12]!
-frame vst1_lane16, clear; vld1.32 {d16, d17}, [r1]; vst1.16 {d16[3]}, [r12]
-frame vst1_lane8, clear; vld1.32 {d16, d17}, [r1]; vst1.8 {d17[6]}, [r12]!
-frame vld1_all, clear; vld1.32 {d16[], d17[]}, [r1]!; vst1.32 {d16, d17}, [r12]
-frame vld1_all8, clear; vld1.8 {d16[]}, [r1]; vst1.32 {d16}, [r12]
-frame vld1_all16, clear; vld1.16 {d16[], d17[]}, [r1]; vst1.32 {d16, d17}, [r12]
+/* Results of 64 bits use R0 and R1. The run-time library returns a quotient
+ * in R0 and R1, and a remainder in R2 and R3. */
+begin split_pair
+    eor r2, r0, r1, lsl #3
+    add r0, r0, r1
+    mov r1, r2
+end split_pair
+
+begin split_four
+    push {r4, lr}
+    add r4, r0, r2
+    eor r3, r1, r2, ror #3
+    sub r2, r0, r1
+    mov r1, #5
+    mov r0, r4
+    pop {r4, pc}
+.size split_four, .-split_four
+
+.macro caller name, target, first, second
+begin \name
+    push {r4, lr}
+    bl \target
+    \first
+    \second
+    pop {r4, pc}
+.size \name, .-\name
+.endm
+caller upper_word, split_pair, "mov r0, r1"
+caller both_words, split_pair, "eor r0, r0, r1, ror #7"
+caller lower_word, split_pair, "add r0, r0, #1"
+caller pass_pair, split_pair
+caller upper_of_passed, pass_pair, "mvn r0, r1"
+caller third_word, split_four, "mov r0, r2"
+caller last_words, split_four, "add r0, r3, r2, lsl #1"

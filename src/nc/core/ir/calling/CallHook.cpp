@@ -123,6 +123,11 @@ CallHook::CallHook(const Convention *convention, const CallSignature *signature,
             speculativeReturnValueTerms_.push_back(std::make_pair(memoryLocation, term.get()));
             addReturnValueWrite(std::move(term));
         }
+        foreach (const auto &memoryLocation, convention->returnValueExtensions()) {
+            auto term = std::make_unique<MemoryLocationAccess>(memoryLocation);
+            speculativeExtensionTerms_.push_back(std::make_pair(memoryLocation, term.get()));
+            addReturnValueWrite(std::move(term));
+        }
     }
 
     if (convention->calleeCleanup() && stackArgumentsSize) {

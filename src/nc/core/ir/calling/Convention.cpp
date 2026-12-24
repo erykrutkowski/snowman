@@ -232,8 +232,8 @@ void Convention::addArgumentGroup(std::vector<MemoryLocation> memoryLocations) {
 
 MemoryLocation Convention::getReturnValueLocationCovering(const MemoryLocation &memoryLocation) const {
     foreach (const auto &returnValueLocation, returnValueLocations_) {
-        if (isArgumentPair(memoryLocation) && memoryLocation.addr() == returnValueLocation.addr() &&
-            memoryLocation.covers(returnValueLocation)) return memoryLocation;
+        if (memoryLocation.addr() == returnValueLocation.addr() && memoryLocation.covers(returnValueLocation) &&
+            (isArgumentPair(memoryLocation) || !returnValueExtensions_.empty())) return returnValueLocation;
         if (returnValueLocation.covers(memoryLocation)) {
             return returnValueLocation;
         }
@@ -244,6 +244,13 @@ MemoryLocation Convention::getReturnValueLocationCovering(const MemoryLocation &
 void Convention::addReturnValueLocation(const MemoryLocation &memoryLocation) {
     assert(memoryLocation);
     returnValueLocations_.push_back(memoryLocation);
+}
+
+void Convention::addReturnValueExtension(const MemoryLocation &memoryLocation) {
+    assert(!returnValueLocations_.empty());
+    assert(memoryLocation.addr() == (returnValueExtensions_.empty() ? returnValueLocations_.front()
+                                                                    : returnValueExtensions_.back()).endAddr());
+    returnValueExtensions_.push_back(memoryLocation);
 }
 
 void Convention::addEnterStatement(std::unique_ptr<Statement> statement) {

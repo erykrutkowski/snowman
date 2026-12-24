@@ -42,6 +42,9 @@ int above_f(float x, float y) { return x > y; }
 int le_f(float x, float y) { return x <= y; }
 int equal_zero(float x) { return x == 0; }
 double add_d(double x, double y) { return x + y; }
+/* Without hard-float, the argument stays in R0 and R1. */
+__attribute__((noinline, visibility("hidden"))) double half_d(double x) { return x * 0.5; }
+double pass_d(double x) { return half_d(x); }
 double diff_d(double x, double y, double z) { return x * y - z; }
 double widen(float x) { return (double)x; }
 float narrow(double x) { return (float)x; }
