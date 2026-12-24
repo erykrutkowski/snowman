@@ -28,8 +28,10 @@
 #include <QCoreApplication>
 
 #include <cassert>
+#include <set>
 #include <vector>
 
+#include <boost/optional.hpp>
 #include <boost/unordered_map.hpp>
 
 #include <nc/common/CancellationToken.h>
@@ -47,6 +49,7 @@ namespace image {
 
 namespace ir {
     class Assignment;
+    class Statement;
     class BasicBlock;
     class Call;
     class Jump;
@@ -80,6 +83,7 @@ class IRGenerator {
     const LogToken &log_; ///< Log token.
     std::unique_ptr<arch::Disassembler> disassembler_; ///< Disassembler.
     std::vector<ir::Jump *> relativeJumps_; ///< Jumps that seem to use a table of offsets.
+    std::set<ByteAddr> dataAddresses_; ///< Addresses outside of the code that the program computes.
 
     /** Mapping from a basic block to its known predecessors. */
     typedef boost::unordered_map<const ir::BasicBlock *, std::vector<ir::BasicBlock *>> Predecessors;
@@ -269,18 +273,87 @@ private:
      */
     void extendPath(std::vector<ir::BasicBlock *> &path, const Predecessors &predecessors) const;
 
+    /** Source of the size of a table of jump targets. */
+    enum class TableSize {
+        CHECK, ///< Bounds check on the path to the jump.
+        MASK,  ///< Known bits of the index.
+        GUESS  ///< Contents of the table.
+    };
+
+    /**
+     * Reads a table of offsets for a jump. The computation of the target must
+     * be on each path to the jump, and so must be the bounds check, if there
+     * is one. The function makes the path longer until it finds them.
+     *
+     * \param[in]     path         End of the path. The jump terminates the last basic block.
+     * \param[in]     predecessors Mapping from a basic block to its known predecessors.
+     * \param[in]     source       Where the size of the table comes from.
+     * \param[in,out] npaths       Number of examined paths.
+     * \param[in,out] entries      The addresses of all branches.
+     *
+     * \return False if there is a path without them.
+     */
+    bool findJumpTableEntries(const std::vector<ir::BasicBlock *> &path, const Predecessors &predecessors,
+                              TableSize source, std::size_t &npaths, std::vector<ByteAddr> &entries);
+
     /**
      * Reads a table of offsets for a jump.
      *
      * \param[in] path          Basic blocks always executed one after another. The jump terminates the last one.
      * \param[in] predecessors  Mapping from a basic block to its known predecessors.
-     *
-     * \param[in] unchecked     Whether to guess the size of a table without a bounds check.
+     * \param[in] source        Where the size of the table comes from.
+     * \param[out] isPossible   False if a condition on the path always leads to another basic block.
      *
      * \returns The addresses of all branches, or nothing if the size of the table is not known.
      */
     std::vector<ByteAddr> getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path,
-                                                      const Predecessors &predecessors, bool unchecked);
+                                                      const Predecessors &predecessors, TableSize source,
+                                                      bool &isPossible);
+
+    /**
+     * Finds the assignments that give a register its value before a basic
+     * block, also through copies in other registers.
+     *
+     * \param[in]  location     Memory location of the register.
+     * \param[in]  basicBlock   Valid pointer to the basic block.
+     * \param[in]  predecessors Mapping from a basic block to its known predecessors.
+     * \param[out] direct       Left hand sides of the assignments to this register.
+     * \param[out] results      Left hand sides of the assignments that compute the value.
+     * \param[in]  lowPart      Whether the location can be the low part of what an assignment writes.
+     *
+     * \return False if the value can come from somewhere else.
+     */
+    bool findDefinitions(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
+                         const Predecessors &predecessors, std::vector<const ir::Term *> &direct,
+                         std::vector<const ir::Term *> &results, bool lowPart);
+
+    /**
+     * Computes the values in a basic block, up to the given statement.
+     *
+     * \param[in] last     Valid pointer to the statement.
+     * \param     dataflow Dataflow where the values must be stored.
+     */
+    void executeUntil(const ir::Statement *last, ir::dflow::Dataflow &dataflow);
+
+    /**
+     * \param[in] index     Valid pointer to a term.
+     * \param[in] dataflow  Dataflow information.
+     *
+     * \return The largest value of the term if only its low bits are not known to be zero.
+     */
+    static boost::optional<ConstantValue> getIndexMask(const ir::Term *index, const ir::dflow::Dataflow &dataflow);
+
+    /**
+     * Like the previous function, but for an index computed before the given
+     * basic block.
+     *
+     * \param[in] index        Valid pointer to a term.
+     * \param[in] basicBlock   Valid pointer to the basic block.
+     * \param[in] predecessors Mapping from a basic block to its known predecessors.
+     * \param[in] dataflow     Dataflow information.
+     */
+    boost::optional<ConstantValue> findIndexMask(const ir::Term *index, const ir::BasicBlock *basicBlock,
+                                                 const Predecessors &predecessors, const ir::dflow::Dataflow &dataflow);
 
     /**
      * Finds the assignment that gives a register a constant value before a
@@ -298,15 +371,27 @@ private:
                                            const Predecessors &predecessors, ir::dflow::Dataflow &dataflow);
 
     /**
+     * LLVM lets the entries for impossible values of the index lead to the end
+     * of the function.
+     *
+     * \param address Address in a table of jump targets.
+     * \param jump    Valid pointer to the jump that uses the table.
+     *
+     * \return True if this is the address after the last instruction of the function with the jump.
+     */
+    bool isFunctionEnd(ByteAddr address, const ir::Jump *jump) const;
+
+    /**
      * Guesses which entries belong to a jump table.
      *
      * \param entries      Addresses of branches that follow each other in the table.
+     * \param maxSize      Number of entries that fit before the next object in the memory.
      * \param jump         Jump that uses the table.
      * \param predecessors Mapping from a basic block to its known predecessors.
      *
      * \return Number of valid entries.
      */
-    std::size_t getJumpTableSize(const std::vector<ByteAddr> &entries, const ir::Jump *jump,
+    std::size_t getJumpTableSize(const std::vector<ByteAddr> &entries, std::size_t maxSize, const ir::Jump *jump,
                                  const Predecessors &predecessors) const;
 
     /**

@@ -53,7 +53,7 @@ public:
      * Constructor.
      *
      * \param address    Jump target address.
-     * \param basicBlock Pointer to the target basic block. Can be nullptr.
+     * \param basicBlock Pointer to the target basic block. nullptr means that the program never uses the entry.
      * */
     JumpTableEntry(ByteAddr address, BasicBlock *basicBlock = nullptr):
         address_(address), basicBlock_(basicBlock)

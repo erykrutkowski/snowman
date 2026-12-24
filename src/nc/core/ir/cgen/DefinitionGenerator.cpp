@@ -456,7 +456,8 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
             newSwitchContext.setValueType(tree().makeIntegerType(witch->switchTerm()->size(), true));
 
             for (std::size_t i = 0, size = witch->jumpTableSize(); i < size; ++i) {
-                newSwitchContext.addCaseValue((*jumpTable)[i].address(), i);
+                // The other values are impossible.
+                if ((*jumpTable)[i].basicBlock()) newSwitchContext.addCaseValue((*jumpTable)[i].address(), i);
             }
 
             if (witch->defaultBasicBlock()) {
@@ -996,7 +997,11 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeSwitch(const JumpTarg
     std::vector<std::pair<const BasicBlock *, std::vector<ConstantValue>>> cases;
     ConstantValue value = 0;
     foreach (const auto &entry, *target.table()) {
-        if (!entry.basicBlock()) return nullptr;
+        if (!entry.basicBlock()) {
+            // The program never uses this value.
+            ++value;
+            continue;
+        }
         auto i = std::find_if(cases.begin(), cases.end(),
             [&](const std::pair<const BasicBlock *, std::vector<ConstantValue>> &pair) { return pair.first == entry.basicBlock(); });
         if (i == cases.end()) i = cases.insert(cases.end(), std::make_pair(entry.basicBlock(), std::vector<ConstantValue>()));
