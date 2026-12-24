@@ -359,9 +359,13 @@ bool DataflowAnalyzer::findFrameObjects() {
     std::set<ByteSize> savedRegisters;
     std::set<ByteSize> preserved; // Ends of saved registers that belong to the caller.
     std::set<ByteSize> addressed; // Offsets of variables that have a pointer to them.
+    std::set<ByteSize> stored; // Those with a pointer in memory that other functions and unknown pointers can access.
     foreach (const auto &termAndLocation, dataflow().term2location()) {
         const auto *term = termAndLocation.first;
         const auto &location = termAndLocation.second;
+        if (term->isWrite() && term->source() && !isTracked(location) && term->size() == stackPointer->memoryLocation().size()) {
+            if (const auto offset = getLocalOffset(term)) stored.insert(*offset);
+        }
         if (!location || location.domain() != MemoryDomain::STACK || location.addr() >= 0 ||
             !(term->isRead() || term->isWrite())) continue;
         locations.push_back(location);
@@ -439,9 +443,10 @@ bool DataflowAnalyzer::findFrameObjects() {
         if (i == term2value.end() || !i->second->abstractValue().isComplete()) continue;
         const auto &value = i->second->abstractValue();
         const auto maximum = value.oneBits();
-        const auto minimum = value.oneBits() & ~value.zeroBits();
         if (maximum < 0x100000) {
-            addObject(*base + minimum, std::min<ByteSize>(*base + maximum + dereference->size() / CHAR_BIT, getLimit(*base)));
+            // The first elements belong to the array even if the index is
+            // never that small: the address is relative to them.
+            addObject(*base, std::min<ByteSize>(*base + maximum + dereference->size() / CHAR_BIT, getLimit(*base)));
             elementAddresses.insert(binary);
         }
     }
@@ -514,9 +519,15 @@ bool DataflowAnalyzer::findFrameObjects() {
         }
     }
 
+    std::set<ByteSize> escaping;
     foreach (const auto &termAndEscape, dataflow().escapes()) {
-        addressed.insert(termAndEscape.second.offset);
+        escaping.insert(termAndEscape.second.offset);
     }
+    // The end of a buffer can be the place of a saved register.
+    foreach (const auto offset, stored) {
+        if (!nc::contains(savedRegisters, offset)) escaping.insert(offset);
+    }
+    addressed.insert(escaping.begin(), escaping.end());
 
     // Locations that the function only writes to.
     auto unread = written;
@@ -529,11 +540,30 @@ bool DataflowAnalyzer::findFrameObjects() {
     }
 
     /*
+     * The function can load the address of its own variable from the memory.
+     * The accesses through such pointers show how large the variable can be.
+     */
+    ByteSize accessedSize = 0;
+    if (!stored.empty()) {
+        foreach (const auto &termAndLocation, dataflow().term2location()) {
+            const auto *dereference = termAndLocation.first->asDereference();
+            if (!dereference || termAndLocation.second) continue;
+            ByteSize offset = 0;
+            const auto *sum = dereference->address()->asBinaryOperator();
+            if (sum && sum->operatorKind() == BinaryOperator::ADD) {
+                const auto i = term2value.find(sum->right());
+                if (i == term2value.end() || !i->second->abstractValue().isConcrete()) continue;
+                offset = i->second->abstractValue().asConcrete().signedValue();
+            }
+            accessedSize = std::max(accessedSize, offset + dereference->size() / CHAR_BIT);
+        }
+    }
+
+    /*
      * Buffers that only other functions access. They end where something
      * else in the frame starts.
      */
-    foreach (const auto &termAndEscape, dataflow().escapes()) {
-        const auto begin = termAndEscape.second.offset;
+    foreach (const auto begin, escaping) {
         auto end = getLimit(begin);
         const auto next = addressed.upper_bound(begin);
         if (next != addressed.end()) end = std::min(end, *next);
@@ -545,9 +575,13 @@ bool DataflowAnalyzer::findFrameObjects() {
             if (location.addr() <= begin * CHAR_BIT) accessed = std::max(accessed, location.endAddr());
             nextLocation = std::min(nextLocation, location.addr());
         }
-        if (accessed == begin * CHAR_BIT) {
+        const bool isInitialized = accessed != begin * CHAR_BIT;
+        if (!isInitialized) {
             addObject(begin, (nextLocation - (CHAR_BIT - 1)) / CHAR_BIT);
-            continue;
+            // The compiler can also remove the initialization of the first
+            // element, when the callee only writes to it.
+            if (nextLocation - begin * CHAR_BIT > 64) continue;
+            accessed = nextLocation;
         }
 
         // The function also initializes the object. A compiler removes a
@@ -558,6 +592,7 @@ bool DataflowAnalyzer::findFrameObjects() {
         const auto first = accessed;
         auto last = first;
         bool isRead = false;
+        int count = 0;
         for (auto i = written.lower_bound(MemoryLocation(MemoryDomain::STACK, first, 1));
              i != written.end() && i->domain() == MemoryDomain::STACK && i->addr() < end * CHAR_BIT; ++i) {
             const auto &location = *i;
@@ -569,9 +604,20 @@ bool DataflowAnalyzer::findFrameObjects() {
                 isRead = true;
             } else if (!isRead || nc::contains(computed, location)) {
                 last = accessed;
+                ++count;
             }
         }
-        if (last != first) addObject(begin, std::min<ByteSize>(end, last / CHAR_BIT));
+        // A single value after the buffer is more likely another variable.
+        if (last != first && (isInitialized || count > 1)) addObject(begin, std::min<ByteSize>(end, last / CHAR_BIT));
+        // The callees do not get the address itself, therefore nothing else
+        // tells that they can change the variable.
+        if (isInitialized && nc::contains(stored, begin)) {
+            last = first;
+            foreach (const auto &location, locations) {
+                if (location.addr() >= first && location.endAddr() <= (begin + accessedSize) * CHAR_BIT) last = std::max(last, location.endAddr());
+            }
+            addObject(begin, std::min<ByteSize>(end, last / CHAR_BIT));
+        }
     }
     if (objects.empty()) return false;
 
@@ -840,6 +886,11 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
     auto value = dataflow().getValue(term);
 
     if (definitions.empty()) {
+        if (armStackPointer_ && term->asDereference()) {
+            // The next pointer in a list of local variables, for example. On
+            // another path the pointer can have the address of a variable.
+            value->makeNotStackOffset();
+        }
         if (image_ && term->asDereference() && memoryLocation.domain() != MemoryDomain::STACK) {
             // Literal pools, the global offset table and other data that the
             // program cannot change. The address can differ on the next
