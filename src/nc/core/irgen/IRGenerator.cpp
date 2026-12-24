@@ -372,35 +372,58 @@ void IRGenerator::extendPath(std::vector<ir::BasicBlock *> &path, const Predeces
 
 const ir::Term *IRGenerator::findConstantDefinition(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
                                                     const Predecessors &predecessors, ir::dflow::Dataflow &dataflow) {
-    std::vector<const ir::Term *> results;
+    // A place where a register must have the value: before a statement, or at
+    // the end of a basic block.
+    struct Place {
+        ir::MemoryLocation location;
+        const ir::BasicBlock *basicBlock;
+        const ir::Statement *statement;
+    };
+    std::vector<Place> queue;
+    std::set<std::pair<ir::MemoryLocation, const ir::BasicBlock *>> visited;
+    std::vector<const ir::Term *> direct, results;
 
-    std::vector<const ir::BasicBlock *> queue(1, basicBlock);
-    boost::unordered_set<const ir::BasicBlock *> visited;
-    while (!queue.empty() && visited.size() < 1024) {
-        const auto *next = queue.back();
+    // Returns false if the value comes from the caller. A basic block without
+    // predecessors is a branch of a jump that is not resolved yet.
+    auto addPredecessors = [&](const ir::MemoryLocation &where, const ir::BasicBlock *next) {
+        if (next->address() && program_->isFunctionEntry(*next->address())) return false;
+        foreach (const auto *predecessor, nc::find(predecessors, next)) {
+            if (visited.insert(std::make_pair(where, predecessor)).second) queue.push_back(Place{where, predecessor, nullptr});
+        }
+        return true;
+    };
+
+    if (!addPredecessors(location, basicBlock)) return nullptr;
+    while (!queue.empty()) {
+        if (visited.size() > 1024) return nullptr;
+        const auto place = queue.back();
         queue.pop_back();
 
-        // The value comes from the caller. A block without predecessors is
-        // a branch of a jump that is not resolved yet.
-        if (next->address() && program_->isFunctionEntry(*next->address())) return nullptr;
-
-        foreach (const auto *predecessor, nc::find(predecessors, next)) {
-            if (!visited.insert(predecessor).second) continue;
-
-            const ir::Term *definition = nullptr;
-            foreach (const auto *statement, predecessor->statements()) {
-                const auto *assignment = statement->asAssignment();
-                const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
-                if (access && access->memoryLocation().overlaps(location)) definition = access;
-            }
-            if (!definition) {
-                queue.push_back(predecessor);
-                continue;
-            }
-            if (!nc::contains(results, definition)) results.push_back(definition);
+        const ir::Assignment *definition = nullptr;
+        foreach (const auto *statement, place.basicBlock->statements()) {
+            if (statement == place.statement) break;
+            const auto *assignment = statement->asAssignment();
+            const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+            if (access && access->memoryLocation().overlaps(place.location)) definition = assignment;
         }
+        if (!definition) {
+            if (!addPredecessors(place.location, place.basicBlock)) return nullptr;
+            continue;
+        }
+        if (definition->left()->asMemoryLocationAccess()->memoryLocation() != place.location) return nullptr;
+        if (place.location == location && !nc::contains(direct, definition->left())) direct.push_back(definition->left());
+
+        // The value can be in a preserved register during a call.
+        const auto *source = definition->right()->asMemoryLocationAccess();
+        if (source && source->size() == place.location.size() &&
+            !image_->platform().architecture()->isGlobalMemory(source->memoryLocation())) {
+            queue.push_back(Place{source->memoryLocation(), place.basicBlock, definition});
+        } else if (!nc::contains(results, definition->left())) {
+            results.push_back(definition->left());
+        }
+        if (direct.size() + results.size() > 64) return nullptr;
     }
-    if (results.empty() || !queue.empty()) return nullptr;
+    if (results.empty() || direct.empty()) return nullptr;
 
     // Compilers load the address again after a call in the loop.
     ir::dflow::DataflowAnalyzer analyzer(dataflow, image_->platform().architecture(), canceled_, log_, image_);
@@ -411,10 +434,12 @@ const ir::Term *IRGenerator::findConstantDefinition(const ir::MemoryLocation &lo
             if (statement == result->statement()) break;
         }
         const auto &value = dataflow.getValue(result)->abstractValue();
-        if (dataflow.getMemoryLocation(result) != location || !value.isConcrete() ||
+        if (!value.isConcrete() ||
             value.asConcrete().value() != dataflow.getValue(results.front())->abstractValue().asConcrete().value()) return nullptr;
     }
-    return results.front();
+    dataflow.setMemoryLocation(direct.front(), location);
+    dataflow.getValue(direct.front())->setAbstractValue(dataflow.getValue(results.front())->abstractValue());
+    return direct.front();
 }
 
 std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path,
