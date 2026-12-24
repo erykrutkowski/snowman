@@ -27,7 +27,9 @@ ctest --test-dir build --output-on-failure -R 'images|corpus'
 |`arm64` |Python, `NC_ENABLE_ARM64=ON` |W and X registers, flags, stack pairs, branches, alignment, unsupported words and image classes.
 |`arm64-corpus` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang C++ on Unix |Cross-compile C and carry-chain assembly to AArch64 ELF, recompile the resulting pseudocode and compare it with reference functions on the host.
 |`android-arm` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Build ARM, Thumb-2 and optionally AArch64 shared libraries. Check mixed code and data, C++ and JNI exports, stripped symbols and arithmetic results at three optimization levels.
-|`arm-jni` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare named JNI arguments and values in normal and stripped libraries. Check descriptor escapes, register gaps, mixed floating-point and integer order, prefix-free layouts, aliases, table call arguments and rejected lookalikes. The optional `--ndk` run checks 28 slots against Android's `jni.h`.
+|`android-imports` |Python, `NC_TEST_LLVM_DIR` |Build shared libraries with four kinds of relocations for ARM, Thumb and AArch64. Check the names of imports, tail calls, functions that never return, jump tables, function pointers, and unused and variadic parameters.
+|`arm-semantics` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare 205 A32, 189 T32 and 157 A64 assembly functions with stored results from QEMU.
+|`arm-jni` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare named JNI arguments and values in normal and stripped libraries. Check descriptor escapes, register gaps, mixed floating-point and integer order, prefix-free layouts, aliases, table call arguments and rejected lookalikes. Follow interface pointers through variables, parameters and registered methods. The optional `--ndk` run compiles calls of 28 functions with Android's `jni.h`.
 |`arm-numeric` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare scalar floating-point, bit transfers and integer results from Android and Linux ELF libraries and PIEs, including base and hard-float ARM32.
 |`mips` |Python, `NC_ENABLE_MIPS=ON` |Return values, pre-slot branch inputs, slot execution order, invalid transfers and unsupported ABI flags in both byte orders.
 |`corpus` |Python, native Linux x86-64 LP64, GCC or Clang |Compile included C, C++ and assembly at two optimization levels. Inspect symbols, source and spans. Recompile selected output and compare behavior.
@@ -64,7 +66,7 @@ The test includes the generated `folding.cpp`, `lanes.cpp` and
 `recovered_sse.cpp` unchanged in link:../tests/fixtures/compare.cpp[compare.cpp].
 The original C and assembly use separate reference symbols and the
 floating-point references use a separate namespace. At each optimization
-level 37 functions are compared on 324 integer boundary pairs and 4,096
+level 39 functions are compared on 324 integer boundary pairs and 4,096
 deterministic pairs. Two constant functions are checked separately.
 The host supplies signed and unsigned 128-bit aliases for the high
 word of a 64-bit product.
@@ -123,6 +125,28 @@ comparison of the generated arithmetic, conditional and stack code with C
 functions. Sanitizer builds also run the recompiled AArch64 pseudocode
 under UBSan. To check a packaged binary against all eight targets, run
 `python3 tests/architectures.py /path/to/bin/nocode`.
+
+=== Compare instructions with QEMU
+
+link:../tests/semantics.py[The driver] assembles
+link:../tests/fixtures/arm32_semantics.S[one fixture for A32 and T32] and
+link:../tests/fixtures/arm64_semantics.S[one for A64]. It compiles the recovered
+functions for the host and runs them on boundary and pseudorandom inputs. The
+expected checksums are stored next to the fixtures. The normal test compares
+with them and needs no emulator. After a change of a fixture, compute them
+again. This runs the project's own fixtures under QEMU user emulation, never
+another binary.
+
+[source,sh]
+----
+python3 tests/semantics.py build/nocode/nocode "$LLVM_BIN" g++ build/tests/semantics --ubsan
+python3 tests/semantics.py build/nocode/nocode "$LLVM_BIN" g++ build/tests/semantics --qemu=/usr/bin
+python3 tests/semantics.py build/nocode/nocode "$LLVM_BIN" g++ build/tests/semantics --qemu=/usr/bin --update
+----
+
+The second command checks the stored values against the emulator, and the third
+one replaces them. With `--ubsan`, unaligned accesses are allowed, since the
+processors accept words at any address.
 
 == Original test data
 

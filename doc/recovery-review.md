@@ -1,6 +1,33 @@
 # Recovery review and regression results
 
-## What changed
+## RC4
+
+The baseline is the RC3 release at `0b0f168`. The review covered the code
+added since the recovery and the older parts that it uses, with whole Android
+libraries as input. The [engineering notes](engineering.md#rc4-android-libraries-and-results-in-several-registers)
+list the changes, and the [source study](arm-source-study.md#rc4-whole-libraries)
+shows examples and measurements.
+
+| Check | Observation |
+| --- | --- |
+| Instructions | The recovered C++ of 205 A32, 189 T32 and 157 A64 assembly functions gives the results of QEMU, for normal and stripped files, also under UBSan. |
+| [Android and JNI](android-arm.md) | All modes and optimization levels passed. All 229 functions of `JNIEnv` and five of `JavaVM` agree with `jni.h` of NDK 30 in name, order and kinds of parameters. |
+| [ARM numerics](arm-numerics.md) | All 108 images passed under UBSan. |
+| Stripped ARM32 files | Twelve generated libraries were compared with their unstripped builds. RC3 decoded 28 to 37 percent of the instructions as intended in four mixed libraries, 19 percent in four Thumb libraries and 99.8 percent in four ARM libraries. RC4 decodes at least 99.3 percent in the first group and 100 percent in the others. |
+| Repeated runs | Five runs of RC4 were identical for each of 81 historical and generated files. RC3 varied for `011_cat`, `031_hello_debug_win64` and `033_cat`. |
+| Other targets | Of the same 81 files, 37 match RC3 exactly. No file changed its exit status. The changes in the smaller ones were read. They are names of functions and variables, `&v4` in place of pointer arithmetic, signed literals, parameters read at the function entry, and fewer copies. |
+
+Two results of the review concern the tests. An early version of a fixture
+separated instructions by semicolons in a macro argument, so they were
+never assembled inside the function. The reference program had the same
+gap, and the test passed. The current macros take each instruction as a
+string. The other one is a rule from the RC4 development that took unused
+parameters for a variadic prologue. A historical x86-64 example showed it.
+
+A checksum test samples inputs. It does not prove that two functions are
+equivalent. The output of whole libraries was not compiled again.
+
+## RC3
 
 The baseline is `054b420` on `recovered`, four commits after the RC2
 development tree. Code and test changes end at `2785383`.
@@ -42,7 +69,7 @@ wrong. The new comparison narrows to the original width. Testing both
 incoming carry values, both operations and five outputs gives 1,310,720
 native byte comparisons plus 2,420 halfword comparisons.
 
-## Baseline comparison and limits
+### Baseline comparison and limits
 
 Of 23 generated test images, 19 produced byte-identical pseudocode.
 The four changes were the new SSE and expanded register fixtures at two

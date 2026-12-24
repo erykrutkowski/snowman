@@ -61,12 +61,28 @@ instruction assembly and logical-immediate decoding.
   forms read the previous destination. Right shifts by 64 produce zero
   or a sign mask without a C++ shift by the register width.
   See [the numeric examples and test matrix](arm-numerics.md).
-* Unmodeled instructions retain their assembly text. An undecodable
+* Vector registers as two halves of 64 bits. Loads and stores of Q registers,
+  LD1 and ST1 of whole registers, MOVI, DUP, INS, UMOV and bitwise operations
+  become plain C++. Compilers use them to copy and clear memory.
+* Exclusive, ordered and atomic accesses, such as LDXR, STXR, LDAR, STLR,
+  LDADD, SWP and CAS. A failing store shows as `__exclusive_store_failed()`.
+  The memory order is not a part of the output. Barriers and hints stay
+  visible as assembly.
+* Authenticated calls, returns and loads of pointers. The output shows the
+  operation without the check of the signature.
+* Jump tables with entries of 8, 16 or 32 bits, jumps to other functions,
+  and calls through the PLT. Results of up to 128 bits in X0 and X1.
+* Code that LLVM moved out of several functions at `-Oz`. See the
+  [machine outliner](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/CodeGen/MachineOutliner.cpp).
+  Snowman recognizes it by its name, or in a stripped file by its use of
+  registers that no function receives, and copies it back to its callers.
+* Unmodeled instructions retain their assembly text. Their destination gets
+  an unknown value. An undecodable
   aligned word is displayed as `.inst` with its raw value. A short
   trailing fragment is skipped.
 
-This is a partial backend. It does not reconstruct general packed NEON/SVE,
-all floating-point operations, pointer authentication, general atomics, exception handling,
+This is a partial backend. It does not reconstruct NEON arithmetic on lanes, SVE,
+all floating-point operations, exception handling,
 complex aggregate arguments or all address modes.
 Big-endian and ILP32 AArch64 ELF files are rejected. The loader does not
 provide full platform relocation or dynamic linking semantics. Inline
@@ -106,10 +122,16 @@ For example, the original
 expression `(x >> 8) & 255` became a single UBFX instruction at `-O2`,
 then decompiled to `return x0 >> 8 & 0xff;` with Clang 21 input.
 
-The test checks returned values on a finite sample. It cannot verify
+The `arm-semantics` test covers instructions that a C compiler seldom uses.
+It lifts [157 assembly functions](../tests/fixtures/arm64_semantics.S), compiles
+the pseudocode for the host and compares checksums over many inputs with
+[results from QEMU](../tests/fixtures/arm64_semantics.txt). See
+[how to update them](tests.asciidoc).
+
+The tests check returned values on a finite sample. They cannot verify
 all control flow, volatile side effects or ABI details. No AArch64
-hardware or emulator is required, and the foreign binaries are never
-executed. The build host used for this recovery was x86-64 Linux.
+hardware or emulator is required to run them, and the foreign binaries are
+never executed. The build host used for this recovery was x86-64 Linux.
 
 The [Android ARM tests](android-arm.md) add AArch64 ELF shared libraries,
 including stripped builds, signed indices, short-circuit conditions and

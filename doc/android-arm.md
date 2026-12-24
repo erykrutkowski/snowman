@@ -11,12 +11,16 @@ ARMv7. A single ARM32 library can contain both ARM and Thumb code.
 | Input | Evidence used | Example |
 |---|---|---|
 | ARM32 ELF | Local `$a`, `$t` and `$d` mapping symbols, including suffixed names | Switch between A32 and T32 and skip a marked literal pool. |
-| Stripped ARM32 ELF | Remaining function symbols, including dynamic exports, and the entry point | Use bit zero as a Thumb hint and display the aligned instruction address. |
+| Stripped ARM32 ELF | Remaining function symbols, relocated pointers, the entry point, and direct branches between functions | Bit zero of an address marks Thumb code. B and BL keep the instruction set, and BLX changes it. |
+| Imports | PLT stubs with their relocations, including packed and RELR tables | Call `__android_log_print` by its name instead of a stub. |
+| Jump tables | A bounds check followed by TBB, TBH, a load of PC, or a scaled A64 offset | Print a `switch` with all cases, and do not decode the table as code. |
 | Stripped A32 exports | Function size, straight-line code, PC-relative loads and a return | Skip a fully referenced trailing pool of literal words. |
 | Thumb-2 | Instruction width and the preceding IT block | Keep predicated assignments conditional and allow a wide instruction at address 2 modulo 4. |
 | AArch64 ELF | `$x` and `$d` transitions and the A64 instruction fields | Distinguish integer literal loads from the bytes they read. |
 | Named ARM JNI function | A defined `Java_…_…` function in executable code, argument reads and an optional overload suffix | Keep skipped register positions and recover mixed argument order where the evidence agrees. |
-| Indirect JNI call | The incoming environment supplies both the table and the first call argument | Recover the name, slot and arguments of a supported method such as `GetArrayLength`. |
+| JNI call | The origin of the interface pointer: an exported method, `JNI_OnLoad`, `GetEnv`, or a caller that passes one | Recover the name, slot and arguments of any function of `JNIEnv` or `JavaVM`. |
+| Registered native method | An array of `JNINativeMethod` in relocated data | Name a static function `openFile` and give it the parameters of `(Ljava/lang/String;)I`. |
+| Outlined code at `-Oz` | The name `OUTLINED_FUNCTION_n`, or A64 code that uses registers and the frame of its caller | Put the instructions back into each caller. |
 
 Explicit mappings take precedence over a hint at the same address. When
 working with raw Thumb bytes use `--raw=thumb-le --base=1000` with the
@@ -107,36 +111,54 @@ Java declaration requires additional information.
 
 ## JNIEnv table calls
 
-RC3 recognizes 28 fixed-signature methods in named
-little-endian ARM, Thumb and AArch64 JNI functions. For example, in the
-[array length fixture](../tests/fixtures/arm_jni_table.c) the first
-argument is the environment, the second is unused and the third is the
-array. The [JNI function table](https://docs.oracle.com/en/java/javase/26/docs/specs/jni/functions.html#getarraylength)
-places this call at index 171. The recovered expression keeps the
-displacement and identifies the inputs.
+Every function of the Java Native Interface is called through a table. The
+displacement alone says nothing, since C++ objects have tables too. Snowman
+starts from functions that get a `JNIEnv` or `JavaVM` pointer by definition,
+which are the exported `Java_` methods, `JNI_OnLoad`, `JNI_OnUnload` and
+registered native methods. It then follows the pointer through
+
+* copies, spills and the stack frame,
+* global variables, such as a saved `JavaVM` pointer,
+* parameters, if all callers pass such a pointer, and return values,
+* `GetEnv`, `AttachCurrentThread` and `GetJavaVM`, which yield another one.
+
+The [table](../src/nc/core/ir/calling/JniCalls.cpp) contains the 229 functions
+of `JNIEnv` and the five of `JavaVM`. Their names, order and kinds of
+parameters were compared with `jni.h` of Android NDK 30.
 
 ```cpp
 /* JNIEnv[171] GetArrayLength */ (*r0)->f2ac(r0, r2)
 /* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)
 ```
 
-The [recognizer](../src/nc/core/ir/calling/ArmJni.cpp) checks the first
-call in the entry block. The function pointer must come from the table
-loaded through the incoming environment. The first call argument must
-still be that environment. It follows unambiguous full-width copies and
-local stack spills with a bounded search. An earlier opaque instruction
-or a store outside the known stack prevents a match. At the exact entry
-address only, an AArch64 [BTI](https://www.scs.stanford.edu/~zyedidia/arm64/bti.html)
-variant, [PACIASP](https://www.scs.stanford.edu/~zyedidia/arm64/pacia.html)
-or PACIBSP can precede this pattern. These instructions preserve the
-incoming argument registers. The recognizer still needs the same table
-and receiver evidence. Authentication and possible traps are not simulated.
+A call of a Java method has a variable number of arguments. If the method ID
+comes from `GetMethodID` or `GetStaticMethodID` with constant strings, the
+descriptor determines them. The [example](../tests/fixtures/arm_jni_flow.c)
+keeps both the environment and the method ID in global variables. A stripped
+Thumb library built with `-Oz` gives
 
-The annotation is a hint. A misleadingly named function that imitates
-this exact pattern can still match. Indirect tail jumps, variadic methods,
-outlined helpers and later calls need additional analysis. Recognizing
-`RegisterNatives` recovers the call and its four arguments, including the
-32-bit count. Identifying the registered Java methods is a separate task.
+```cpp
+/* JNIEnv[141] CallStaticVoidMethod onEvent(IJF)V */ r6_9(r0_6, r1_7, r2_8, r0, v10, static_cast<double>(a5))
+```
+
+RC3 printed `r6_7(r0_2, r1_5, r2_6, r0)` for the same call. It lost the `long`
+and the `float`, and the function had one parameter instead of three.
+
+`RegisterNatives` connects Java methods with static functions. Snowman finds
+arrays of `JNINativeMethod` in the relocated data, checks the names and
+descriptors, and uses them for the functions.
+
+```cpp
+/* Registered as native method openFile(Ljava/lang/String;)I */
+int32_t openFile(struct s5 **r0, int32_t r1, int32_t r2) {
+```
+
+The annotation is a hint. A function that has a misleading name and imitates
+JNI code can still match. Calls stay unnamed if the pointer comes from an
+unknown function, or from a field of an object. At the entry of an AArch64
+function, [BTI](https://www.scs.stanford.edu/~zyedidia/arm64/bti.html) and
+[PACIASP](https://www.scs.stanford.edu/~zyedidia/arm64/pacia.html) stay
+visible. Authentication and possible traps are not simulated.
 See the [source comparison](arm-source-study.md) for design and credit.
 
 ## Reproduce the comparisons
@@ -174,9 +196,9 @@ computes the expected flags independently of Snowman's implementation.
 
 | Directory | Target and mode | Functions |
 |---|---|---:|
-| `arm` | `armv7a-linux-androideabi24 -marm` | 16 |
-| `thumb` | `armv7a-linux-androideabi24 -mthumb` | 16 |
-| `aarch64` | `aarch64-linux-android24` | 31 |
+| `arm` | `armv7a-linux-androideabi24 -marm` | 19 |
+| `thumb` | `armv7a-linux-androideabi24 -mthumb` | 19 |
+| `aarch64` | `aarch64-linux-android24` | 34 |
 
 The [host harness](../tests/fixtures/compare_android.cpp) places the
 source and unedited generated pseudocode in separate namespaces. It supplies
@@ -204,8 +226,12 @@ puts a string at the numeric offset of [GetArrayLength, slot 171](https://docs.o
 The test checks the offset, method name and both arguments even when
 the same number names a string in the image. Another
 [fixture](../tests/fixtures/arm_jni_calls.c) checks one to four outgoing
-arguments and seven negative cases, including a different receiver and
-an unrelated table. Extended mode adds 72 images for this fixture.
+arguments and rejects other receivers and unrelated tables. A call after
+another one, and a variadic one, were negative cases in RC3 and are now
+recognized. Extended mode adds 72 images for this fixture. The
+[flow fixture](../tests/fixtures/arm_jni_flow.c) checks pointers in global
+variables, parameters and return values, registered methods, variable
+arguments, and two functions where the origin of the pointer is not proven.
 
 To cross-check the 28 slots against Android's actual `jni.h`, point
 `LLVM_BIN` at the NDK's LLVM `bin` directory and run the optional check.
@@ -225,19 +251,19 @@ These checks inspect pseudocode. They never call the Android runtime.
 
 ## Limits
 
-* Stripping can remove every indication of a local mode change or data pool.
-  In the ARM32 `-O0` sample, the word `0x1234abcd` following a return
-  previously appeared as another function. The test now compares the entire
-  stripped listing and output without providing reference boundaries.
-  The fallback only recognizes a limited A32 pattern. For other cases
-  with reliable boundaries, pass each as `--range=START:END` in hexadecimal,
-  with an exclusive end. Preserve the matching unstripped build if available.
-* Name-based recovery cannot reconstruct dynamic `RegisterNatives` mappings,
-  distinguish every prefix-free entry or infer Java return types. The
+* A stripped file does not mark data between functions. Snowman skips the
+  literals and tables that code refers to. A64 words that no instruction
+  uses are not taken for the start of a function. Other data can still
+  appear as code. Pass the reliable parts as `--range=START:END` in
+  hexadecimal, with an exclusive end, or use the unstripped build.
+* Code that only a computed pointer reaches gives no hint about its
+  instruction set in a stripped ARM32 file.
+* An array of `JNINativeMethod` that code fills at run time is not recognized.
+  Java types are only known for exported and registered methods. The
   parser accepts a conservative subset of escaped identifiers. Register
   names and inferred integer types can remain in the output.
-* Floating-point, NEON, atomics, complex ABI rules and indirect control flow
-  remain incomplete. Inspect inline assembly and unknown words in context.
+* NEON arithmetic, SVE, exception handling and complex ABI rules remain
+  incomplete. Inspect inline assembly and unknown words in context.
   The suite measures selected functions. It cannot certify arbitrary apps,
   or reconstruct their original source, types and names.
 
