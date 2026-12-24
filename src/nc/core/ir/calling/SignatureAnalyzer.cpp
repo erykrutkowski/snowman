@@ -1672,14 +1672,24 @@ static bool hasScalarResult(const MemoryLocation &reg, const dflow::ReachingDefi
 namespace {
 
 /**
- * The bits of a floating-point register are printed as a constant if they are
- * known. The instruction that stores the register still uses it.
+ * Bits of a floating-point register are printed as a constant if they are known,
+ * and the register is not live then. The instruction that reads it still uses it.
+ * Compilers keep the constants of a loop in the first registers.
  */
 bool isLiveTransfer(const Term *term, const dflow::Dataflow &dataflow, const liveness::Liveness &liveness) {
     const auto *assignment = term->statement() ? term->statement()->asAssignment() : nullptr;
-    const auto *transfer = assignment ? assignment->right()->asUnaryOperator() : nullptr;
-    return transfer && transfer->operatorKind() == UnaryOperator::FLOAT_TO_BITS && transfer->operand() == term &&
-           dataflow.getValue(transfer)->abstractValue().isConcrete() && liveness.isLive(assignment->left());
+    if (!assignment || !liveness.isLive(assignment->left())) return false;
+
+    bool found = false;
+    std::function<void(const Term *)> visit = [&](const Term *parent) {
+        const auto *transfer = parent->asUnaryOperator();
+        if (transfer && transfer->operatorKind() == UnaryOperator::FLOAT_TO_BITS && transfer->operand() == term) {
+            found = dataflow.getValue(transfer)->abstractValue().isConcrete();
+        }
+        if (!found) parent->callOnChildren(visit);
+    };
+    visit(assignment->right());
+    return found;
 }
 
 } // anonymous namespace

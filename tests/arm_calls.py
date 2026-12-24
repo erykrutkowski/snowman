@@ -28,7 +28,7 @@ ARM = {
 # Saving a register does not mean that the caller passes an argument in it.
 SAVES = {
     "release": "v p", "save_state": "l p", "raise_error": "v p", "release_all": "v pp", "average": "d w.", "total": "w w.",
-    "three_numbers": "d wdd",
+    "three_numbers": "d wdd", "blend": "v ppw",
 }
 LIBRARY = "snprintf|vsnprintf|sscanf|malloc|memcpy|memset|strlen|strcmp|strtol|ldexp"
 

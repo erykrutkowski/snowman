@@ -201,4 +201,21 @@
     ldr x30, [sp], #0x10
     ret
 
+/* void blend(float *a, const float *b, int n). The constant of the loop stays
+ * in the register of a result and of the first number. */
+    function blend
+    cmp w2, #1
+    b.lt 2f
+    movi v0.4s, #0x3f, lsl #24
+    mov x8, xzr
+    mov w9, w2
+1:  ldr q1, [x0]
+    ldr q2, [x1], #0x10
+    add x8, x8, #4
+    fmla v1.4s, v0.4s, v2.4s
+    cmp x8, x9
+    str q1, [x0], #0x10
+    b.lo 1b
+2:  ret
+
     .section .note.GNU-stack,"",%progbits
