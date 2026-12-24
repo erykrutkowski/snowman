@@ -57,6 +57,8 @@
 #include <nc/core/likec/Tree.h>
 #include <nc/core/mangling/Demangler.h>
 
+#include <clocale>
+
 #include <QCoreApplication>
 #include <QFile>
 #include <QStringList>
@@ -280,6 +282,9 @@ void help() {
 
 int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
+    // Qt applies the user's locale. Capstone prints immediates with printf,
+    // so a decimal comma would turn "#-1.0" into two operands.
+    std::setlocale(LC_NUMERIC, "C");
     qout.setCodec("UTF-8");
 
     try {
