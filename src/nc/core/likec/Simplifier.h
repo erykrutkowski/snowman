@@ -66,6 +66,14 @@ private:
     std::unique_ptr<Expression> simplify(std::unique_ptr<Expression> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<BinaryOperator> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<CallOperator> node);
+
+    /**
+     * \param type Valid pointer to an integer or floating-point type.
+     * \param operand Valid pointer to an expression of another kind of type having the same size.
+     *
+     * \return Valid pointer to an expression of the given type with the same bits.
+     */
+    std::unique_ptr<Expression> makeBitCast(const Type *type, std::unique_ptr<Expression> operand);
     std::unique_ptr<MemberAccessOperator> simplify(std::unique_ptr<MemberAccessOperator> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<Typecast> node);
     std::unique_ptr<Expression> simplify(std::unique_ptr<UnaryOperator> node);

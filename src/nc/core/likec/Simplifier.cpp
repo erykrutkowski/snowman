@@ -11,6 +11,7 @@
 #include "DoWhile.h"
 #include "Expression.h"
 #include "ExpressionStatement.h"
+#include "FloatingConstant.h"
 #include "FunctionDefinition.h"
 #include "FunctionPointerType.h"
 #include "Goto.h"
@@ -136,9 +137,18 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
         case BinaryOperator::MUL:
         case BinaryOperator::DIV:
         case BinaryOperator::REM: {
+            // The usual conversion to a wider type extends the operand
+            // according to its own sign, not to the sign of the cast.
+            auto keepsValue = [&](const Typecast *typecast) {
+                const auto *from = typeCalculator_.getType(typecast->operand())->as<IntegerType>();
+                const auto *to = typecast->type()->as<IntegerType>();
+                return !from || !to || to->size() >= typeCalculator_.getType(node.get())->size() ||
+                       from->isSigned() == to->isSigned() || (from->isUnsigned() && from->size() < to->size());
+            };
             auto rewrite = [&](std::unique_ptr<Expression> &left, std::unique_ptr<Expression> &right) {
                 if (auto typecast = left->as<Typecast>()) {
-                    if (typecast->type()->size() >= typeCalculator_.getType(typecast->operand().get())->size()) {
+                    if (typecast->type()->size() >= typeCalculator_.getType(typecast->operand().get())->size() &&
+                        keepsValue(typecast)) {
                         if (typeCalculator_.getType(node.get()) ==
                             typeCalculator_.getBinaryOperatorType(node->operatorKind(), typecast->operand().get(),
                                                                   right.get())) {
@@ -523,6 +533,16 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<CallOperator> n
     // Cancel an exact round trip through a stack slot. The original and
     // final types must agree, including the precision and signedness.
     if (outer && node->arguments().size() == 1 && QString(outer->name()).startsWith(QLatin1String("std::bit_cast<"))) {
+        const auto *type = typeCalculator_.getType(node.get());
+        if (auto literal = node->arguments()[0]->as<FloatingConstant>()) {
+            if (type->isInteger() && type->size() == literal->bits().size()) {
+                return std::make_unique<IntegerConstant>(literal->bits(), type->as<IntegerType>());
+            }
+        } else if (auto constant = node->arguments()[0]->as<IntegerConstant>()) {
+            if (type->isFloat() && type->size() == constant->value().size()) {
+                return std::make_unique<FloatingConstant>(constant->value(), type->as<FloatType>());
+            }
+        }
         auto nested = node->arguments()[0]->as<CallOperator>();
         auto inner = nested ? nested->callee()->as<UndeclaredIdentifier>() : nullptr;
         if (inner && nested->arguments().size() == 1 && QString(inner->name()).startsWith(QLatin1String("std::bit_cast<")) &&
@@ -622,6 +642,13 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
             }
         }
     }
+    /* An array is converted to a pointer to its first element implicitly. */
+    if (auto pointerType = node->type()->as<PointerType>()) {
+        auto operandType = typeCalculator_.getType(node->operand().get())->as<PointerType>();
+        if (operandType && operandType->is<ArrayType>() && operandType->pointeeType() == pointerType->pointeeType()) {
+            return std::move(node->operand());
+        }
+    }
     /* Convert cast of pointer to a structure to a cast of pointer to its first field. */
     if (node->type()->isPointer() && !node->type()->isStructurePointer()) {
         if (auto pointerType = typeCalculator_.getType(node->operand().get())->as<PointerType>()) {
@@ -684,9 +711,34 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
     } else if (node->castKind() == Typecast::STATIC_CAST && (node->type()->isPointer() || operandType->isPointer())) {
         // Removing an inner cast can expose a pointer.
         node->setCastKind(Typecast::REINTERPRET_CAST);
+    } else if (node->castKind() == Typecast::REINTERPRET_CAST && node->type()->isScalar() && operandType->isScalar() &&
+               node->type()->isFloat() != operandType->isFloat()) {
+        // C++ has no such cast. Registers and memory just hold the bits.
+        auto &tree = typeCalculator_.tree();
+        const auto size = node->type()->isFloat() ? node->type()->size() : operandType->size();
+        if (size != 32 && size != 64) return node;
+        const auto *bits = tree.makeIntegerType(size, true);
+        if (node->type()->isFloat()) {
+            return makeBitCast(node->type(), simplify(std::make_unique<Typecast>(
+                operandType->isPointer() ? Typecast::REINTERPRET_CAST : Typecast::STATIC_CAST, bits, std::move(node->operand()))));
+        }
+        auto value = makeBitCast(bits, std::move(node->operand()));
+        if (node->type() == bits) return value;
+        return simplify(std::make_unique<Typecast>(Typecast::REINTERPRET_CAST, node->type(), std::move(value)));
     }
 
     return node;
+}
+
+std::unique_ptr<Expression> Simplifier::makeBitCast(const Type *type, std::unique_ptr<Expression> operand) {
+    assert(type->size() == 32 || type->size() == 64);
+
+    const char *name = type->isFloat() ? (type->size() == 32 ? "std::bit_cast<float>" : "std::bit_cast<double>")
+                                       : (type->size() == 32 ? "std::bit_cast<uint32_t>" : "std::bit_cast<uint64_t>");
+    auto result = std::make_unique<CallOperator>(std::make_unique<UndeclaredIdentifier>(
+        QLatin1String(name), std::make_unique<FunctionPointerType>(typeCalculator_.tree().pointerSize(), type)));
+    result->addArgument(std::move(operand));
+    return simplify(std::move(result));
 }
 
 std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<UnaryOperator> node) {
