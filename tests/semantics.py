@@ -33,7 +33,8 @@ using int128_t = __int128_t;
 using uint128_t = __uint128_t;
 // Fail every third attempt, so a lost retry loop changes the result.
 static int attempts;
-static void *__zero_stack_offset() { return &attempts; }
+alignas(16) static unsigned char stack[4096];
+static void *__zero_stack_offset() { return stack + sizeof(stack) / 2; }
 template<class T> static T __builtin_bitreverse(T value) {
     T result = 0;
     for (unsigned i = 0; i < sizeof(T) * 8; ++i) result |= (value >> i & 1) << (sizeof(T) * 8 - 1 - i);
@@ -69,11 +70,13 @@ def adapter(name, text, a64):
     arguments, index = [], 0
     for parameter in filter(None, found[2].split(", ")):
         kind = parameter.rsplit(None, 1)[0]
-        wide = not a64 and "64" in kind
+        real = kind in ("float", "double")
+        wide = not a64 and ("64" in kind or kind == "double")
         index += index & wide
         assert index + wide < 4, (name, found[2])
         value = f"(uint64_t({'abcd'[index + 1]}) << 32 | {'abcd'[index]})" if wide else "abcd"[index]
-        arguments.append(f"({kind})({value})")
+        # The base calling convention passes the bits in core registers.
+        arguments.append(f"std::bit_cast<{kind}>({value})" if real else f"({kind})({value})")
         index += 1 + wide
     call = f"recovered::{name}({', '.join(arguments)})"
     if found[1] == "void":
@@ -123,6 +126,9 @@ def check(cli, tools, cxx, root, mode, qemu, ubsan, update):
         opaque = re.findall(r'__asm__\("([^"]*)"\);', text)
         assert all(re.match(r"(dmb|dsb|isb|clrex|prfm|yield)\b", code) for code in opaque), (mode, kind, opaque)
         text = re.sub(r'__asm__\("[^"]*"\);', ";", text)
+        if not a64:
+            # Addresses have 32 bits in the output and more on the host.
+            text = text.replace("reinterpret_cast<int32_t>(", "reinterpret_cast<intptr_t>(")
         (host / (kind + ".cpp")).write_text(text, encoding="utf-8")
         body = [PRELUDE, "namespace recovered {", f'#include "{kind}.cpp"', "}"]
         body += [adapter(name, text, a64) for name in functions]

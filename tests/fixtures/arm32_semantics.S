@@ -374,3 +374,130 @@ begin switch_half
     movs r0, #11
 end switch_half
 #endif
+
+/* Advanced SIMD. The compiler copies, clears and combines memory with it. */
+.macro reduce
+    vmov r0, r1, d16
+    vmov r2, r3, d17
+    eor r0, r0, r1, ror #9
+    eor r0, r0, r2, ror #17
+    eor r0, r0, r3, ror #23
+.endm
+
+/* Three input registers Q9, Q10 and Q8, and the result in Q8. */
+.macro vector name, insn:vararg
+begin \name
+    vmov d18, r0, r1
+    vmov d19, r2, r3
+    vmov d20, r3, r1
+    vmov d21, r0, r2
+    vmov d16, r1, r2
+    vmov d17, r3, r0
+    \insn
+    reduce
+end \name
+.endm
+
+vector vmov_q, vmov q8, q9
+vector vmov_d, vmov d17, d18
+vector vand_q, vand q8, q9, q10
+vector vbic_q, vbic q8, q9, q10
+vector vorr_q, vorr q8, q9, q10
+vector vorr_d, vorr d16, d18, d21
+vector vorn_q, vorn q8, q9, q10
+vector veor_q, veor q8, q9, q10
+vector veor_same, veor q8, q9, q9
+vector vbsl_q, vbsl q8, q9, q10
+vector vbit_q, vbit q8, q9, q10
+vector vbif_q, vbif q8, q9, q10
+vector vadd_i64, vadd.i64 q8, q9, q10
+vector vsub_i64, vsub.i64 q8, q9, q10
+vector vadd_i64_d, vadd.i64 d17, d18, d20
+vector vshl_i64, vshl.i64 q8, q9, #13
+vector vshr_u64, vshr.u64 q8, q9, #29
+vector vshr_s64, vshr.s64 q8, q9, #41
+vector vmov_i32, vmov.i32 q8, #0
+vector vmov_i32_shift, vmov.i32 q8, #0x4300
+vector vmov_i32_ones, vmov.i32 d17, #0x12ffff
+vector vmov_i16, vmov.i16 q8, #0x5a00
+vector vmov_i8, vmov.i8 q8, #0xc3
+vector vmov_i64, vmov.i64 q8, #0xff0000ff00ffff00
+vector vmov_f32, vmov.f32 q8, #1.5
+vector vmov_f32_d, vmov.f32 d16, #-0.25
+vector vmvn_i32, vmvn.i32 q8, #0x7f0000
+vector vmvn_i16, vmvn.i16 d16, #0x33
+vector vorr_imm, vorr.i32 q8, #0x120000
+vector vbic_imm, vbic.i16 q8, #0xf1
+vector vdup_32, vdup.32 q8, r2
+vector vdup_16, vdup.16 q8, r1
+vector vdup_8, vdup.8 d17, r3
+vector vdup_lane32, vdup.32 q8, d19[1]
+vector vdup_lane16, vdup.16 q8, d17[2]
+vector vdup_lane8, vdup.8 q8, d16[5]
+vector vmov_to_lane32, vmov.32 d16[1], r3
+vector vmov_to_lane16, vmov.16 d17[2], r0
+vector vmov_to_lane8, vmov.8 d16[6], r2
+
+.macro fromlane name, insn:vararg
+begin \name
+    vmov d16, r0, r1
+    vmov d7, r2, r3
+    \insn
+end \name
+.endm
+fromlane vmov_from_lane32, vmov.32 r0, d16[1]
+fromlane vmov_from_lane32_low, vmov.32 r0, d7[0]
+fromlane vmov_from_u16, vmov.u16 r0, d16[3]
+fromlane vmov_from_s16, vmov.s16 r0, d7[1]
+fromlane vmov_from_u8, vmov.u8 r0, d16[5]
+fromlane vmov_from_s8, vmov.s8 r0, d7[2]
+fromlane vmov_swapped, vmov r1, r0, d16
+fromlane vmov_odd_pair, vmov r3, r0, d7
+
+/* A frame with the arguments, and eight more words to overwrite. */
+.macro frame name, insn:vararg
+begin \name
+    sub sp, sp, #64
+    stm sp, {r0-r3}
+    add r12, sp, #16
+    stm r12, {r0-r3}
+    add r12, sp, #32
+    mov r1, sp
+    \insn
+    ldr r0, [sp, #32]
+    ldr r2, [sp, #36]
+    eor r0, r0, r2, ror #5
+    ldr r2, [sp, #44]
+    eor r0, r0, r2, ror #11
+    ldr r2, [sp, #56]
+    eor r0, r0, r2, ror #19
+    mov r2, sp
+    sub r1, r1, r2
+    add r0, r0, r1
+    sub r12, r12, r2
+    add r0, r0, r12, lsl #8
+    add sp, sp, #64
+end \name
+.endm
+
+.macro clear
+    vmov.i8 q14, #0x11
+    vst1.8 {d28, d29}, [r12]
+    add r12, r12, #16
+    vst1.8 {d28, d29}, [r12]
+    sub r12, r12, #16
+.endm
+
+frame vst1_copy, clear; vld1.32 {d16, d17}, [r1]; vst1.32 {d16, d17}, [r12]
+frame vst1_copy4, clear; vld1.8 {d16-d19}, [r1]!; vst1.8 {d16-d19}, [r12]!
+frame vst1_copy3, clear; mov r2, #8; vld1.64 {d4-d6}, [r1], r2; vst1.16 {d4-d6}, [r12], r2
+frame vst1_copy1, clear; vld1.16 {d31}, [r1]!; vst1.16 {d31}, [r12]!
+frame vld1_lane, clear; vld1.32 {d28[1]}, [r1]!; vst1.32 {d28}, [r12]
+frame vld1_lane16, clear; vld1.16 {d29[2]}, [r1]; vst1.32 {d28, d29}, [r12]
+frame vld1_lane8, clear; vld1.8 {d28[3]}, [r1]!; vst1.32 {d28, d29}, [r12]
+frame vst1_lane, clear; vld1.32 {d16, d17}, [r1]; vst1.32 {d17[1]}, [r12]!
+frame vst1_lane16, clear; vld1.32 {d16, d17}, [r1]; vst1.16 {d16[3]}, [r12]
+frame vst1_lane8, clear; vld1.32 {d16, d17}, [r1]; vst1.8 {d17[6]}, [r12]!
+frame vld1_all, clear; vld1.32 {d16[], d17[]}, [r1]!; vst1.32 {d16, d17}, [r12]
+frame vld1_all8, clear; vld1.8 {d16[]}, [r1]; vst1.32 {d16}, [r12]
+frame vld1_all16, clear; vld1.16 {d16[], d17[]}, [r1]; vst1.32 {d16, d17}, [r12]

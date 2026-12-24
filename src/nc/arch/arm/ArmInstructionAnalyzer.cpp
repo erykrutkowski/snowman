@@ -583,6 +583,316 @@ private:
         normal[jump(next)];
     }
 
+    /** A part of a D register, given by its Capstone number. */
+    core::ir::MemoryLocation vectorLane(unsigned reg, unsigned index, SmallBitSize size) const {
+        return getRegister(reg)->memoryLocation().shifted(index * size).resized(size);
+    }
+
+    static core::irgen::expressions::MemoryLocationExpression doubleword(unsigned index) {
+        return core::irgen::expressions::MemoryLocationExpression(
+            ArmRegisters::getRegister(ArmRegisters::D0 + index)->memoryLocation());
+    }
+
+    static core::irgen::expressions::MemoryLocationExpression core(unsigned index) {
+        return core::irgen::expressions::MemoryLocationExpression(
+            ArmRegisters::getRegister(ArmRegisters::R0 + index)->memoryLocation());
+    }
+
+    static core::irgen::expressions::TermExpression unknown(SmallBitSize size) {
+        return core::irgen::expressions::term(
+            std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::UNKNOWN, size));
+    }
+
+    /** The A32 encoding of an Advanced SIMD instruction. T32 has the same fields. */
+    std::uint32_t vectorEncoding() const {
+        const auto word = encoding();
+        if (thumb() && (word & 0xef000000) == 0xef000000) {
+            return 0xf2000000 | ((word >> 4) & 0x01000000) | (word & 0x00ffffff);
+        }
+        if (thumb() && (word & 0xff000000) == 0xf9000000) return 0xf4000000 | (word & 0x00ffffff);
+        return word;
+    }
+
+    /** VLD1 to VLD4 and VST1 to VST4, for whole registers and single elements. */
+    bool vectorTransfer(const ArmExpressionFactoryCallback &out, std::uint32_t word) {
+        using namespace core::irgen::expressions;
+        using Assembly = core::ir::InlineAssembly;
+        const unsigned first = ((word >> 18) & 16) | ((word >> 12) & 15);
+        const unsigned rn = (word >> 16) & 15, rm = word & 15;
+        const bool load = word & 0x200000;
+        const bool single = word & 0x800000;
+        if (rn == 15) return false;
+
+        std::vector<unsigned> registers;
+        unsigned elementSize = 0, lane = 0, bytes = 0;
+        bool exact = false, replicate = false;
+        if (!single) {
+            // Number of registers and the distance between those of one structure.
+            static const struct { unsigned count, groups, spacing; } forms[] = {
+                {4, 1, 1}, {4, 1, 2}, {1, 4, 1}, {2, 2, 2}, {3, 1, 1}, {3, 1, 2},
+                {1, 3, 1}, {1, 1, 1}, {2, 1, 1}, {2, 1, 2}, {1, 2, 1}
+            };
+            const unsigned type = (word >> 8) & 15;
+            if (type >= sizeof(forms) / sizeof(*forms)) return false;
+            const auto &form = forms[type];
+            for (unsigned i = 0; i < form.groups; ++i) {
+                for (unsigned j = 0; j < form.count; ++j) registers.push_back(first + i + j * form.spacing);
+            }
+            bytes = 8 * registers.size();
+            exact = form.count == 1;
+        } else {
+            const unsigned count = ((word >> 8) & 3) + 1;
+            unsigned size = (word >> 10) & 3;
+            replicate = size == 3;
+            if (replicate) size = (word >> 6) & 3;
+            if (size == 3 || (replicate && !load)) return false;
+            elementSize = 8u << size;
+            const unsigned align = (word >> 4) & 15;
+            lane = replicate ? 0 : align >> (size + 1);
+            const bool wide = replicate ? word & 0x20 : size && ((align >> size) & 1);
+            for (unsigned i = 0; i < count; ++i) registers.push_back(first + i * (wide && count > 1 ? 2 : 1));
+            if (replicate && count == 1 && wide) registers.push_back(first + 1);
+            bytes = count * elementSize / 8;
+            exact = count == 1;
+        }
+        if (std::any_of(registers.begin(), registers.end(), [](unsigned reg) { return reg > 31; })) return false;
+
+        const auto base = core(rn);
+        if (exact && !single) {
+            for (std::size_t i = 0; i < registers.size(); ++i) {
+                const auto memory = i ? factory_.value(dereference(base + constant(8 * i, 32), 64))
+                                      : factory_.value(dereference(base, 64));
+                if (load) out[doubleword(registers[i]) ^= memory];
+                else out[memory ^= doubleword(registers[i])];
+            }
+        } else if (exact && replicate) {
+            const auto element = factory_.value(zero_extend(dereference(base, elementSize), 64));
+            for (auto reg : registers) {
+                out[doubleword(reg) ^= unary(core::ir::UnaryOperator::BITS_TO_FLOAT, replicated(element, elementSize))];
+            }
+        } else if (exact && (elementSize == 32 || !load)) {
+            const MemoryLocationExpression element(vectorLane(ARM_REG_D0 + first, lane, elementSize));
+            const auto memory = dereference(base, elementSize);
+            if (load) out[element ^= memory];
+            else out[memory ^= element];
+        } else if (exact) {
+            insert(out, first, lane, elementSize, factory_.value(zero_extend(dereference(base, elementSize), 64)));
+        } else {
+            assembly(out, load ? Assembly::Role::Computation : Assembly::Role::Opaque);
+            if (load) for (auto reg : registers) out[doubleword(reg) ^= unknown(64)];
+        }
+        if (rm == 13) out[base ^= base + constant(bytes, 32)];
+        else if (rm != 15) out[base ^= base + core(rm)];
+        return true;
+    }
+
+    /** Copies the element in the low bits to all elements of 64 bits. */
+    Value replicated(const Value &element, unsigned size) const {
+        using namespace core::irgen::expressions;
+        const std::uint64_t factor = size == 8 ? 0x0101010101010101 : size == 16 ? 0x0001000100010001 : 0x100000001;
+        return factory_.value(element * constant(factor, 64));
+    }
+
+    /** Replaces one small element and keeps the others. */
+    void insert(const ArmExpressionFactoryCallback &out, unsigned reg, unsigned lane, unsigned size,
+                const Value &element) {
+        using namespace core::irgen::expressions;
+        using U = core::ir::UnaryOperator;
+        const auto mask = ((std::uint64_t(1) << size) - 1) << (lane * size);
+        const auto rest = unary(U::FLOAT_TO_BITS, factory_.value(doubleword(reg))) & constant(~mask, 64);
+        const auto shifted = lane ? factory_.value(element << constant(lane * size, 64)) : element;
+        out[doubleword(reg) ^= unary(U::BITS_TO_FLOAT, factory_.value(rest | shifted))];
+    }
+
+    /** AdvSIMDExpandImm for one doubleword. */
+    static std::uint64_t expandImmediate(bool op, unsigned cmode, std::uint32_t imm) {
+        std::uint64_t half;
+        switch (cmode >> 1) {
+            case 0: case 1: case 2: case 3:
+                half = imm << ((cmode >> 1) * 8);
+                break;
+            case 4: case 5:
+                half = imm << ((cmode & 2) * 4);
+                return half * 0x0001000100010001;
+            case 6:
+                half = cmode & 1 ? (imm << 16) | 0xffff : (imm << 8) | 0xff;
+                break;
+            default:
+                if (!(cmode & 1) && !op) return imm * std::uint64_t(0x0101010101010101);
+                if (!(cmode & 1)) {
+                    std::uint64_t result = 0;
+                    for (unsigned i = 0; i < 8; ++i) {
+                        if (imm & (1u << i)) result |= std::uint64_t(255) << (8 * i);
+                    }
+                    return result;
+                }
+                half = ((imm & 0x80) << 24) | (imm & 0x40 ? 0x3e000000 : 0x40000000) | ((imm & 0x3f) << 19);
+                break;
+        }
+        return half | half << 32;
+    }
+
+    /**
+     * Advanced SIMD operations that do not depend on the size of elements,
+     * and those that move single elements. The compiler uses them to copy and
+     * clear memory and to move values between the register files.
+     */
+    bool vector(const ArmExpressionFactoryCallback &out) {
+        using namespace core::irgen::expressions;
+        using U = core::ir::UnaryOperator;
+        if (*instr_->mnemonic != 'v' || (instruction_->csMode() & CS_MODE_BIG_ENDIAN) || instruction_->size() != 4) {
+            return false;
+        }
+        const auto word = vectorEncoding();
+        const unsigned rd = ((word >> 18) & 16) | ((word >> 12) & 15);
+        const unsigned rn = ((word >> 3) & 16) | ((word >> 16) & 15);
+        const unsigned rm = ((word >> 1) & 16) | (word & 15);
+        const bool quad = word & 0x40;
+        const unsigned count = quad ? 2 : 1;
+        const auto bits = [&](unsigned reg) { return unary(U::FLOAT_TO_BITS, factory_.value(doubleword(reg))); };
+        const auto write = [&](unsigned reg, Value value) {
+            out[doubleword(reg) ^= unary(U::BITS_TO_FLOAT, std::move(value))];
+        };
+
+        if ((word & 0xff100000) == 0xf4000000) return vectorTransfer(out, word);
+
+        if ((word & 0x0f000f10) == 0x0e000b10 && (word >> 28) != 15) {
+            const unsigned rt = (word >> 12) & 15;
+            const unsigned reg = rn;
+            if (rt == 15 || rt == 13) return false;
+            if ((word & 0x00900f5f) == 0x00800b10) { // VDUP from a core register
+                const unsigned size = word & 0x400000 ? 8 : word & 0x20 ? 16 : 32;
+                if (size == 8 && (word & 0x20)) return false;
+                const auto element = size == 32 ? factory_.value(zero_extend(core(rt), 64))
+                                                : factory_.value(zero_extend(truncate(core(rt), size), 64));
+                for (unsigned i = 0; i < (word & 0x200000 ? 2u : 1u); ++i) write(reg + i, replicated(element, size));
+                return true;
+            }
+            if (word & 15) return false;
+            const bool load = word & 0x100000;
+            const unsigned op = ((word >> 19) & 12) | ((word >> 5) & 3);
+            const unsigned size = op & 8 ? 8 : op & 1 ? 16 : 32;
+            const unsigned lane = size == 8 ? op & 7 : size == 16 ? (op >> 1) & 3 : (op >> 2) & 1;
+            if ((size == 32 && ((op & 2) || (word & 0x800000))) || (!load && (word & 0x800000))) return false;
+            const MemoryLocationExpression element(vectorLane(ARM_REG_D0 + reg, lane, size));
+            if (size == 32) {
+                if (load) out[core(rt) ^= element];
+                else out[element ^= core(rt)];
+            } else if (load) {
+                if (word & 0x800000) out[core(rt) ^= zero_extend(element, 32)];
+                else out[core(rt) ^= sign_extend(element, 32)];
+            } else {
+                insert(out, reg, lane, size, factory_.value(zero_extend(truncate(core(rt), size), 64)));
+            }
+            return true;
+        }
+
+        if ((word >> 25) != 0x79 || (quad && (rd & 1))) return false;
+        const bool u = word & 0x1000000;
+        if ((word & 0x00b80090) == 0x00800010) { // One register and an immediate
+            const bool op = word & 0x20;
+            const unsigned cmode = (word >> 8) & 15;
+            if (op && cmode == 15) return false;
+            const auto imm = (u ? 128u : 0u) | ((word >> 12) & 0x70) | (word & 15);
+            const auto value = expandImmediate(op, cmode, imm);
+            const bool combine = cmode < 12 && (cmode & 1);
+            for (unsigned i = 0; i < count; ++i) {
+                if (combine) write(rd + i, op ? factory_.value(bits(rd + i) & constant(~value, 64))
+                                              : factory_.value(bits(rd + i) | constant(value, 64)));
+                else write(rd + i, factory_.value(constant(op && cmode != 14 ? ~value : value, 64)));
+            }
+            return true;
+        }
+        if ((word & 0x01b00f90) == 0x01b00c00) { // VDUP from an element
+            const unsigned imm = (word >> 16) & 15;
+            if (!(imm & 7)) return false;
+            const unsigned size = imm & 1 ? 8 : imm & 2 ? 16 : 32;
+            const auto lane = MemoryLocationExpression(vectorLane(ARM_REG_D0 + rm, imm / (size / 4), size));
+            // The source can be one of the destinations.
+            const MemoryLocationExpression saved(core::ir::MemoryLocation(
+                core::ir::MemoryDomain::LAST_REGISTER, 0, 64));
+            out[saved ^= zero_extend(lane, 64)];
+            for (unsigned i = 0; i < count; ++i) write(rd + i, replicated(factory_.value(saved), size));
+            return true;
+        }
+        if (quad && (rm & 1)) return false;
+        const unsigned operation = (word >> 8) & 15;
+        if (!(word & 0x800000)) { // Three registers of the same length
+            if (quad && (rn & 1)) return false;
+            const unsigned size = (word >> 20) & 3;
+            const bool logical = operation == 1 && (word & 0x10);
+            const bool arithmetic = operation == 8 && !(word & 0x10) && size == 3;
+            if (!logical && !arithmetic) return false;
+            for (unsigned i = 0; i < count; ++i) {
+                const unsigned d = rd + i, n = rn + i, m = rm + i;
+                if (arithmetic) {
+                    write(d, u ? factory_.value(bits(n) - bits(m)) : factory_.value(bits(n) + bits(m)));
+                } else if (!u && n == m && (size == 0 || size == 2)) {
+                    out[doubleword(d) ^= doubleword(n)]; // VMOV
+                } else if (!u) {
+                    switch (size) {
+                        case 0: write(d, factory_.value(bits(n) & bits(m))); break;
+                        case 1: write(d, factory_.value(bits(n) & ~bits(m))); break;
+                        case 2: write(d, factory_.value(bits(n) | bits(m))); break;
+                        case 3: write(d, factory_.value(bits(n) | ~bits(m))); break;
+                    }
+                } else if (size == 0) {
+                    write(d, n == m ? factory_.value(constant(0, 64)) : factory_.value(bits(n) ^ bits(m)));
+                } else {
+                    // VBSL, VBIT and VBIF select each bit with one of the registers.
+                    const auto mask = bits(size == 1 ? d : m);
+                    const auto set = bits(size == 3 ? d : n);
+                    const auto clear = bits(size == 1 ? m : size == 2 ? d : n);
+                    write(d, factory_.value((set & mask) | (clear & ~mask)));
+                }
+            }
+            return true;
+        }
+        if ((word & 0x90) == 0x90 && (operation == 0 || (operation == 5 && !u))) { // Shift of doublewords
+            const unsigned imm = (word >> 16) & 63;
+            if (operation == 0 && !imm) return false;
+            for (unsigned i = 0; i < count; ++i) {
+                const auto value = bits(rm + i);
+                if (operation == 5) write(rd + i, factory_.value(value << constant(imm, 64)));
+                else if (u) write(rd + i, factory_.value(unsigned_(value) >> constant(64 - imm, 64)));
+                else write(rd + i, factory_.value(signed_(value) >> constant(64 - imm, 64)));
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Keeps a floating-point or vector instruction as text. Its destination
+     * must not keep the previous value, or the code after it silently uses a
+     * stale result.
+     */
+    bool vectorAssembly(const ArmExpressionFactoryCallback &out) {
+        using namespace core::irgen::expressions;
+        if (*instr_->mnemonic != 'v' || !detail_->op_count) return false;
+        const auto id = instr_->id;
+        for (int i = 0; i < detail_->op_count; ++i) {
+            if (detail_->operands[i].type == ARM_OP_MEM) return false;
+        }
+        assembly(out, core::ir::InlineAssembly::Role::Computation);
+        if (id == ARM_INS_VCMP || id == ARM_INS_VCMPE || id == ARM_INS_VMSR) {
+            out[regizter(ArmRegisters::fpscr()) ^= unknown(32)];
+            return true;
+        }
+        const bool two = id == ARM_INS_VSWP || id == ARM_INS_VTRN || id == ARM_INS_VZIP || id == ARM_INS_VUZP;
+        for (int i = 0; i < (two ? 2 : 1); ++i) {
+            const auto *reg = getOperandRegister(i) == ARM_REG_INVALID ? nullptr : getRegister(getOperandRegister(i));
+            if (!reg) continue;
+            // Halves of a Q register are separate variables elsewhere.
+            for (BitSize offset = 0; offset < reg->size(); offset += 64) {
+                const auto part = std::min<BitSize>(reg->size(), 64);
+                out[MemoryLocationExpression(reg->memoryLocation().shifted(offset).resized(part)) ^=
+                    unknown(static_cast<SmallBitSize>(part))];
+            }
+        }
+        return true;
+    }
+
     bool scalarFloat(const ArmExpressionFactoryCallback &out) {
         using U = core::ir::UnaryOperator;
         using B = core::ir::BinaryOperator;
@@ -617,8 +927,16 @@ private:
         if (op == ARM_INS_VMOV && count == 3 && !(instruction_->csMode() & CS_MODE_BIG_ENDIAN)) {
             // Base AAPCS32 doubles can travel in a single adjacent core pair.
             const auto first = size == 64 ? 1 : 0;
-            if (scalarWidth(first ? 0 : 2) != 64 || !coreReg(first) || !coreReg(first + 1) ||
-                getOperandRegister(first + 1) != getOperandRegister(first) + 1) return false;
+            if (scalarWidth(first ? 0 : 2) != 64) return false;
+            if (!coreReg(first) || !coreReg(first + 1) ||
+                getOperandRegister(first + 1) != getOperandRegister(first) + 1) {
+                // Any two registers can contain the halves of 64 bits.
+                const auto low = MemoryLocationExpression(vectorLane(getOperandRegister(first ? 0 : 2), 0, 32));
+                const auto high = MemoryLocationExpression(vectorLane(getOperandRegister(first ? 0 : 2), 1, 32));
+                if (first) out[low ^= operand(1), high ^= operand(2)];
+                else out[operand(0) ^= low, operand(1) ^= high];
+                return true;
+            }
             out[operand(0, 64) ^= operand(first ? 1 : 2, 64)];
             return true;
         }
@@ -1147,7 +1465,7 @@ private:
             break;
         }
         default:
-            if (!multiply(_) && !scalarFloat(_)) assembly(_);
+            if (!multiply(_) && !vector(_) && !scalarFloat(_) && !vectorAssembly(_)) assembly(_);
             break;
         } /* switch */
     }
