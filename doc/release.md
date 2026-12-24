@@ -49,7 +49,7 @@ shows examples, measurements and the projects whose methods were compared.
 
 The same input gives the same output in every run. RC3 varied on three of
 81 test files. Large libraries need less time and memory. A 9 MB AArch64
-`libc++_shared.so` took 129 seconds and 4.1 GB in RC3, and now takes
+C++ library took 129 seconds and 4.1 GB in RC3, and now takes
 19 seconds and 1.1 GB on the same computer.
 
 ## Download and run

@@ -155,22 +155,21 @@ registers. Snowman copies such code back to each caller.
 
 ### Measurements
 
-The table compares RC3 with RC4 on the same files. `libtiff`,
-`libtifffactory`, `libtiffconverter` and `libtiffsaver` are AArch64 libraries
-from an Android application. The last one is an ARMv7 build of libc++.
+The table compares RC3 with RC4 on the same files. A to D are AArch64
+libraries from Android applications. E is an ARMv7 build of a C++ library.
 The inputs have not changed. Fewer functions mostly means that data, stubs and
 parts of other functions are no longer listed as functions.
 
 | Library | Inline assembly | `switch` | Jumps to bare addresses | Functions | Parameters | Named JNI calls |
 |---|---:|---:|---:|---:|---:|---:|
-| `libtiff` | 3,405 → 894 | 0 → 36 | 1,266 → 484 | 1,438 → 1,006 | 3,529 → 2,488 | 0 → 0 |
-| `libtifffactory` | 1,413 → 134 | 0 → 27 | 1,059 → 153 | 900 → 581 | 1,907 → 936 | 0 → 6 |
-| `libtiffconverter` | 2,091 → 766 | 0 → 20 | 1,866 → 556 | 1,984 → 1,458 | 5,113 → 3,332 | 1 → 29 |
-| `libtiffsaver` | 52 → 13 | 0 → 1 | 39 → 0 | 47 → 15 | 111 → 33 | 0 → 65 |
-| `libc++` | 4,206 → 1,933 | 0 → 59 | 1,858 → 1,106 | 4,479 → 4,265 | 14,119 → 5,919 | 0 → 0 |
+| A | 3,405 → 894 | 0 → 36 | 1,266 → 484 | 1,438 → 1,006 | 3,529 → 2,488 | 0 → 0 |
+| B | 1,413 → 134 | 0 → 27 | 1,059 → 153 | 900 → 581 | 1,907 → 936 | 0 → 6 |
+| C | 2,091 → 766 | 0 → 20 | 1,866 → 556 | 1,984 → 1,458 | 5,113 → 3,332 | 1 → 29 |
+| D | 52 → 13 | 0 → 1 | 39 → 0 | 47 → 15 | 111 → 33 | 0 → 65 |
+| E | 4,206 → 1,933 | 0 → 59 | 1,858 → 1,106 | 4,479 → 4,265 | 14,119 → 5,919 | 0 → 0 |
 
-In `libc++`, 1,814 of the remaining assembly statements are memory barriers.
-For `libtiffconverter`, the declarations of 243 functions were compared
+In E, 1,814 of the remaining assembly statements are memory barriers.
+For C, the declarations of 243 functions were compared
 with their mangled C++ names or with the header of libpng. RC3 had the right number of parameters for 164
 of them, RC4 for 226. The numbers describe these files. They are not a
 ranking of decompilers, and no output of the other projects was measured.
