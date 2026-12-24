@@ -1091,6 +1091,11 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeTableElement(const D
         }
         if (scale && scale % size == 0) {
             index = makeExpression(factor);
+            if (parent().types().getType(factor)->isPointer()) {
+                // The program keeps other values in the same variable.
+                index = std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                    tree().makeIntegerType(factor->size(), true), std::move(index));
+            }
             if (scale != static_cast<ConstantValue>(size)) {
                 index = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::MUL, std::move(index),
                     std::make_unique<likec::IntegerConstant>(scale / size, tree().makeIntegerType(tree().intSize(), false)));

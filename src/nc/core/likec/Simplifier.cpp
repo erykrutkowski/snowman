@@ -459,8 +459,20 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
         }
         auto constant = node->right()->as<IntegerConstant>();
         if (canNegate(constant)) {
-            node->setOperatorKind(add ? BinaryOperator::SUB : BinaryOperator::ADD);
-            constant->setValue(SizedValue(constant->value().size(), constant->value().absoluteValue()));
+            // A shorter literal can have a narrower type: with an int x,
+            // x + 0xffffffff00000001 has 64 bits, but x - 0xffffffff has 32.
+            const auto *otherType = typeCalculator_.getType(node->left().get());
+            auto getSize = [&]() {
+                return typeCalculator_.tree().usualArithmeticConversion(otherType, typeCalculator_.getType(constant))->size();
+            };
+            const auto original = constant->value();
+            const auto size = otherType->isInteger() ? getSize() : 0;
+            constant->setValue(SizedValue(original.size(), constant->value().absoluteValue()));
+            if (otherType->isInteger() && getSize() != size) {
+                constant->setValue(original);
+            } else {
+                node->setOperatorKind(add ? BinaryOperator::SUB : BinaryOperator::ADD);
+            }
         }
     }
 
