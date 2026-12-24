@@ -136,6 +136,8 @@ class ElfParserImpl {
         ByteSize size;
     };
     std::vector<ArmFunction> armFunctions_;
+    /** Code sections with mapping symbols. */
+    std::set<const core::image::Section *> mappedSections_;
 
     /** Symbols in the slots of the global offset table. */
     boost::unordered_map<ByteAddr, const core::image::Symbol *> slotSymbols_;
@@ -172,6 +174,7 @@ public:
             }
             image_->setEntryPoint(ehdr_.e_entry);
         }
+        recognizeCodeModes();
 
         foreach (auto &section, sections_) {
             image_->addSection(std::move(section));
@@ -544,6 +547,7 @@ private:
                     }
                 } else if (sym.st_info == STT_NOTYPE && name.startsWith('$') &&
                            (name.size() == 2 || (name.size() > 3 && name.at(2) == '.'))) {
+                    mappedSections_.insert(section);
                     const auto kind = name.at(1);
                     if (kind == 'd') {
                         section->setCodeMode(sym.st_value, CodeMode::Data);
@@ -685,6 +689,106 @@ private:
             if (section->isAllocated() && section->containsAddress(address)) return section.get();
         }
         return nullptr;
+    }
+
+    /** Whether the words at an address look like A32 code, which rarely uses predicates. */
+    bool looksLikeArm(const core::image::Section *section, ByteAddr address) const {
+        int count = 0, always = 0;
+        quint32 word;
+        while (count < 8 && section->readBytes(address + count * 4, &word, 4) == 4) {
+            byteOrder_.convertFrom(word);
+            ++count;
+            if (word >> 28 == 14) ++always;
+            if (word == 0xe12fff1e || (word & 0xff000000) == 0xea000000 || (word & 0xffff8000) == 0xe8bd8000) break;
+        }
+        return count && always * 4 >= count * 3;
+    }
+
+    /**
+     * A stripped file has no mapping symbols, so only exported functions and
+     * pointers tell A32 from T32 code. A direct branch determines the state of
+     * its target, too: B and BL keep it, BLX changes it.
+     */
+    void recognizeCodeModes() {
+        using core::image::CodeMode;
+        if (ehdr_.e_machine != EM_ARM || (ehdr_.e_flags & 0x00800000)) return;
+
+        std::vector<core::image::Section *> code;
+        for (const auto &section : sections_) {
+            if (!section->isCode() || !section->isAllocated() || section->isBss() ||
+                mappedSections_.count(section.get())) continue;
+            code.push_back(section.get());
+            // Static functions can precede the first exported one.
+            auto first = section->endAddr();
+            if (section->codeMode(section->addr(), first) != CodeMode::Default || first == section->endAddr()) continue;
+            auto end = section->endAddr();
+            if (section->codeMode(first, end) == CodeMode::Thumb && !looksLikeArm(section.get(), section->addr())) {
+                section->setCodeMode(section->addr(), CodeMode::Thumb, true);
+            }
+        }
+
+        bool changed = true;
+        auto visit = [&](ByteAddr target, CodeMode mode) {
+            for (auto *section : code) {
+                if (!section->containsAddress(target)) continue;
+                auto end = section->endAddr();
+                const auto current = section->codeMode(target, end);
+                if (current == mode || current == CodeMode::Data) return;
+                if ((mode == CodeMode::Default) != looksLikeArm(section, target)) return;
+                section->setCodeMode(target, mode, true);
+                changed = true;
+                return;
+            }
+        };
+        // Every change adds one boundary. New code can contain more branches.
+        for (int pass = 0; changed && pass < 16; ++pass) {
+            changed = false;
+            for (auto *section : code) {
+                for (auto pc = section->addr(); pc < section->endAddr();) {
+                    auto end = section->endAddr();
+                    const auto mode = section->codeMode(pc, end);
+                    if (mode == CodeMode::Data) {
+                        pc = end;
+                        continue;
+                    }
+                    if (mode == CodeMode::Default) {
+                        quint32 word;
+                        if (pc % 4 || section->readBytes(pc, &word, 4) != 4) {
+                            pc += 2;
+                            continue;
+                        }
+                        byteOrder_.convertFrom(word);
+                        const auto offset = static_cast<qint32>(word << 8) >> 6;
+                        if ((word & 0xfe000000) == 0xea000000) {
+                            visit(pc + 8 + offset, CodeMode::Default);
+                        } else if ((word & 0xfe000000) == 0xfa000000) {
+                            visit(pc + 8 + offset + ((word >> 23) & 2), CodeMode::Thumb);
+                        }
+                        pc += 4;
+                        continue;
+                    }
+                    quint16 first, second;
+                    if (section->readBytes(pc, &first, 2) != 2) break;
+                    byteOrder_.convertFrom(first);
+                    if (first < 0xe800 || section->readBytes(pc + 2, &second, 2) != 2) {
+                        pc += 2;
+                        continue;
+                    }
+                    byteOrder_.convertFrom(second);
+                    const bool blx = (second & 0xd001) == 0xc000;
+                    if ((first & 0xf800) == 0xf000 && (blx || (second & 0x9000) == 0x9000)) {
+                        const quint32 s = (first >> 10) & 1;
+                        const quint32 j1 = ~((second >> 13) ^ s) & 1, j2 = ~((second >> 11) ^ s) & 1;
+                        const quint32 encoded = (s << 24) | (j1 << 23) | (j2 << 22) |
+                                                ((first & 0x3ffu) << 12) | ((second & 0x7ffu) << 1);
+                        const auto base = pc + 4;
+                        visit((blx ? base & ~ByteAddr(3) : base) + (static_cast<qint32>(encoded << 7) >> 7),
+                              blx ? CodeMode::Default : CodeMode::Thumb);
+                    }
+                    pc += 4;
+                }
+            }
+        }
     }
 
     /** Whether the dynamic linker alone writes to a section. */

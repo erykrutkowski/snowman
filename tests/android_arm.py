@@ -35,6 +35,13 @@ def mapping(nocode, tools, root, a64):
         for function, value in (("arm_before", 17), ("thumb_middle", 42), ("arm_after", 23)):
             assert re.search(rf"\b{function}\(\) \{{\s+return {value};", text), text
 
+    path = root / "modes"
+    build(tools, ["--target=armv7a-linux-androideabi24"], "arm_modes.S", path)
+    listing, stripped = (run(nocode, "--print-instructions", path / (name + ".so")) for name in ("normal", "stripped"))
+    exact = [line for line in listing.splitlines() if line]
+    assert len(exact) == 24 and stripped == listing, (listing, stripped)
+    assert "__asm__" not in run(nocode, path / "stripped.so")
+
     path = root / "pools"
     build(tools, ["--target=armv7a-linux-androideabi24"], "arm_pools.S", path)
     for kind in ("normal", "stripped"):
@@ -58,7 +65,7 @@ def mapping(nocode, tools, root, a64):
         assert "-23" in text and "return 42;" in text and "__asm__" not in text, text
         assert "(-0.0f)" in text and "std::bit_cast<double>(uint64_t{0x7ff8000000000035})" in text, text
         text = run(nocode, path / "stripped.so")
-        assert ".inst" not in text and re.search(r"return [^;]*w0 \+ 29\b", text) and "fun_10340" not in text, text
+        assert ".inst" not in text and re.search(r"return [^;]*w0\)? \+ 29\b", text) and "fun_10340" not in text, text
 
 
 def symbols(nocode, tools, directory, mode, flags):
