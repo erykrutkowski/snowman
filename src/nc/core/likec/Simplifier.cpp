@@ -961,7 +961,8 @@ std::unique_ptr<While> Simplifier::simplify(std::unique_ptr<While> node) {
 }
 
 std::unique_ptr<Switch> Simplifier::simplify(std::unique_ptr<Switch> node) {
-    node->expression() = simplifyBooleanExpression(simplify(std::move(node->expression())));
+    // Unlike in a condition, the value itself matters here.
+    node->expression() = simplify(std::move(node->expression()));
     node->body() = simplify(std::move(node->body()));
     return node;
 }

@@ -279,10 +279,23 @@ bool DataflowAnalyzer::findFrameObjects() {
      * Finds the base and the index in the computed address of an array's element.
      */
     auto getBase = [&](const BinaryOperator *binary, const Term *&index) -> boost::optional<ByteSize> {
-        if (binary->operatorKind() != BinaryOperator::ADD && binary->operatorKind() != BinaryOperator::SUB) return boost::none;
-        if (binary->size() != stackPointer->memoryLocation().size() || getLocalOffset(binary)) return boost::none;
+        const bool isOr = binary->operatorKind() == BinaryOperator::OR && architecture()->name() == QLatin1String("aarch64");
+        if (binary->operatorKind() != BinaryOperator::ADD && binary->operatorKind() != BinaryOperator::SUB && !isOr) return boost::none;
+        const auto address = term2value.find(binary);
+        if (binary->size() != stackPointer->memoryLocation().size() || address == term2value.end() ||
+            address->second->isStackOffset()) return boost::none;
         const auto left = getLocalOffset(binary->left());
         const auto right = getLocalOffset(binary->right());
+        if (isOr) {
+            // Addition of a small index to an address with 16-byte alignment.
+            if (!left == !right) return boost::none;
+            const auto operand = term2value.find(left ? binary->right() : binary->left());
+            if (operand == term2value.end() || !operand->second->abstractValue().isComplete()) return boost::none;
+            const auto bits = operand->second->abstractValue().oneBits();
+            if (bits > 15 || (bits & static_cast<ConstantValue>(left ? *left : *right))) return boost::none;
+            index = operand->first;
+            return left ? left : right;
+        }
         if (left && !right) {
             index = binary->right();
             return left;
@@ -299,7 +312,7 @@ bool DataflowAnalyzer::findFrameObjects() {
         const auto *binary = dereference && !termAndLocation.second ? dereference->address()->asBinaryOperator() : nullptr;
         const Term *index = nullptr;
         const auto base = binary ? getBase(binary, index) : boost::none;
-        if (!base || binary->operatorKind() != BinaryOperator::ADD) continue;
+        if (!base || binary->operatorKind() == BinaryOperator::SUB) continue;
 
         // Often the index is known to be small, e.g. it is a masked value.
         const auto i = term2value.find(index);

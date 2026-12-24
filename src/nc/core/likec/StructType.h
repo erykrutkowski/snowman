@@ -43,6 +43,7 @@ class StructTypeDeclaration;
 class StructType: public Type {
     std::vector<std::unique_ptr<MemberDeclaration>> members_; ///< Members of struct.
     const StructTypeDeclaration *typeDeclaration_; ///< Type declaration.
+    bool packed_; ///< Whether members are at unaligned offsets.
 
 public:
     /**
@@ -50,7 +51,7 @@ public:
      *
      * \param[in] typeDeclaration Structural type declaration.
      */
-    StructType(const StructTypeDeclaration *typeDeclaration): Type(0, STRUCT_TYPE), typeDeclaration_(typeDeclaration) {}
+    StructType(const StructTypeDeclaration *typeDeclaration): Type(0, STRUCT_TYPE), typeDeclaration_(typeDeclaration), packed_(false) {}
 
     /**
      * \return Members of struct.
@@ -63,6 +64,16 @@ public:
      * \return Type declaration.
      */
     const StructTypeDeclaration *typeDeclaration() const { return typeDeclaration_; }
+
+    /**
+     * \return True if a compiler must not align the members.
+     */
+    bool isPacked() const { return packed_; }
+
+    /**
+     * Sets whether a compiler must not align the members.
+     */
+    void setPacked(bool packed) { packed_ = packed; }
 
     /**
      * Adds member to the structure.

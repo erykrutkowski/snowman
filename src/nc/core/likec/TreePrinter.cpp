@@ -289,7 +289,7 @@ void TreePrinter::doPrint(const MemberDeclaration *node) {
 }
 
 void TreePrinter::doPrint(const StructTypeDeclaration *node) {
-    out_ << "struct " << node->identifier() << " {" << '\n';
+    out_ << "struct " << (node->type()->isPacked() ? "__attribute__((packed)) " : "") << node->identifier() << " {" << '\n';
     indentMore();
     foreach (const auto &member, node->type()->members()) {
         printIndent();

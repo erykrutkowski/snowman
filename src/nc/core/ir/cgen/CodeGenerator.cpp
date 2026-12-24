@@ -155,8 +155,13 @@ const likec::StructType *CodeGenerator::makeStructuralType(const types::Type *ty
                     QString("pad%1").arg(offsetValue),
                     tree_.makeArrayType(tree_.makeIntegerType(CHAR_BIT, false), offsetValue - type->size() / CHAR_BIT)));
             }
+            const auto *memberType = makeType(offsetType->pointee());
+            const ByteSize memberSize = memberType->size() / CHAR_BIT;
+            if (memberSize && !memberType->isStructure() && offsetValue % std::min(memberSize, ByteSize(8))) {
+                typeDeclaration->type()->setPacked(true);
+            }
             typeDeclaration->type()->addMember(std::make_unique<likec::MemberDeclaration>(
-                QString("f%1").arg(offsetValue, 0, 16), makeType(offsetType->pointee())));
+                QString("f%1").arg(offsetValue, 0, 16), memberType));
         }
     }
 

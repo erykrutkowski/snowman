@@ -496,6 +496,31 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
                 }
             }
 
+            /*
+             * The basic block for the values out of bounds can be a part of
+             * another region, like the basic blocks above.
+             */
+            if (witch->boundsCheckNode() && !witch->defaultBasicBlock()) {
+                const Jump *check = witch->boundsCheckNode()->basicBlock()->getJump();
+                const auto *switchBB = witch->switchNode()->basicBlock();
+                const JumpTarget &target = check->thenTarget().basicBlock() == switchBB ? check->elseTarget()
+                                                                                        : check->thenTarget();
+
+                if (!target.basicBlock() || target.basicBlock() != exitBB) {
+                    if (!body->statements().empty()) {
+                        const auto *last = body->statements().back().get();
+                        if (!last->is<likec::Break>() && !last->is<likec::Goto>() && !last->is<likec::Return>() &&
+                            !last->is<likec::Continue>()) {
+                            if (auto jump = makeJump(exitBB, nullptr, exitBB, continueBB)) body->addStatement(std::move(jump));
+                        }
+                    }
+                    if (auto jump = makeJump(check, target, nullptr, exitBB, continueBB)) {
+                        body->addStatement(std::make_unique<likec::DefaultLabel>());
+                        body->addStatement(std::move(jump));
+                    }
+                }
+            }
+
             /* Generate the switch. */
             block->addStatement(std::make_unique<likec::Switch>(std::move(expression), std::move(body)));
 
@@ -1170,7 +1195,9 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
 
         case BinaryOperator::OR:
             return std::make_unique<likec::BinaryOperator>(
-                likec::BinaryOperator::BITWISE_OR,
+                // The alignment of a recovered array is not that of the stack.
+                dataflow_.getPointedFrameObject(binary->left()) || dataflow_.getPointedFrameObject(binary->right()) ?
+                    likec::BinaryOperator::ADD : likec::BinaryOperator::BITWISE_OR,
                 std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
                                                   tree().makeIntegerType(leftType->size(), leftType->isUnsigned()),
                                                   std::move(left)),
