@@ -842,6 +842,9 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedDefines(const Call *call
             if (term->isWrite() && intersect(term, chunk.location())) {
                 if (convention && !convention->pushedArguments() &&
                     dflow::isRegisterSave(term, convention->stackPointer(), dataflow)) continue;
+                // A cleanup ignores the type of the exception.
+                const auto *intrinsic = term->source() ? term->source()->asIntrinsic() : nullptr;
+                if (intrinsic && intrinsic->intrinsicKind() == Intrinsic::EXCEPTION_SELECTOR) continue;
                 bool used = false;
                 foreach (const auto &use, uses.getUses(term)) {
                     if (intersect(use.term(), use.location()) && !isDeadFlag(use.term(), uses)) {

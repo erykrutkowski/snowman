@@ -99,7 +99,7 @@ void Touch::print(QTextStream &out) const {
 }
 
 Call::Call(std::unique_ptr<Term> target):
-    Statement(CALL)
+    Statement(CALL), handler_(nullptr)
 {
     setTarget(std::move(target));
 }
@@ -112,7 +112,10 @@ void Call::setTarget(std::unique_ptr<Term> target) {
 }
 
 std::unique_ptr<Statement> Call::doClone() const {
-    return std::make_unique<Call>(target()->clone());
+    auto call = std::make_unique<Call>(target()->clone());
+    call->setHandler(handler());
+    std::unique_ptr<Statement> result(std::move(call));
+    return result;
 }
 
 void Call::print(QTextStream &out) const {

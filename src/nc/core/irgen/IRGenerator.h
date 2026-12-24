@@ -84,6 +84,9 @@ class IRGenerator {
     typedef boost::unordered_map<const ir::BasicBlock *, std::vector<ir::BasicBlock *>> Predecessors;
     std::vector<ir::MemoryLocation> returnRegisters_; ///< Registers that can contain a return address.
     std::vector<std::pair<ir::Call *, ByteAddr>> directCalls_; ///< Calls of known functions.
+
+    /** Calls with an exception handler. */
+    std::vector<ir::Call *> throwingCalls_;
     boost::unordered_map<ByteAddr, ByteAddr> thunks_; ///< Thunks of the linker and the functions that they jump to.
     boost::unordered_map<const arch::Instruction *, ByteAddr> instruction2callee_; ///< Functions called by instructions.
 
@@ -195,6 +198,11 @@ private:
     void computeReturnRegisters();
 
     /**
+     * Connects calls with the handlers of exceptions that they can throw.
+     */
+    void addExceptionHandlers();
+
+    /**
      * Finds functions that never return, because each path through them ends
      * with a call of another such function, and ends the paths after their
      * calls. The following instructions often belong to something else.
@@ -219,15 +227,18 @@ private:
     /**
      * Resolves jumps through tables of offsets. Such an entry can have as
      * few as eight bits, and any value of it seems valid. Therefore, use a
-     * table only if a preceding bounds check determines its size.
+     * table only if a preceding bounds check determines its size, or if all
+     * the branches fit into the code that nothing else leads to.
      */
     void computeRelativeJumpTables();
 
     /**
      * Resolves those jumps through tables of offsets that can be resolved
      * with the known predecessors of basic blocks.
+     *
+     * \param unchecked  Whether to resolve jumps without a bounds check.
      */
-    void computeReachableJumpTables();
+    void computeReachableJumpTables(bool unchecked);
 
     /**
      * Prepends the basic blocks that are always executed before the first one.
@@ -243,10 +254,12 @@ private:
      * \param[in] path          Basic blocks always executed one after another. The jump terminates the last one.
      * \param[in] predecessors  Mapping from a basic block to its known predecessors.
      *
+     * \param[in] unchecked     Whether to guess the size of a table without a bounds check.
+     *
      * \returns The addresses of all branches, or nothing if the size of the table is not known.
      */
     std::vector<ByteAddr> getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path,
-                                                      const Predecessors &predecessors);
+                                                      const Predecessors &predecessors, bool unchecked);
 
     /**
      * Finds the assignment that gives a register a constant value before a
@@ -262,6 +275,24 @@ private:
      */
     const ir::Term *findConstantDefinition(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
                                            const Predecessors &predecessors, ir::dflow::Dataflow &dataflow);
+
+    /**
+     * Guesses which entries belong to a jump table.
+     *
+     * \param entries      Addresses of branches that follow each other in the table.
+     * \param jump         Jump that uses the table.
+     * \param predecessors Mapping from a basic block to its known predecessors.
+     *
+     * \return Number of valid entries.
+     */
+    std::size_t getJumpTableSize(const std::vector<ByteAddr> &entries, const ir::Jump *jump,
+                                 const Predecessors &predecessors) const;
+
+    /**
+     * Marks the code after calls that do not return, unless a jump with an
+     * unknown target can lead there.
+     */
+    void findDeadCode();
 
     /**
      * \param address A virtual address.

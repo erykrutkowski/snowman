@@ -29,6 +29,7 @@
 #include <climits>
 #include <functional>
 #include <map>
+#include <set>
 #include <queue>
 
 #include <boost/range/algorithm_ext/is_sorted.hpp>
@@ -117,6 +118,10 @@ void IRGenerator::generate() {
         }
     }
 
+    foreach (const auto &pair, image_->exceptionHandlers()) {
+        if (instructions_->get(pair.second.address)) program_->createBasicBlock(pair.second.address);
+    }
+
     /* Compute jump targets. */
     foreach (auto basicBlock, program_->basicBlocks()) {
         computeJumpTargets(basicBlock);
@@ -127,7 +132,9 @@ void IRGenerator::generate() {
     resolveCalls();
     makeTailCalls();
     inlineOutlinedCode();
+    addExceptionHandlers();
     propagateNoReturn();
+    findDeadCode();
 
 #ifndef NDEBUG
     /*
@@ -278,14 +285,21 @@ std::vector<ByteAddr> IRGenerator::getJumpTableEntries(const ir::Term *target, c
 void IRGenerator::computeRelativeJumpTables() {
     // A table makes the code of its branches reachable, and with it another
     // table.
-    for (std::size_t njumps = 0; !relativeJumps_.empty() && relativeJumps_.size() != njumps;) {
-        njumps = relativeJumps_.size();
-        computeReachableJumpTables();
+    for (bool unchecked = false; !relativeJumps_.empty();) {
+        const auto njumps = relativeJumps_.size();
+        computeReachableJumpTables(unchecked);
+        if (relativeJumps_.size() != njumps) {
+            unchecked = false;
+        } else if (unchecked) {
+            break;
+        } else {
+            unchecked = true;
+        }
     }
     relativeJumps_.clear();
 }
 
-void IRGenerator::computeReachableJumpTables() {
+void IRGenerator::computeReachableJumpTables(bool unchecked) {
     // Tables created here do not add a predecessor to the block with the
     // bounds check, except for a switch in a loop. The path stops there.
     Predecessors predecessors;
@@ -312,7 +326,7 @@ void IRGenerator::computeReachableJumpTables() {
     foreach (auto jump, relativeJumps_) {
         std::vector<ir::BasicBlock *> path(1, jump->basicBlock());
         extendPath(path, predecessors);
-        auto entries = getRelativeJumpTableEntries(path, predecessors);
+        auto entries = getRelativeJumpTableEntries(path, predecessors, unchecked);
 
         // A compiler can duplicate the bounds check, e.g. at the entry and
         // at the end of a loop. Then the largest index is allowed.
@@ -324,7 +338,7 @@ void IRGenerator::computeReachableJumpTables() {
                 auto longPath = path;
                 longPath.insert(longPath.begin(), predecessor);
                 extendPath(longPath, predecessors);
-                auto otherEntries = getRelativeJumpTableEntries(longPath, predecessors);
+                auto otherEntries = getRelativeJumpTableEntries(longPath, predecessors, false);
                 if (otherEntries.empty()) {
                     entries.clear();
                     break;
@@ -358,7 +372,7 @@ void IRGenerator::extendPath(std::vector<ir::BasicBlock *> &path, const Predeces
 
 const ir::Term *IRGenerator::findConstantDefinition(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
                                                     const Predecessors &predecessors, ir::dflow::Dataflow &dataflow) {
-    const ir::Term *result = nullptr;
+    std::vector<const ir::Term *> results;
 
     std::vector<const ir::BasicBlock *> queue(1, basicBlock);
     boost::unordered_set<const ir::BasicBlock *> visited;
@@ -383,24 +397,28 @@ const ir::Term *IRGenerator::findConstantDefinition(const ir::MemoryLocation &lo
                 queue.push_back(predecessor);
                 continue;
             }
-            if (result && result != definition) return nullptr;
-            result = definition;
+            if (!nc::contains(results, definition)) results.push_back(definition);
         }
     }
-    if (!result || !queue.empty()) return nullptr;
+    if (results.empty() || !queue.empty()) return nullptr;
 
+    // Compilers load the address again after a call in the loop.
     ir::dflow::DataflowAnalyzer analyzer(dataflow, image_->platform().architecture(), canceled_, log_, image_);
-    ir::dflow::ReachingDefinitions definitions;
-    foreach (const auto *statement, result->statement()->basicBlock()->statements()) {
-        analyzer.execute(statement, definitions);
-        if (statement == result->statement()) break;
+    foreach (const auto *result, results) {
+        ir::dflow::ReachingDefinitions definitions;
+        foreach (const auto *statement, result->statement()->basicBlock()->statements()) {
+            analyzer.execute(statement, definitions);
+            if (statement == result->statement()) break;
+        }
+        const auto &value = dataflow.getValue(result)->abstractValue();
+        if (dataflow.getMemoryLocation(result) != location || !value.isConcrete() ||
+            value.asConcrete().value() != dataflow.getValue(results.front())->abstractValue().asConcrete().value()) return nullptr;
     }
-    if (dataflow.getMemoryLocation(result) != location || !dataflow.getValue(result)->abstractValue().isConcrete()) return nullptr;
-    return result;
+    return results.front();
 }
 
 std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path,
-                                                               const Predecessors &predecessors) {
+                                                               const Predecessors &predecessors, bool unchecked) {
     std::vector<ByteAddr> result;
 
     ir::dflow::Dataflow dataflow;
@@ -453,7 +471,11 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
     }
     // The index can be a few bits of a value that need no check.
     const auto &indexValue = dataflow.getValue(access.entry.index())->abstractValue();
-    if (!maxValue && indexValue.isComplete() && indexValue.oneBits() < 256) maxValue = indexValue.oneBits();
+    // A whole byte can have a smaller table if the program never uses the
+    // other values.
+    if (!maxValue && indexValue.isComplete() && indexValue.oneBits() < 255) maxValue = indexValue.oneBits();
+    const bool guess = !maxValue && unchecked;
+    if (guess) maxValue = indexValue.isComplete() ? std::min<ConstantValue>(indexValue.oneBits(), 1023) : 1023;
     if (!maxValue || *maxValue >= 65536) return result;
 
     image::Reader reader(image_);
@@ -461,13 +483,78 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
     const ByteSize entrySize = access.entrySize / CHAR_BIT;
     for (ConstantValue i = 0; i <= *maxValue; ++i) {
         auto entry = reader.readInt<ConstantValue>(access.entry.base() + i * entrySize, entrySize, byteOrder);
+        if (!entry && guess) break;
         if (!entry) return std::vector<ByteAddr>();
         const ConstantValue offset = access.isSigned ? signExtend(*entry, access.entrySize) : *entry;
         const ByteAddr address = SizedValue(target->size(), access.base + (offset << access.shift)).value();
-        if (!isInstructionAddress(address)) return std::vector<ByteAddr>();
+        if (!isInstructionAddress(address)) {
+            if (guess) break;
+            return std::vector<ByteAddr>();
+        }
         result.push_back(address);
     }
+    if (guess) result.resize(getJumpTableSize(result, path.back()->getJump(), predecessors));
     return result;
+}
+
+std::size_t IRGenerator::getJumpTableSize(const std::vector<ByteAddr> &entries, const ir::Jump *jump,
+                                          const Predecessors &predecessors) const {
+    if (!jump->instruction()) return 0;
+    const auto &ranges = image_->functionRanges();
+    auto range = ranges.upper_bound(jump->instruction()->addr());
+    if (range == ranges.begin()) return 0;
+    --range;
+    if (jump->instruction()->addr() >= range->second) return 0;
+
+    // Normally, a branch starts after an instruction that ends the previous
+    // one. An entry can also be the target of a fallthrough, if the table
+    // goes on with branches that nothing else leads to.
+    std::size_t result = 0;
+    std::set<ByteAddr> branches;
+    for (std::size_t i = 0; i < entries.size() && i < result + 8; ++i) {
+        if (entries[i] < range->first || entries[i] >= range->second) break;
+        const auto *basicBlock = program_->getBasicBlockStartingAt(entries[i]);
+        if (!basicBlock) continue;
+        const bool isNew = branches.insert(entries[i]).second && nc::find(predecessors, basicBlock).empty();
+        if (i == result || isNew) result = i + 1;
+    }
+    return branches.size() > 1 ? result : 0;
+}
+
+void IRGenerator::findDeadCode() {
+    const auto &ranges = image_->functionRanges();
+    if (ranges.empty()) return;
+
+    auto getRange = [&](ByteAddr address) {
+        auto range = ranges.upper_bound(address);
+        if (range == ranges.begin()) return ranges.end();
+        --range;
+        return address < range->second ? range : ranges.end();
+    };
+
+    std::set<ByteAddr> unknown; // Functions with unknown jumps.
+    std::vector<ByteAddr> addresses;
+    foreach (const auto *basicBlock, program_->basicBlocks()) {
+        const auto *last = basicBlock->getTerminator();
+        if (!last || !last->instruction()) continue;
+        if (const auto *jump = basicBlock->getJump()) {
+            const auto &target = jump->thenTarget();
+            if (target.basicBlock() || target.table() || !target.address()) continue;
+            const auto *access = target.address()->asMemoryLocationAccess();
+            const auto *reg = access ? image_->platform().architecture()->registers()->getRegister(access->memoryLocation()) : nullptr;
+            if (reg && reg->lowercaseName() == QLatin1String("x30")) continue;
+            const auto range = getRange(jump->instruction()->addr());
+            if (range != ranges.end()) unknown.insert(range->first);
+        } else if (last->kind() == ir::Statement::HALT) {
+            addresses.push_back(last->instruction()->endAddr());
+        }
+    }
+    foreach (auto address, addresses) {
+        const auto range = getRange(address);
+        if (range != ranges.end() && range->first < address && !nc::contains(unknown, range->first)) {
+            program_->addDeadCode(address);
+        }
+    }
 }
 
 bool IRGenerator::isInstructionAddress(ByteAddr address) {
@@ -603,6 +690,51 @@ bool IRGenerator::endsWithLastCall(const ir::BasicBlock *basicBlock) const {
            callee != instruction2callee_.end() && callee->second != next;
 }
 
+void IRGenerator::addExceptionHandlers() {
+    if (image_->exceptionHandlers().empty()) return;
+
+    // Registers where the unwinder passes the exception to a handler.
+    const auto *architecture = image_->platform().architecture();
+    if (architecture->name() != QLatin1String("aarch64")) return;
+    auto getRegister = [&](const char *name) {
+        const auto &registers = architecture->registers()->registers();
+        const auto i = std::find_if(registers.begin(), registers.end(),
+            [&](const arch::Register *reg) { return reg->lowercaseName() == QLatin1String(name); });
+        assert(i != registers.end());
+        return (*i)->memoryLocation();
+    };
+    const std::pair<ir::MemoryLocation, int> parameters[] = {
+        std::make_pair(getRegister("x0"), static_cast<int>(ir::Intrinsic::EXCEPTION_OBJECT)),
+        std::make_pair(getRegister("x1"), static_cast<int>(ir::Intrinsic::EXCEPTION_SELECTOR))
+    };
+
+    foreach (auto basicBlock, program_->basicBlocks()) {
+        foreach (auto statement, basicBlock->statements()) {
+            auto call = statement->as<ir::Call>();
+            if (!call || !call->instruction()) continue;
+            const auto *handler = image_->getExceptionHandler(call->instruction()->addr());
+            if (handler && program_->getBasicBlockStartingAt(handler->address)) throwingCalls_.push_back(call);
+        }
+    }
+
+    // Other code can jump to a handler too. Set its parameters separately.
+    boost::unordered_map<ByteAddr, ir::BasicBlock *> address2handler;
+    foreach (auto call, throwingCalls_) {
+        const auto address = image_->getExceptionHandler(call->instruction()->addr())->address;
+        auto &handler = address2handler[address];
+        if (!handler) {
+            handler = program_->createBasicBlock();
+            foreach (const auto &parameter, parameters) {
+                handler->pushBack(std::make_unique<ir::Assignment>(
+                    std::make_unique<ir::MemoryLocationAccess>(parameter.first),
+                    std::make_unique<ir::Intrinsic>(parameter.second, parameter.first.size<SmallBitSize>())));
+            }
+            handler->pushBack(std::make_unique<ir::Jump>(ir::JumpTarget(program_->getBasicBlockStartingAt(address))));
+        }
+        call->setHandler(handler);
+    }
+}
+
 void IRGenerator::propagateNoReturn() {
     std::map<ByteAddr, std::vector<ir::Call *>> callee2calls;
     foreach (const auto &pair, directCalls_) {
@@ -647,6 +779,9 @@ void IRGenerator::propagateNoReturn() {
                 else known = false;
             }
             if (!known) returns.push_back(basicBlock);
+        }
+        foreach (const auto *call, throwingCalls_) {
+            predecessors[call->handler()].push_back(call->basicBlock());
         }
 
         auto visitPredecessors = [&](std::vector<const ir::BasicBlock *> &queue, Blocks &visited) {
@@ -747,6 +882,14 @@ bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock) const {
             if (const auto *sum = address->asBinaryOperator()) {
                 if (sum->operatorKind() != ir::BinaryOperator::ADD || !sum->right()->asConstant()) return false;
                 address = sum->left();
+            }
+            if (a64 && getName(address) == QLatin1String("sp")) {
+                // The function released its stack frame after loading a
+                // pointer that it kept there during a call.
+                return std::any_of(position, statements.end(), [&](const ir::Statement *statement) {
+                    const auto *assignment = statement->asAssignment();
+                    return assignment && getName(assignment->left()) == QLatin1String("sp");
+                });
             }
             return address->asMemoryLocationAccess() && !QStringList({"sp", "pc"}).contains(getName(address));
         } else if (const auto *binary = term->asBinaryOperator()) {

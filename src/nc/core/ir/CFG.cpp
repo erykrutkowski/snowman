@@ -40,13 +40,21 @@ namespace nc {
 namespace core {
 namespace ir {
 
-CFG::CFG(const BasicBlocks &basicBlocks):
+CFG::CFG(const BasicBlocks &basicBlocks, Edges edges):
     basicBlocks_(basicBlocks)
 {
     foreach (const BasicBlock *basicBlock, basicBlocks) {
         if (const Jump *jump = basicBlock->getJump()) {
             addConnections(basicBlock, jump->thenTarget());
             addConnections(basicBlock, jump->elseTarget());
+        }
+        if (edges == JUMPS_AND_HANDLERS) {
+            foreach (const auto *statement, basicBlock->statements()) {
+                const auto *call = statement->asCall();
+                if (call && call->handler()) {
+                    addConnection(basicBlock, call->handler());
+                }
+            }
         }
     }
 

@@ -301,6 +301,8 @@ set(SOURCES
     core/mangling/Demangler.h
     input/elf/ElfParser.cpp
     input/elf/ElfParser.h
+    input/elf/ExceptionTables.cpp
+    input/elf/ExceptionTables.h
     input/elf/elf32.h
     input/elf/elf64.h
     input/elf/elf_common.h

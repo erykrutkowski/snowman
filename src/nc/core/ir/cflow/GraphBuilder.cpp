@@ -27,10 +27,12 @@
 #include <cassert>
 
 #include <boost/unordered_map.hpp>
+#include <boost/unordered_set.hpp>
 
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/CFG.h>
 #include <nc/core/ir/Function.h>
+#include <nc/core/ir/Statements.h>
 
 #include <nc/common/Foreach.h>
 #include <nc/common/Range.h>
@@ -67,6 +69,33 @@ void GraphBuilder::operator()(Graph &graph, const ir::Function *function) const 
      */
     CFG cfg(function->basicBlocks());
 
+    // An exception handler can continue in the middle of a loop or a branch.
+    // Do not let such jumps spoil the structure of the normal code.
+    boost::unordered_set<const ir::BasicBlock *> handlers;
+    std::vector<const ir::BasicBlock *> queue;
+    foreach (const ir::BasicBlock *basicBlock, function->basicBlocks()) {
+        foreach (const ir::Statement *statement, basicBlock->statements()) {
+            const auto *call = statement->asCall();
+            if (call && call->handler()) handlers.insert(call->handler());
+        }
+    }
+    if (!handlers.empty()) {
+        boost::unordered_set<const ir::BasicBlock *> normal;
+        normal.insert(function->entry());
+        queue.push_back(function->entry());
+        while (!queue.empty()) {
+            const auto *basicBlock = queue.back();
+            queue.pop_back();
+            foreach (const auto *successor, cfg.getSuccessors(basicBlock)) {
+                if (normal.insert(successor).second) queue.push_back(successor);
+            }
+        }
+        handlers.clear();
+        foreach (const ir::BasicBlock *basicBlock, function->basicBlocks()) {
+            if (!nc::contains(normal, basicBlock)) handlers.insert(basicBlock);
+        }
+    }
+
     foreach (const ir::BasicBlock *tailBasicBlock, function->basicBlocks()) {
         Node *tail = nc::find(basicBlock2node, tailBasicBlock);
         assert(tail);
@@ -75,6 +104,7 @@ void GraphBuilder::operator()(Graph &graph, const ir::Function *function) const 
             Node *head = nc::find(basicBlock2node, headBasicBlock);
             assert(head);
 
+            if (nc::contains(handlers, tailBasicBlock) && !nc::contains(handlers, headBasicBlock)) continue;
             graph.createEdge(tail, head);
         }
     }

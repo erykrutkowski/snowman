@@ -67,7 +67,7 @@ void dfs(
 void FunctionsGenerator::makeFunctions(const Program &program, Functions &functions) const {
     boost::unordered_set<const BasicBlock *> processed;
 
-    CFG cfg(program.basicBlocks());
+    CFG cfg(program.basicBlocks(), CFG::JUMPS_AND_HANDLERS);
 
     foreach (const BasicBlock *basicBlock, program.basicBlocks()) {
         if (basicBlock->address() && program.isThunk(*basicBlock->address())) processed.insert(basicBlock);
@@ -129,7 +129,7 @@ void FunctionsGenerator::makeFunctions(const Program &program, Functions &functi
             std::vector<const BasicBlock *> trace;
 
             dfs(cfg, basicBlock, processed, trace);
-            addFunction(trace, basicBlock);
+            if (!program.isDeadCode(*basicBlock->address())) addFunction(trace, basicBlock);
         }
     }
 
@@ -196,6 +196,11 @@ FunctionsGenerator::cloneIntoFunction(const std::vector<const BasicBlock *> &bas
      * Update jump targets.
      */
     foreach (BasicBlock *basicBlock, clones | boost::adaptors::map_values) {
+        foreach (auto statement, basicBlock->statements()) {
+            if (auto call = statement->as<Call>()) {
+                if (call->handler()) call->setHandler(nc::find(clones, call->handler()));
+            }
+        }
         if (ir::Jump *jump = basicBlock->getJump()) {
             updateJumpTarget(jump->thenTarget());
             updateJumpTarget(jump->elseTarget());

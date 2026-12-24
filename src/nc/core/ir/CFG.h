@@ -63,15 +63,22 @@ private:
     boost::unordered_map<const BasicBlock *, std::vector<const BasicBlock *>> predecessors_;
 
 public:
+    /** Kinds of edges. */
+    enum Edges {
+        JUMPS,              ///< Only jumps.
+        JUMPS_AND_HANDLERS  ///< Jumps and transfers of control from calls to exception handlers.
+    };
+
     /**
      * Constructs control flow graph from a set of basic blocks.
      *
      * \param[in] basicBlocks Basic blocks.
+     * \param[in] edges       Edges to add to the graph.
      *
      * Note that the set of basic blocks is not copied.
      * Instead, only a reference to it is stored.
      */
-    CFG(const BasicBlocks &basicBlocks);
+    CFG(const BasicBlocks &basicBlocks, Edges edges = JUMPS);
 
     /**
      * \return The set of basic blocks that was passed to the constructor.

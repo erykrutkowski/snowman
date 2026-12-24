@@ -106,12 +106,21 @@ DefinitionGenerator::DefinitionGenerator(CodeGenerator &parent, const Function *
     graph_(*parent.graphs().at(function)),
     liveness_(*parent.livenesses().at(function)),
     uses_(std::make_unique<dflow::Uses>(dataflow_)),
-    cfg_(std::make_unique<CFG>(function->basicBlocks())),
+    cfg_(std::make_unique<CFG>(function->basicBlocks(), CFG::JUMPS_AND_HANDLERS)),
     dominators_(std::make_unique<Dominators>(*cfg_, canceled)),
     hookStatements_(getHookStatements(function, dataflow_, parent.hooks())),
     definition_(nullptr)
 {
     assert(function != nullptr);
+
+    foreach (const auto *basicBlock, function->basicBlocks()) {
+        foreach (const auto *statement, basicBlock->statements()) {
+            const auto *call = statement->asCall();
+            if (!call || !call->handler() || !call->instruction()) continue;
+            const auto *handler = parent.image().getExceptionHandler(call->instruction()->addr());
+            catchingHandlers_[call->handler()] |= handler && handler->isCatching;
+        }
+    }
 }
 
 DefinitionGenerator::~DefinitionGenerator() {}
@@ -196,7 +205,15 @@ likec::VariableDeclaration *DefinitionGenerator::makeVariableDeclaration(const v
 likec::LabelDeclaration *DefinitionGenerator::makeLabel(const BasicBlock *basicBlock) {
     likec::LabelDeclaration *&result = labels_[basicBlock];
     if (!result) {
+        // A handler starts with a block that only sets its parameters.
+        const auto handler = catchingHandlers_.find(basicBlock);
+        const auto *jump = handler != catchingHandlers_.end() ? basicBlock->getJump() : nullptr;
+        const auto *target = jump ? jump->thenTarget().basicBlock() : nullptr;
+
         auto label = std::make_unique<likec::LabelDeclaration>(
+            target && target->address() ?
+                QString(QLatin1String(handler->second ? "catch_%1_%2" : "cleanup_%1_%2"))
+                    .arg(target->address().get(), 0, 16).arg(labels_.size()) :
             basicBlock->address() ?
                 QString("addr_%1_%2").arg(basicBlock->address().get(), 0, 16).arg(labels_.size()) :
                 QString("label_%1").arg(labels_.size())
@@ -210,6 +227,11 @@ likec::LabelDeclaration *DefinitionGenerator::makeLabel(const BasicBlock *basicB
 void DefinitionGenerator::addLabels(const BasicBlock *basicBlock, likec::Block *block, SwitchContext &switchContext) {
     assert(basicBlock != nullptr);
     assert(block != nullptr);
+
+    /* Nothing in the code refers to an exception handler. */
+    if (nc::contains(catchingHandlers_, basicBlock)) {
+        makeLabel(basicBlock)->incReferenceCount();
+    }
 
     /* Add usual label. */
     block->addStatement(
@@ -857,6 +879,12 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const Jump *jump
         if (target.table()) {
             if (auto witch = makeSwitch(target, nextBB, continueBB)) return witch;
         }
+        const auto &address = dataflow_.getValue(target.address())->abstractValue();
+        if (address.isConcrete()) {
+            // Not a string, even if one has the same address in a low-based image.
+            return std::make_unique<likec::Goto>(std::make_unique<likec::IntegerConstant>(
+                address.asConcrete(), tree().makeIntegerType(address.size(), true)));
+        }
         return std::make_unique<likec::Goto>(makeExpression(target.address()));
     } else {
         return std::make_unique<likec::Goto>(std::make_unique<likec::String>(QLatin1String("???")));
@@ -1436,6 +1464,12 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const I
         case Intrinsic::ARM_EXCLUSIVE_FAILED:
             return makeIntrinsicCall(QLatin1String("__exclusive_store_failed"),
                                      tree().makeIntegerType(intrinsic->size(), true));
+        case Intrinsic::EXCEPTION_OBJECT:
+            return makeIntrinsicCall(QLatin1String("__exception_object"),
+                tree().makePointerType(tree().pointerSize(), tree().makeVoidType()));
+        case Intrinsic::EXCEPTION_SELECTOR:
+            return makeIntrinsicCall(QLatin1String("__exception_selector"),
+                tree().makeIntegerType(intrinsic->size(), false));
         case Intrinsic::UNDEFINED:
             return makeIntrinsicCall(
                 QLatin1String("__undefined"),
@@ -1885,7 +1919,9 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
         }
         if (sourceSubstitute->asIntrinsic() &&
             (sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID ||
-             sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_EXCLUSIVE_FAILED)) return false;
+             sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_EXCLUSIVE_FAILED ||
+             sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::EXCEPTION_OBJECT ||
+             sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::EXCEPTION_SELECTOR)) return false;
         const auto *unary = sourceSubstitute->asUnaryOperator();
         const bool isLiteral = unary && unary->operatorKind() == UnaryOperator::BITS_TO_FLOAT &&
                                dataflow_.getValue(unary->operand())->abstractValue().isConcrete();

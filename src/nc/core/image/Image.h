@@ -74,6 +74,19 @@ class Image: public ByteSource {
     };
     std::map<ByteAddr, Stub> stubs_; ///< Import stubs by their start address.
 
+    std::map<ByteAddr, ByteAddr> functionRanges_; ///< Ends of functions by their start address.
+
+public:
+    /** Code that runs if a call in the given range throws an exception. */
+    struct ExceptionHandler {
+        ByteAddr end;       ///< End of the range with the calls.
+        ByteAddr address;   ///< Address of the handler.
+        bool isCatching;    ///< False if the handler only destroys local objects.
+    };
+
+private:
+    std::map<ByteAddr, ExceptionHandler> exceptionHandlers_; ///< Handlers by the start of the range with the calls.
+
 public:
     /** Java method that a program implements by registering a function. */
     struct NativeMethod {
@@ -253,6 +266,43 @@ public:
      *         address calls, or the given address if there is no such stub.
      */
     ByteAddr skipStub(ByteAddr address) const;
+
+    /**
+     * Records the extent of a function that is known from unwinding tables.
+     *
+     * \param begin     Address of the first byte of the function.
+     * \param end       Address after the last byte of the function.
+     */
+    void addFunctionRange(ByteAddr begin, ByteAddr end) { functionRanges_.insert(std::make_pair(begin, end)); }
+
+    /**
+     * \return End addresses of functions from unwinding tables by their start address.
+     */
+    const std::map<ByteAddr, ByteAddr> &functionRanges() const { return functionRanges_; }
+
+    /**
+     * Records an exception handler.
+     *
+     * \param begin         Start of the range with calls that can throw.
+     * \param end           End of this range.
+     * \param handler       Address of the handler.
+     * \param isCatching    False if the handler only destroys local objects.
+     */
+    void addExceptionHandler(ByteAddr begin, ByteAddr end, ByteAddr handler, bool isCatching) {
+        exceptionHandlers_.insert(std::make_pair(begin, ExceptionHandler{end, handler, isCatching}));
+    }
+
+    /**
+     * \return Exception handlers by the start of the range with calls that can throw.
+     */
+    const std::map<ByteAddr, ExceptionHandler> &exceptionHandlers() const { return exceptionHandlers_; }
+
+    /**
+     * \param address   Address of a call.
+     *
+     * \return Pointer to the handler of exceptions thrown by the call. Can be nullptr.
+     */
+    const ExceptionHandler *getExceptionHandler(ByteAddr address) const;
 
     /**
      * Records a function that the program registers as a native Java method.

@@ -100,6 +100,7 @@ class DefinitionGenerator: public DeclarationGenerator {
     boost::unordered_map<const ir::vars::Variable *, likec::VariableDeclaration *> variableDeclarations_;
     boost::unordered_map<BitAddr, const vars::Variable *> sharedVariables_; ///< Local variables with a pointer to them, by their address.
     boost::unordered_map<const BasicBlock *, likec::LabelDeclaration *> labels_;
+    boost::unordered_map<const BasicBlock *, bool> catchingHandlers_; ///< Exception handlers; false if they only destroy objects.
     boost::unordered_map<const Term *, boost::optional<bool>> isSubstituted_;
 
 public:

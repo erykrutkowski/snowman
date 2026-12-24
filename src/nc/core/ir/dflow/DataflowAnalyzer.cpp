@@ -119,6 +119,26 @@ void DataflowAnalyzer::interpret(const CFG &cfg) {
     /* Mapping of a basic block to the definitions reaching its end. */
     boost::unordered_map<const BasicBlock *, ReachingDefinitions> outDefinitions;
 
+    /*
+     * Mapping of a basic block to the definitions reaching exception handlers
+     * from its calls.
+     */
+    typedef std::vector<std::pair<const BasicBlock *, ReachingDefinitions>> HandlerDefinitions;
+    boost::unordered_map<const BasicBlock *, HandlerDefinitions> outHandlerDefinitions;
+
+    /* Mapping of an exception handler to the basic blocks with its calls. */
+    boost::unordered_map<const BasicBlock *, std::vector<const BasicBlock *>> handler2callers;
+
+    foreach (auto basicBlock, cfg.basicBlocks()) {
+        foreach (auto statement, basicBlock->statements()) {
+            const auto *call = statement->asCall();
+            if (call && call->handler()) {
+                auto &callers = handler2callers[call->handler()];
+                if (callers.empty() || callers.back() != basicBlock) callers.push_back(basicBlock);
+            }
+        }
+    }
+
     /* Values and definitions reach most blocks in one iteration in this order. */
     const auto basicBlocks = cfg.getReversePostorder();
 
@@ -151,13 +171,51 @@ void DataflowAnalyzer::interpret(const CFG &cfg) {
                 definitions.merge(outDefinitions[predecessor]);
                 if (!entryLocations_.empty()) entryValues_ |= outEntryValues[predecessor];
             }
+            foreach (const BasicBlock *caller, nc::find(handler2callers, basicBlock)) {
+                foreach (const auto &handlerAndDefinitions, outHandlerDefinitions[caller]) {
+                    if (handlerAndDefinitions.first == basicBlock) definitions.merge(handlerAndDefinitions.second);
+                }
+            }
 
             /* Remove definitions that do not cover the memory location that they define. */
             definitions.filterOut(notCovered);
 
             /* Execute all the statements in the basic block. */
+            HandlerDefinitions handlerDefinitions;
+            const Call *throwingCall = nullptr;
+
+            // Effects of a call follow it as separate statements.
+            auto finishCall = [&]() {
+                auto i = std::find_if(handlerDefinitions.begin(), handlerDefinitions.end(),
+                    [&](const HandlerDefinitions::value_type &item) { return item.first == throwingCall->handler(); });
+                if (i == handlerDefinitions.end()) {
+                    handlerDefinitions.push_back(std::make_pair(throwingCall->handler(), definitions));
+                } else {
+                    i->second.merge(definitions);
+                }
+                throwingCall = nullptr;
+            };
+
             foreach (auto statement, basicBlock->statements()) {
+                if (throwingCall && statement->instruction() && statement->instruction() != throwingCall->instruction()) {
+                    finishCall();
+                }
                 execute(statement, definitions);
+
+                const auto *call = statement->asCall();
+                if (call && call->handler()) {
+                    if (throwingCall) finishCall();
+                    throwingCall = call;
+                }
+            }
+            if (throwingCall) finishCall();
+
+            if (!handlerDefinitions.empty()) {
+                auto &oldHandlerDefinitions = outHandlerDefinitions[basicBlock];
+                if (oldHandlerDefinitions != handlerDefinitions) {
+                    oldHandlerDefinitions = std::move(handlerDefinitions);
+                    nfixpoints = 0;
+                }
             }
 
             /* Something has changed? */
@@ -494,6 +552,8 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const ReachingDefinition
 
             switch (intrinsic->intrinsicKind()) {
                 case Intrinsic::ARM_THREAD_ID: /* FALLTHROUGH */
+                case Intrinsic::EXCEPTION_OBJECT: /* FALLTHROUGH */
+                case Intrinsic::EXCEPTION_SELECTOR: /* FALLTHROUGH */
                 case Intrinsic::UNKNOWN: /* FALLTHROUGH */
                 case Intrinsic::UNDEFINED: {
                     value->setAbstractValue(AbstractValue(term->size(), -1, -1));

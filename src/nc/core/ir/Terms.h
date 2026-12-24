@@ -83,6 +83,8 @@ public:
         RETURN_ADDRESS,     ///< Return address (e.g. saved by a call instruction).
         ARM_THREAD_ID,      ///< Read TPIDRURO (32 bits) or TPIDR_EL0 (64 bits).
         ARM_EXCLUSIVE_FAILED, ///< One if a store-exclusive lost its reservation, else zero.
+        EXCEPTION_OBJECT,   ///< Pointer to the exception that a handler gets.
+        EXCEPTION_SELECTOR, ///< Number of the matching type that a handler gets, zero for a cleanup.
     };
 
     /**
