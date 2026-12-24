@@ -1996,6 +1996,12 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
                         }) == true;
             }
 
+            // The address must have the same value there, too.
+            if (term->asDereference() && liveness_.isLive(term->asDereference()->address()) &&
+                !canBeMoved(term->asDereference()->address(), destination)) {
+                return false;
+            }
+
             Domain domain = *getDomain(term);
             return allOfStatementsBetween(
                 term->statement(), destination, *cfg_,
