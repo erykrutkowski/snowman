@@ -230,13 +230,41 @@ private:
         const auto *section = image_->getSectionContainingAddress(begin);
         if (!section || !section->isCode() || size > static_cast<std::uint64_t>(section->endAddr() - begin)) return;
         const auto end = begin + static_cast<ByteSize>(size);
-        image_->addFunctionRange(begin, end);
+
+        auto instructions = cursor;
+        if (cie.hasAugmentationData) instructions.skip(instructions.readLeb128(false));
+        image_->addFunctionRange(begin, end, startsWithFrame(instructions));
 
         if (cie.hasAugmentationData && cie.dataEncoding != DW_EH_PE_omit) {
             cursor.limit(cursor.readLeb128(false));
             const auto data = static_cast<ByteAddr>(cursor.readPointer(cie.dataEncoding));
             if (!cursor.failed() && data) readHandlers(data, begin, end);
         }
+    }
+
+    /**
+     * \param cursor Position of the call frame instructions of a function.
+     *
+     * \return True if there is a stack frame before the first instruction of
+     *         the function. Then it is a part of another function that a
+     *         compiler moved away because it seldom runs.
+     */
+    static bool startsWithFrame(Cursor cursor) {
+        // LLVM can place the note about a signed return address before PACIASP.
+        enum {
+            DW_CFA_nop = 0, DW_CFA_set_loc = 1, DW_CFA_advance_loc4 = 4, DW_CFA_AARCH64_negate_ra_state_with_pc = 0x2c,
+            DW_CFA_AARCH64_negate_ra_state = 0x2d, DW_CFA_GNU_args_size = 0x2e, DW_CFA_advance_loc = 0x40
+        };
+        while (cursor.available()) {
+            const auto opcode = cursor.readInt(1);
+            if (opcode == DW_CFA_GNU_args_size) {
+                cursor.readLeb128(false);
+            } else if (opcode != DW_CFA_nop && opcode != DW_CFA_AARCH64_negate_ra_state &&
+                       opcode != DW_CFA_AARCH64_negate_ra_state_with_pc) {
+                return !((opcode >= DW_CFA_set_loc && opcode <= DW_CFA_advance_loc4) || (opcode & 0xc0) == DW_CFA_advance_loc);
+            }
+        }
+        return false;
     }
 
     void readHandlers(ByteAddr data, ByteAddr functionBegin, ByteAddr functionEnd) {

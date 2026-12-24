@@ -31,6 +31,7 @@
 
 #include <boost/optional.hpp>
 #include <boost/unordered_map.hpp>
+#include <boost/unordered_set.hpp>
 
 #include <QString>
 
@@ -75,6 +76,7 @@ class Image: public ByteSource {
     std::map<ByteAddr, Stub> stubs_; ///< Import stubs by their start address.
 
     std::map<ByteAddr, ByteAddr> functionRanges_; ///< Ends of functions by their start address.
+    boost::unordered_set<ByteAddr> functionParts_; ///< Start addresses of ranges that belong to another function.
 
 public:
     /** Code that runs if a call in the given range throws an exception. */
@@ -272,8 +274,19 @@ public:
      *
      * \param begin     Address of the first byte of the function.
      * \param end       Address after the last byte of the function.
+     * \param isPart    Whether this is a separate part of another function.
      */
-    void addFunctionRange(ByteAddr begin, ByteAddr end) { functionRanges_.insert(std::make_pair(begin, end)); }
+    void addFunctionRange(ByteAddr begin, ByteAddr end, bool isPart = false) {
+        functionRanges_.insert(std::make_pair(begin, end));
+        if (isPart) functionParts_.insert(begin);
+    }
+
+    /**
+     * \param address   Start address of a function range.
+     *
+     * \return True if this range is a separate part of another function.
+     */
+    bool isFunctionPart(ByteAddr address) const { return functionParts_.find(address) != functionParts_.end(); }
 
     /**
      * \return End addresses of functions from unwinding tables by their start address.

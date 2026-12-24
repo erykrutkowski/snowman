@@ -79,6 +79,18 @@ IRGenerator::IRGenerator(const image::Image *image, const arch::Instructions *in
 
 IRGenerator::~IRGenerator() {}
 
+namespace {
+
+/** Whether a symbol marks a piece of another function, with the same frame. */
+bool isFunctionPart(const image::Image *image, ByteAddr address) {
+    const auto *symbol = image->getSymbol(address);
+    return image->isFunctionPart(address) ||
+           (symbol && (symbol->name().endsWith(QLatin1String(".cold")) || symbol->name().contains(QLatin1String(".cold.")) ||
+                       symbol->name().startsWith(QLatin1String("OUTLINED_FUNCTION_"))));
+}
+
+} // anonymous namespace
+
 void IRGenerator::generate() {
     // Calls refer to imported functions directly. Their stubs are not a
     // part of the program that a reader is interested in.
@@ -113,9 +125,16 @@ void IRGenerator::generate() {
     }
     for (const auto *symbol : image_->symbols()) {
         if (symbol->type() == image::SymbolType::FUNCTION && symbol->value() &&
-            symbol->section() && symbol->section()->isCode()) {
+            symbol->section() && symbol->section()->isCode() && !isFunctionPart(image_, *symbol->value())) {
             declareEntry(*symbol->value());
         }
+    }
+
+    foreach (const auto &range, image_->functionRanges()) {
+        if (!instructions.get(range.first) || isFunctionPart(image_, range.first)) continue;
+        // LLVM can also jump to the code that it moved out of several functions.
+        const auto *basicBlock = program_->createBasicBlock(range.first);
+        if (!basicBlock || !usesCallerState(basicBlock, false)) declareEntry(range.first);
     }
 
     foreach (const auto &pair, image_->exceptionHandlers()) {
@@ -359,9 +378,7 @@ void IRGenerator::computeRelativeJumpTables() {
     relativeJumps_.clear();
 }
 
-void IRGenerator::computeReachableJumpTables(bool unchecked) {
-    // Tables created here do not add a predecessor to the block with the
-    // bounds check, except for a switch in a loop. The path stops there.
+IRGenerator::Predecessors IRGenerator::getPredecessors() const {
     Predecessors predecessors;
     foreach (auto basicBlock, program_->basicBlocks()) {
         if (!basicBlock->getTerminator()) {
@@ -381,6 +398,13 @@ void IRGenerator::computeReachableJumpTables(bool unchecked) {
             addTarget(jump->elseTarget());
         }
     }
+    return predecessors;
+}
+
+void IRGenerator::computeReachableJumpTables(bool unchecked) {
+    // Tables created here do not add a predecessor to the block with the
+    // bounds check, except for a switch in a loop. The path stops there.
+    const auto predecessors = getPredecessors();
 
     // Read all the tables before splitting any basic block.
     std::vector<std::pair<ir::Jump *, std::vector<ByteAddr>>> tables;
@@ -481,23 +505,6 @@ void IRGenerator::extendPath(std::vector<ir::BasicBlock *> &path, const Predeces
     }
 }
 
-bool IRGenerator::isPreserved(const ir::MemoryLocation &location) const {
-    const auto *architecture = image_->platform().architecture();
-    const auto *reg = architecture->registers()->getRegister(location);
-    if (!reg) return false;
-    const auto name = reg->lowercaseName();
-    const int number = name.mid(1).toInt();
-    if (architecture->name() == QLatin1String("aarch64")) {
-        return (name.startsWith(QLatin1Char('x')) || name.startsWith(QLatin1Char('w'))) ? number >= 19 && number <= 28 :
-               name.startsWith(QLatin1Char('d')) && number >= 8 && number <= 15;
-    }
-    if (architecture->name().startsWith(QLatin1String("arm"))) {
-        return name.startsWith(QLatin1Char('r')) ? number >= 4 && number <= 11 :
-               name.startsWith(QLatin1Char('d')) && number >= 8 && number <= 15;
-    }
-    return false;
-}
-
 IRGenerator::StackSlot IRGenerator::getStackSlot(const ir::Term *term) const {
     StackSlot result;
     const auto *dereference = term->asDereference();
@@ -541,7 +548,7 @@ bool IRGenerator::findDefinitions(const ir::MemoryLocation &location, const ir::
     // stack slots have no values yet. If it seems to use them, some path is not
     // possible, e.g. a call does not return.
     auto addPredecessors = [&](const ir::MemoryLocation &where, const StackSlot &slot, const ir::BasicBlock *next) {
-        if (next->address() && program_->isFunctionEntry(*next->address())) return slot || isPreserved(where);
+        if (next->address() && program_->isFunctionEntry(*next->address())) return slot || image_->platform().architecture()->isPreservedRegister(where);
         const auto key = std::make_pair(where, slot ? slot.offset : ConstantValue(-1));
         foreach (const auto *predecessor, nc::find(predecessors, next)) {
             if (visited.insert(std::make_pair(key, predecessor)).second) queue.push_back(Place{where, predecessor, nullptr, slot});
@@ -610,7 +617,7 @@ bool IRGenerator::findDefinitions(const ir::MemoryLocation &location, const ir::
     return !results.empty() && !direct.empty();
 }
 
-void IRGenerator::executeUntil(const ir::Statement *last, ir::dflow::Dataflow &dataflow) {
+void IRGenerator::executeUntil(const ir::Statement *last, ir::dflow::Dataflow &dataflow) const {
     ir::dflow::DataflowAnalyzer analyzer(dataflow, image_->platform().architecture(), canceled_, log_, image_);
     ir::dflow::ReachingDefinitions definitions;
     foreach (const auto *statement, last->basicBlock()->statements()) {
@@ -621,12 +628,6 @@ void IRGenerator::executeUntil(const ir::Statement *last, ir::dflow::Dataflow &d
 }
 
 namespace {
-
-/** Whether a symbol marks a piece of another function, with the same frame. */
-bool isFunctionPart(const image::Symbol *symbol) {
-    return symbol && (symbol->name().endsWith(QLatin1String(".cold")) || symbol->name().contains(QLatin1String(".cold.")) ||
-                      symbol->name().startsWith(QLatin1String("OUTLINED_FUNCTION_")));
-}
 
 const ir::Term *peelZeroExtensions(const ir::Term *term, const ir::dflow::Dataflow &dataflow) {
     term = ir::dflow::getFirstCopy(term, dataflow);
@@ -703,6 +704,21 @@ bool IRGenerator::findJumpTableEntries(const std::vector<ir::BasicBlock *> &path
         if (!findJumpTableEntries(longPath, predecessors, source, npaths, entries)) return false;
     }
     return true;
+}
+
+bool IRGenerator::haveSameValue(const ir::Term *first, const ir::Term *second, const ir::BasicBlock *basicBlock,
+                                const Predecessors &predecessors, const ir::dflow::Dataflow &dataflow) {
+    std::vector<const ir::Term *> results[2];
+    for (int i = 0; i < 2; ++i) {
+        const auto *term = peelZeroExtensions(i ? second : first, dataflow);
+        const auto *access = term->asMemoryLocationAccess();
+        if (!access || !access->isRead() || !dataflow.getDefinitions(term).empty() || access->size() < 32 ||
+            image_->platform().architecture()->isGlobalMemory(access->memoryLocation())) return false;
+        std::vector<const ir::Term *> direct;
+        if (!findDefinitions(access->memoryLocation().resized(32), basicBlock, predecessors, direct, results[i], true)) return false;
+        std::sort(results[i].begin(), results[i].end());
+    }
+    return results[0] == results[1];
 }
 
 const ir::Term *IRGenerator::findConstantDefinition(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
@@ -811,10 +827,10 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
                     (statement->kind() == ir::Statement::INLINE_ASSEMBLY &&
                      !statement->as<ir::InlineAssembly>()->preservesRegisters())) {
                     definitions.filterOut([this](const ir::MemoryLocation &location, const ir::Term *) {
-                        return !isPreserved(location);
+                        return !image_->platform().architecture()->isPreservedRegister(location);
                     });
                     foreach (const auto &chunk, knownDefinitions.chunks()) {
-                        if (!isPreserved(chunk.location())) definitions.addDefinition(chunk.location(), chunk.definitions().front());
+                        if (!image_->platform().architecture()->isPreservedRegister(chunk.location())) definitions.addDefinition(chunk.location(), chunk.definitions().front());
                     }
                 }
             }
@@ -857,7 +873,8 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
         for (std::size_t i = path.size() - 1; i > 0 && !maxValue; --i) {
             if (auto jump = path[i - 1]->getJump()) {
                 auto check = ir::misc::recognizeBoundsCheck(jump, path[i], dataflow);
-                if (check && ir::misc::isSameIndex(check.index(), access.entry.index(), dataflow)) {
+                if (check && (ir::misc::isSameIndex(check.index(), access.entry.index(), dataflow) ||
+                              haveSameValue(check.index(), access.entry.index(), path.front(), predecessors, dataflow))) {
                     maxValue = check.maxValue();
                 }
             }
@@ -920,7 +937,7 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
 }
 
 bool IRGenerator::isFunctionEnd(ByteAddr address, const ir::Jump *jump) const {
-    if (!jump->instruction() || isFunctionPart(image_->getSymbol(address))) return false;
+    if (!jump->instruction() || isFunctionPart(image_, address)) return false;
     const auto &ranges = image_->functionRanges();
     auto range = ranges.upper_bound(jump->instruction()->addr());
     return range != ranges.begin() && (--range)->second == address;
@@ -962,9 +979,50 @@ std::size_t IRGenerator::getJumpTableSize(const std::vector<ByteAddr> &entries, 
     return result;
 }
 
+bool IRGenerator::joinsOtherCode(ByteAddr address, const Predecessors &predecessors) const {
+    const auto *start = program_->getBasicBlockStartingAt(address);
+    if (!start || !nc::find(predecessors, start).empty()) return false;
+
+    boost::unordered_set<const ir::BasicBlock *> visited;
+    std::vector<const ir::BasicBlock *> queue(1, start);
+    visited.insert(start);
+    std::vector<const ir::BasicBlock *> trace;
+    while (!queue.empty() && trace.size() < 1024) {
+        const auto *basicBlock = queue.back();
+        queue.pop_back();
+        trace.push_back(basicBlock);
+        auto addSuccessor = [&](const ir::BasicBlock *successor) {
+            if (successor && visited.insert(successor).second) queue.push_back(successor);
+        };
+        if (const auto *jump = basicBlock->getJump()) {
+            addSuccessor(jump->thenTarget().basicBlock());
+            addSuccessor(jump->elseTarget().basicBlock());
+        } else if (!basicBlock->getTerminator() && basicBlock->successorAddress()) {
+            addSuccessor(program_->getBasicBlockStartingAt(*basicBlock->successorAddress()));
+        }
+    }
+    return std::any_of(trace.begin(), trace.end(), [&](const ir::BasicBlock *basicBlock) {
+        if (basicBlock->address() && program_->isFunctionEntry(*basicBlock->address())) return false;
+        const auto &incoming = nc::find(predecessors, basicBlock);
+        return std::any_of(incoming.begin(), incoming.end(),
+                           [&](const ir::BasicBlock *predecessor) { return !nc::contains(visited, predecessor); });
+    });
+}
+
 void IRGenerator::findDeadCode() {
-    const auto &ranges = image_->functionRanges();
-    if (ranges.empty()) return;
+    const auto predecessors = getPredecessors();
+    // Without unwinding tables, a function ends where the next known one starts.
+    auto ranges = image_->functionRanges();
+    std::vector<ByteAddr> entries;
+    foreach (const auto *basicBlock, program_->basicBlocks()) {
+        if (basicBlock->address() && program_->isFunctionEntry(*basicBlock->address())) entries.push_back(*basicBlock->address());
+    }
+    std::sort(entries.begin(), entries.end());
+    for (std::size_t i = 0; i + 1 < entries.size(); ++i) {
+        auto range = ranges.upper_bound(entries[i]);
+        const auto end = range == ranges.end() ? entries[i + 1] : std::min(entries[i + 1], range->first);
+        if (range == ranges.begin() || std::prev(range)->second <= entries[i]) ranges.insert(std::make_pair(entries[i], end));
+    }
 
     auto getRange = [&](ByteAddr address) {
         auto range = ranges.upper_bound(address);
@@ -981,6 +1039,8 @@ void IRGenerator::findDeadCode() {
         if (const auto *jump = basicBlock->getJump()) {
             const auto &target = jump->thenTarget();
             if (target.basicBlock() || target.table() || !target.address()) continue;
+            const auto *intrinsic = target.address()->asIntrinsic();
+            if (intrinsic && intrinsic->intrinsicKind() == ir::Intrinsic::RETURN_ADDRESS) continue; // After a tail call.
             const auto *access = target.address()->asMemoryLocationAccess();
             const auto *reg = access ? image_->platform().architecture()->registers()->getRegister(access->memoryLocation()) : nullptr;
             if (reg && reg->lowercaseName() == QLatin1String("x30")) continue;
@@ -992,7 +1052,9 @@ void IRGenerator::findDeadCode() {
     }
     foreach (auto address, addresses) {
         const auto range = getRange(address);
-        if (range != ranges.end() && range->first < address && !nc::contains(unknown, range->first)) {
+        if (range == ranges.end() || range->first >= address || nc::contains(unknown, range->first)) continue;
+        // Without symbols, this can also be the start of the next function.
+        if (nc::contains(image_->functionRanges(), range->first) || joinsOtherCode(address, predecessors)) {
             program_->addDeadCode(address);
         }
     }
@@ -1256,11 +1318,53 @@ void IRGenerator::findEndlessCalls() {
     foreach (auto *call, calls) endPath(call);
 }
 
+void IRGenerator::findLastCalls(std::map<ByteAddr, std::vector<ir::Call *>> &callee2calls) {
+    const auto &ranges = image_->functionRanges();
+    if (ranges.empty()) return;
+
+    auto isLast = [&](const ir::Call *call) {
+        if (!call->instruction()) return false;
+        auto range = ranges.upper_bound(call->instruction()->addr());
+        return range != ranges.begin() && (--range)->second == call->instruction()->endAddr();
+    };
+    // Code that can run after a call, but also without it.
+    boost::unordered_set<ByteAddr> targets;
+    foreach (const auto &pair, image_->exceptionHandlers()) targets.insert(pair.second.address);
+    foreach (const auto *basicBlock, program_->basicBlocks()) {
+        const auto *jump = basicBlock->getJump();
+        if (!jump) continue;
+        for (const auto *target : {&jump->thenTarget(), &jump->elseTarget()}) {
+            if (target->basicBlock() && target->basicBlock()->address()) targets.insert(*target->basicBlock()->address());
+            if (!target->table()) continue;
+            foreach (const auto &entry, *target->table()) targets.insert(entry.address());
+        }
+    }
+
+    for (auto i = callee2calls.begin(); i != callee2calls.end();) {
+        // A program can also promise that a call does not return, although the
+        // same function returns elsewhere.
+        bool returns = false;
+        std::vector<ir::Call *> last;
+        foreach (auto *call, i->second) {
+            // A tail call is a jump, which often is the last instruction.
+            const auto *terminator = call->basicBlock()->getTerminator();
+            if (terminator && terminator->instruction() == call->instruction()) continue;
+            if (isLast(call)) last.push_back(call);
+            else returns = returns || !call->instruction() || !nc::contains(targets, call->instruction()->endAddr());
+        }
+        returns = returns || last.size() < 2;
+        foreach (auto *call, returns ? last : i->second) endPath(call);
+        if (returns) ++i;
+        else i = callee2calls.erase(i);
+    }
+}
+
 void IRGenerator::propagateNoReturn() {
     std::map<ByteAddr, std::vector<ir::Call *>> callee2calls;
     foreach (const auto &pair, directCalls_) {
         callee2calls[pair.second].push_back(pair.first);
     }
+    findLastCalls(callee2calls);
 
     typedef boost::unordered_set<const ir::BasicBlock *> Blocks;
 
@@ -1401,7 +1505,11 @@ bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock) const {
         } else if (const auto *dereference = term->asDereference()) {
             const auto *address = dereference->address();
             if (const auto *sum = address->asBinaryOperator()) {
-                if (sum->operatorKind() != ir::BinaryOperator::ADD || !sum->right()->asConstant()) return false;
+                // A constant index in the table of virtual functions can be in a register.
+                ir::dflow::Dataflow dataflow;
+                executeUntil(jump, dataflow);
+                if (sum->operatorKind() != ir::BinaryOperator::ADD ||
+                    !dataflow.getValue(sum->right())->abstractValue().isConcrete()) return false;
                 address = sum->left();
             }
             if (a64 && getName(address) == QLatin1String("sp")) {
@@ -1433,6 +1541,41 @@ bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock) const {
     return false;
 }
 
+bool IRGenerator::isReachable(const ir::BasicBlock *from, const ir::BasicBlock *to) const {
+    boost::unordered_set<const ir::BasicBlock *> visited;
+    std::vector<const ir::BasicBlock *> queue(1, from);
+    visited.insert(from);
+    while (!queue.empty()) {
+        const auto *basicBlock = queue.back();
+        queue.pop_back();
+        if (basicBlock == to) return true;
+
+        bool known = true;
+        auto addSuccessor = [&](const ir::BasicBlock *successor) {
+            if (!successor) known = false;
+            else if (visited.insert(successor).second) queue.push_back(successor);
+        };
+        auto addTarget = [&](const ir::JumpTarget &target) {
+            if (target.table()) {
+                foreach (const auto &entry, *target.table()) {
+                    if (entry.basicBlock()) addSuccessor(entry.basicBlock());
+                }
+            } else if (target.basicBlock() || !target.address() || !target.address()->asMemoryLocationAccess()) {
+                addSuccessor(target.basicBlock());
+            }
+        };
+        if (const auto *jump = basicBlock->getJump()) {
+            addTarget(jump->thenTarget());
+            if (jump->isConditional()) addTarget(jump->elseTarget());
+        } else if (!basicBlock->getTerminator() && basicBlock->successorAddress()) {
+            addSuccessor(program_->getBasicBlockStartingAt(*basicBlock->successorAddress()));
+        }
+        // It can be a branch of a jump that is not resolved.
+        if (!known) return true;
+    }
+    return false;
+}
+
 void IRGenerator::makeTailCalls() {
     computeReturnRegisters();
 
@@ -1454,13 +1597,13 @@ void IRGenerator::makeTailCalls() {
             return symbol && symbol->type() == image::SymbolType::FUNCTION
                 ? boost::optional<ByteAddr>(image_->skipStub(address)) : boost::none;
         }
-        if (!program_->isFunctionEntry(address) || isFunctionPart(image_->getSymbol(address))) return boost::none;
+        if (!program_->isFunctionEntry(address) || isFunctionPart(image_, address)) return boost::none;
 
         // A jump to the beginning of the same function is a loop.
         const auto source = jump->instruction()->addr();
         auto next = std::upper_bound(entries.begin(), entries.end(), source);
-        while (next != entries.begin() && isFunctionPart(image_->getSymbol(*std::prev(next)))) --next;
-        if (next == entries.begin() || *std::prev(next) == address) return boost::none;
+        while (next != entries.begin() && isFunctionPart(image_, *std::prev(next))) --next;
+        if (next == entries.begin() || (*std::prev(next) == address && isReachable(target, jump->basicBlock()))) return boost::none;
         return address;
     };
 
@@ -1542,17 +1685,33 @@ bool IRGenerator::isOutlinedCode(const ir::BasicBlock *basicBlock) const {
 
     const auto *symbol = image_->getSymbol(*basicBlock->address());
     if (symbol && symbol->name().startsWith(QLatin1String("OUTLINED_FUNCTION_"))) return true;
+    return usesCallerState(basicBlock, true);
+}
+
+bool IRGenerator::usesCallerState(const ir::BasicBlock *basicBlock, bool returns) const {
+    const auto *architecture = image_->platform().architecture();
+    const auto &statements = basicBlock->statements();
     if (architecture->name() != QLatin1String("aarch64")) return false;
+    auto getName = [&](const ir::Term *term) {
+        const auto *access = term->asMemoryLocationAccess();
+        const auto *reg = access ? architecture->registers()->getRegister(access->memoryLocation()) : nullptr;
+        return reg ? reg->lowercaseName() : QString();
+    };
 
     // No function gets a value in X9 to X15, and a function only saves the
-    // values of X19 to X29 for its caller. It returns with the same SP.
+    // values of X19 to X29 for its caller. The flags have no meaning, and SP is
+    // the same at the end. X8 can be the address where a function stores a
+    // large result, but not an integer.
     std::vector<ir::MemoryLocation> privateRegisters;
-    ir::MemoryLocation stackPointer;
+    ir::MemoryLocation stackPointer, resultAddress;
     foreach (const auto *reg, architecture->registers()->registers()) {
         const auto name = reg->lowercaseName();
         const int number = name.startsWith(QLatin1Char('x')) ? name.mid(1).toInt() : 0;
-        if ((number >= 9 && number <= 15) || (number >= 19 && number <= 29)) {
+        const bool isFlag = reg->memoryLocation().size() == 1;
+        if ((number >= 9 && number <= 15) || (number >= 19 && number <= 29) || isFlag) {
             privateRegisters.push_back(reg->memoryLocation());
+        } else if (number == 8) {
+            resultAddress = reg->memoryLocation();
         } else if (name == QLatin1String("sp")) {
             stackPointer = reg->memoryLocation();
         }
@@ -1563,7 +1722,8 @@ bool IRGenerator::isOutlinedCode(const ir::BasicBlock *basicBlock) const {
     std::function<void(const ir::Term *)> visit = [&](const ir::Term *term) {
         if (const auto *access = term->asMemoryLocationAccess()) {
             const auto overlaps = [&](const ir::MemoryLocation &reg) { return reg.overlaps(access->memoryLocation()); };
-            foreign = foreign || (std::any_of(privateRegisters.begin(), privateRegisters.end(), overlaps) &&
+            const bool isInteger = resultAddress.overlaps(access->memoryLocation()) && access->size() < resultAddress.size();
+            foreign = foreign || ((isInteger || std::any_of(privateRegisters.begin(), privateRegisters.end(), overlaps)) &&
                                   std::none_of(written.begin(), written.end(), overlaps));
         }
         term->callOnChildren([&](const ir::Term *child) { visit(child); });
@@ -1593,7 +1753,7 @@ bool IRGenerator::isOutlinedCode(const ir::BasicBlock *basicBlock) const {
         visit(assignment->right());
         if (left) written.push_back(left->memoryLocation());
     }
-    return foreign || stackOffset != 0;
+    return foreign || (returns && stackOffset != 0);
 }
 
 void IRGenerator::inlineOutlinedCode() {

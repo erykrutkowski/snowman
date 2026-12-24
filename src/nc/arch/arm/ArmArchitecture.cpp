@@ -48,6 +48,16 @@ ByteOrder ArmArchitecture::getByteOrder(core::ir::Domain domain) const {
     return ByteOrder::LittleEndian;
 }
 
+bool ArmArchitecture::isPreservedRegister(const core::ir::MemoryLocation &memoryLocation) const {
+    const auto *reg = registers()->getRegister(memoryLocation);
+    const QString name = reg ? reg->lowercaseName() : QString();
+    bool valid = false;
+    const int number = name.mid(1).toInt(&valid);
+    if (!valid) return false;
+    if (name[0] == QLatin1Char('r')) return number >= 4 && number <= 11;
+    return name[0] == QLatin1Char('d') && number >= 8 && number <= 15;
+}
+
 std::unique_ptr<core::arch::Disassembler> ArmArchitecture::createDisassembler() const {
     return std::make_unique<ArmDisassembler>(this);
 }

@@ -123,13 +123,32 @@ void FunctionsGenerator::makeFunctions(const Program &program, Functions &functi
         }
     }
 
+    /* Skip the code that never runs, but not what other code shares with it. */
+    foreach (const BasicBlock *basicBlock, program.basicBlocks()) {
+        if (basicBlock->address() && program.isDeadCode(*basicBlock->address()) &&
+            cfg.getPredecessors(basicBlock).empty() && !contains(processed, basicBlock)) {
+            boost::unordered_set<const BasicBlock *> visited, shared;
+            std::vector<const BasicBlock *> trace, sharedTrace;
+
+            dfs(cfg, basicBlock, visited, trace);
+            foreach (const auto *reachable, trace) {
+                foreach (const auto *predecessor, cfg.getPredecessors(reachable)) {
+                    if (!contains(visited, predecessor) && !contains(shared, reachable)) dfs(cfg, reachable, shared, sharedTrace);
+                }
+            }
+            foreach (const auto *reachable, trace) {
+                if (!contains(shared, reachable)) processed.insert(reachable);
+            }
+        }
+    }
+
     /* Single out all other possible functions. */
     foreach (const BasicBlock *basicBlock, program.basicBlocks()) {
         if (basicBlock->address() && cfg.getPredecessors(basicBlock).empty() && !contains(processed, basicBlock)) {
             std::vector<const BasicBlock *> trace;
 
             dfs(cfg, basicBlock, processed, trace);
-            if (!program.isDeadCode(*basicBlock->address())) addFunction(trace, basicBlock);
+            addFunction(trace, basicBlock);
         }
     }
 

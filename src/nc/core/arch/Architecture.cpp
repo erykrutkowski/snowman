@@ -85,6 +85,10 @@ Architecture::RegisterClass Architecture::getRegisterClass(const ir::MemoryLocat
     return ANY_REGISTER;
 }
 
+bool Architecture::isPreservedRegister(const ir::MemoryLocation &) const {
+    return false;
+}
+
 void Architecture::addCallingConvention(std::unique_ptr<ir::calling::Convention> convention) {
     assert(convention != nullptr);
     assert(getCallingConvention(convention->name()) == nullptr &&

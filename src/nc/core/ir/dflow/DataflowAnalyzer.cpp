@@ -357,6 +357,7 @@ bool DataflowAnalyzer::findFrameObjects() {
     std::set<MemoryLocation> written;
     std::set<MemoryLocation> computed; // Written with something else than an argument or a preserved register.
     std::set<ByteSize> savedRegisters;
+    std::set<ByteSize> preserved; // Ends of saved registers that belong to the caller.
     std::set<ByteSize> addressed; // Offsets of variables that have a pointer to them.
     foreach (const auto &termAndLocation, dataflow().term2location()) {
         const auto *term = termAndLocation.first;
@@ -374,6 +375,10 @@ bool DataflowAnalyzer::findFrameObjects() {
         if (source->asMemoryLocationAccess() && dataflow().getDefinitions(source).empty()) isSaved = true;
         if (!isSaved) computed.insert(location);
         if (isSaved) savedRegisters.insert(location.addr() / CHAR_BIT);
+        if (isSaved && (dataflow().getValue(source)->isReturnAddress() || (source->asMemoryLocationAccess() &&
+            architecture()->isPreservedRegister(source->asMemoryLocationAccess()->memoryLocation())))) {
+            preserved.insert(location.endAddr() / CHAR_BIT);
+        }
     }
 
     /*
@@ -446,6 +451,12 @@ bool DataflowAnalyzer::findFrameObjects() {
         if (location.addr() < lowest * CHAR_BIT) lowest = (location.addr() - (CHAR_BIT - 1)) / CHAR_BIT;
     }
 
+    // Start of an object with a pointer that also moves down.
+    auto getLowest = [&](ByteSize offset) -> ByteSize {
+        const auto i = preserved.upper_bound(offset);
+        return std::min(offset, i == preserved.begin() ? lowest : std::max(lowest, *std::prev(i)));
+    };
+
     foreach (const auto &termAndValue, term2value) {
         const auto *binary = termAndValue.first->asBinaryOperator();
         if (!binary || nc::contains(elementAddresses, binary)) continue;
@@ -455,7 +466,7 @@ bool DataflowAnalyzer::findFrameObjects() {
         // Allocation of a variable-length array.
         const auto *assignment = binary->statement() ? binary->statement()->asAssignment() : nullptr;
         if (assignment && assignment->right() == binary && isStackPointer(assignment->left())) continue;
-        addObject(binary->operatorKind() == BinaryOperator::SUB ? std::min(lowest, *base) : *base, getLimit(*base));
+        addObject(binary->operatorKind() == BinaryOperator::SUB ? getLowest(*base) : *base, getLimit(*base));
     }
 
     /*
@@ -485,7 +496,7 @@ bool DataflowAnalyzer::findFrameObjects() {
                     descending |= step->operatorKind() == (negative ? BinaryOperator::ADD : BinaryOperator::SUB);
                 }
             }
-            if (base) addObject(descending ? std::min(lowest, *base) : *base, getLimit(*base));
+            if (base) addObject(descending ? getLowest(*base) : *base, getLimit(*base));
         }
     }
 

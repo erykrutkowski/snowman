@@ -4,9 +4,17 @@
 #include "Arm64Architecture.h"
 #include "Arm64VectorDecoder.h"
 
+#include <set>
+#include <vector>
+
+#include <nc/common/CancellationToken.h>
+#include <nc/common/Foreach.h>
 #include <nc/common/make_unique.h>
 #include <nc/core/MasterAnalyzer.h>
 #include <nc/core/arch/Disassembler.h>
+#include <nc/core/image/ByteSource.h>
+#include <nc/core/image/Image.h>
+#include <nc/core/image/Symbol.h>
 #include <nc/core/ir/Statements.h>
 #include <nc/core/ir/Terms.h>
 #include <nc/core/ir/calling/Convention.h>
@@ -112,7 +120,8 @@ bool Instruction::isUnknown() const {
     // SVE, SME and vector instructions can be newer than the disassembler.
     const unsigned group = (word >> 25) & 15;
     const bool scalable = group == 2 || (group == 0 && word > 0x80000000);
-    return !scalable && (word & 0x9f000000) != 0x0e000000;
+    const bool vector = (word & 0x9f000000) == 0x0e000000 || (word & 0xff000000) == 0xce000000;
+    return !scalable && !vector;
 }
 
 void Instruction::print(QTextStream &out) const {
@@ -150,6 +159,29 @@ class Decoder final: public core::arch::Disassembler {
 public:
     explicit Decoder(const Arm64Architecture *architecture): Disassembler(architecture) {}
 
+    void disassemble(const core::image::Image *image, const core::image::ByteSource *source, ByteAddr begin, ByteAddr end,
+                     const InstructionCallback &callback, const CancellationToken &canceled) override {
+        source_ = source;
+        end_ = end;
+        canBeData_ = true;
+        code_.clear();
+        foreach (const auto &range, image->functionRanges()) code_.insert(range.first);
+        foreach (const auto *symbol, image->symbols()) {
+            if (symbol->type() == core::image::SymbolType::FUNCTION && symbol->value()) code_.insert(*symbol->value());
+        }
+        std::vector<std::uint8_t> words(1 << 16);
+        for (ByteAddr pc = (begin + 3) & ~ByteAddr(3); pc < end; pc += words.size()) {
+            canceled.poll();
+            const auto size = source->readBytes(pc, words.data(), std::min<ByteSize>(words.size(), end - pc));
+            for (ByteSize i = 0; i + 4 <= size; i += 4) {
+                const auto word = readWord(&words[i]);
+                if ((word & 0x7c000000) == 0x14000000) code_.insert(pc + i + getBranchOffset(word)); // B, BL
+            }
+        }
+        Disassembler::disassemble(image, source, begin, end, callback, canceled);
+        source_ = nullptr;
+    }
+
     std::shared_ptr<core::arch::Instruction> disassembleSingleInstruction(
             ByteAddr pc, const void *buffer, ByteSize size) override {
         if ((pc & 3) || size < 4) {
@@ -159,6 +191,61 @@ public:
         // A64 is fixed-width. Keep opaque words visible even when the bundled
         // Capstone revision predates their encoding.
         return std::make_shared<Instruction>(pc, buffer, decoded && decoded->size == 4);
+    }
+
+private:
+    const core::image::ByteSource *source_ = nullptr;
+    ByteAddr end_ = 0;
+    bool canBeData_ = false; ///< Whether the last instruction does not go on with the next one.
+    std::set<ByteAddr> code_; ///< Known functions and targets of branches.
+
+    static std::uint32_t readWord(const std::uint8_t *bytes) {
+        return bytes[0] | bytes[1] << 8 | bytes[2] << 16 | static_cast<std::uint32_t>(bytes[3]) << 24;
+    }
+
+    /** \return Distance of the target of a direct branch, or zero for another instruction. */
+    static ByteSize getBranchOffset(std::uint32_t word) {
+        auto extend = [](std::uint32_t value, int size) {
+            return (static_cast<ByteSize>(value & ((1u << size) - 1)) ^ (ByteSize(1) << (size - 1))) - (ByteSize(1) << (size - 1));
+        };
+        if ((word & 0x7c000000) == 0x14000000) return extend(word, 26) * 4;                                       // B, BL
+        if ((word & 0xff000010) == 0x54000000 || (word & 0x7e000000) == 0x34000000) return extend(word >> 5, 19) * 4; // B.cond, CBZ
+        if ((word & 0x7e000000) == 0x36000000) return extend(word >> 5, 14) * 4;                                  // TBZ, TBNZ
+        return 0;
+    }
+
+    void visitInstruction(const core::arch::Instruction *instruction) override {
+        const auto word = static_cast<const Instruction *>(instruction)->encoding();
+        if (const auto offset = getBranchOffset(word)) code_.insert(instruction->addr() + offset);
+        canBeData_ = (word & 0xfc000000) == 0x14000000 ||                                  // B
+                     (word & 0xff9ff81f) == 0xd61f0000 || (word & 0xfffff800) == 0xd71f0800 || // BR, RET, BRAA
+                     word == 0xd65f0bff || word == 0xd65f0fff ||                             // RETAA, RETAB
+                     (word & 0xffe0001f) == 0xd4200000;                                      // BRK
+    }
+
+    /**
+     * Assembly code often keeps tables of constants between its functions, and
+     * stripped files do not mark them. Most of the constants are not valid
+     * instructions. The others could look like branches into real functions.
+     */
+    ByteAddr skipData(ByteAddr pc) override {
+        if (!canBeData_ || !source_ || (pc & 3)) return pc;
+        canBeData_ = false;
+
+        const auto next = code_.lower_bound(pc);
+        const auto limit = next == code_.end() ? end_ : std::min(end_, *next);
+        ByteAddr dataEnd = pc;
+        ByteSize nunknown = 0;
+        for (ByteAddr addr = pc; addr + 4 <= limit && addr - dataEnd < 32; addr += 4) {
+            std::uint8_t buffer[4];
+            if (source_->readBytes(addr, buffer, 4) != 4) break;
+            const auto instruction = disassembleSingleInstruction(addr, buffer, 4);
+            if (!instruction->isUnknown()) continue;
+            ++nunknown;
+            dataEnd = addr + 4;
+        }
+        // A new instruction in real code is a rare exception.
+        return nunknown >= 3 && nunknown * 4 * 3 >= dataEnd - pc ? dataEnd : pc;
     }
 };
 
@@ -222,6 +309,16 @@ core::arch::Architecture::RegisterClass Arm64Architecture::getRegisterClass(cons
     if (name[0] == QLatin1Char('x') || name[0] == QLatin1Char('w')) return INTEGER_REGISTER;
     if (name[0] == QLatin1Char('d') || name[0] == QLatin1Char('s')) return FLOAT_REGISTER;
     return ANY_REGISTER;
+}
+
+bool Arm64Architecture::isPreservedRegister(const core::ir::MemoryLocation &memoryLocation) const {
+    const auto *reg = registers()->getRegister(memoryLocation);
+    const QString name = reg ? reg->lowercaseName() : QString();
+    bool valid = false;
+    const int number = name.mid(1).toInt(&valid);
+    if (!valid) return false;
+    if (name[0] == QLatin1Char('x') || name[0] == QLatin1Char('w')) return number >= 19 && number <= 29;
+    return name[0] == QLatin1Char('d') && number >= 8 && number <= 15;
 }
 
 }}} // namespace nc::arch::arm64

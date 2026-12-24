@@ -60,11 +60,42 @@ def check_flow(nocode, tools, cxx, out, level, protected):
         command(kind / "compare")
 
 
+def check_tables(nocode, tools, cxx, out):
+    """Tables with addresses that are hard to find, and the ends of functions."""
+    out.mkdir(parents=True, exist_ok=True)
+    command(tools / "clang", "--target=aarch64-linux-android24", "-c", FIXTURES / "arm64_tables.S", "-o", out / "tables.o")
+    flags = ["-fsanitize=undefined", "-fno-sanitize-recover=all"] if "--ubsan" in sys.argv else []
+    for kind, options in (("normal", []), ("stripped", ["--strip-all"])):
+        path = out / kind
+        path.mkdir(exist_ok=True)
+        command(tools / "ld.lld", "-shared", *options, out / "tables.o", "-o", path / "tables.so")
+        text = run(nocode, path / "tables.so")
+        (path / "tables.cpp").write_text(text, encoding="utf-8")
+        bodies = dict(re.findall(r"^\w[^\n;]*?\b(\w+)\([^\n;]*\) \{\n(.*?)^\}", text, re.M | re.S))
+        for name in ("spilled_table", "vector_table", "masked_index"):
+            assert bodies[name].count("case ") == 5, bodies[name]
+        # One function really continues at an address that it loads.
+        assert text.count("goto ") == 1 and "__asm__" not in text and '"???"' not in text, text
+        assert re.search(r"->f28\(.*\);", bodies["virtual_tail"]), bodies["virtual_tail"]
+        # The table between the functions is data, and the cold part is not a function.
+        assert "0xfc, 0xfd, 0xfe, 0xff" in text and len(bodies) == 17, sorted(bodies)
+        # Nothing follows a call that does not return.
+        for name, call in (("first_cleanup", "resume|fun_\\w+"), ("second_cleanup", "resume|fun_\\w+"), ("spilled_table", "abort")):
+            assert re.search(rf"\b({call})\(\w*\);\n    +\}} else \{{", bodies[name]), bodies[name]
+        # Calls and jumps through integers are not valid in C++.
+        valid = "void abort();\n" + re.sub(r"goto x0->f8;|\(\*x0\)->f28\(.*\);", "abort();", text)
+        (path / "arm64_tables.cpp").write_text(valid, encoding="utf-8")
+        command(cxx, "-std=c++20", "-O1", "-w", "-fpermissive", "-fwrapv", *flags, "-iquote", path,
+                FIXTURES / "compare_arm64_tables.cpp", "-o", path / "compare")
+        command(path / "compare")
+
+
 if __name__ == "__main__":
     out = Path(sys.argv[4]).resolve()
     arguments = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
     for opt in ("-O0", "-O2"):
         check(*arguments, out / opt[1:], opt)
+    check_tables(*arguments, out / "tables")
     with ThreadPoolExecutor(3) as executor:
         jobs = [executor.submit(check_flow, *arguments, out / f"flow-{opt[1:]}", opt, opt == "-Os")
                 for opt in ("-O0", "-O1", "-O2", "-Os", "-Oz")]

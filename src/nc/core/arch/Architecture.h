@@ -139,6 +139,14 @@ public:
     virtual RegisterClass getRegisterClass(const ir::MemoryLocation &memoryLocation) const;
 
     /**
+     * \param[in] memoryLocation Valid memory location of a register.
+     *
+     * \return True if functions keep the value of the register for their
+     *         callers, according to the ABI. False if this is not known.
+     */
+    virtual bool isPreservedRegister(const ir::MemoryLocation &memoryLocation) const;
+
+    /**
      * \return List of available calling conventions.
      */
     const std::vector<const ir::calling::Convention *> &conventions() const {

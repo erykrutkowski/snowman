@@ -167,6 +167,14 @@ private:
     void resolveCalls();
 
     /**
+     * \param from  Valid pointer to a basic block.
+     * \param to    Valid pointer to a basic block.
+     *
+     * \return False if there is certainly no path between the basic blocks.
+     */
+    bool isReachable(const ir::BasicBlock *from, const ir::BasicBlock *to) const;
+
+    /**
      * Turns jumps to other functions into calls followed by a return.
      * Otherwise, the code of the callee would become a part of the caller.
      */
@@ -196,6 +204,15 @@ private:
      *         or the code does something that no other function can do.
      */
     bool isOutlinedCode(const ir::BasicBlock *basicBlock) const;
+
+    /**
+     * \param basicBlock Valid pointer to a basic block where a function could start.
+     * \param returns    Whether the basic block ends with a return.
+     *
+     * \return True if the code certainly uses registers or the stack frame of
+     *         another function.
+     */
+    bool usesCallerState(const ir::BasicBlock *basicBlock, bool returns) const;
 
     /**
      * Finds registers that can contain a return address on ARM32: those that
@@ -229,6 +246,15 @@ private:
                        std::vector<std::unique_ptr<ir::Assignment>> &bases) const;
 
     /**
+     * A call that is the last instruction of a function does not return. If
+     * there is no other kind of calls, the callee never returns.
+     *
+     * \param callee2calls Calls by the address of the callee. The function
+     *                     removes the callees that never return.
+     */
+    void findLastCalls(std::map<ByteAddr, std::vector<ir::Call *>> &callee2calls);
+
+    /**
      * Finds functions that never return, because each path through them ends
      * with a call of another such function, and ends the paths after their
      * calls. The following instructions often belong to something else.
@@ -257,6 +283,11 @@ private:
      * the branches fit into the code that nothing else leads to.
      */
     void computeRelativeJumpTables();
+
+    /**
+     * \return Known predecessors of all basic blocks.
+     */
+    Predecessors getPredecessors() const;
 
     /**
      * Resolves those jumps through tables of offsets that can be resolved
@@ -310,13 +341,6 @@ private:
     std::vector<ByteAddr> getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path,
                                                       const Predecessors &predecessors, TableSize source,
                                                       bool &isPossible);
-
-    /**
-     * \param location Memory location of a register.
-     *
-     * \return True if ARM functions keep the value of the register for their callers.
-     */
-    bool isPreserved(const ir::MemoryLocation &location) const;
 
     /** A variable in the stack frame of an ARM function. */
     struct StackSlot {
@@ -377,7 +401,7 @@ private:
      * \param[in] last     Valid pointer to the statement.
      * \param     dataflow Dataflow where the values must be stored.
      */
-    void executeUntil(const ir::Statement *last, ir::dflow::Dataflow &dataflow);
+    void executeUntil(const ir::Statement *last, ir::dflow::Dataflow &dataflow) const;
 
     /**
      * \param[in] index     Valid pointer to a term.
@@ -398,6 +422,22 @@ private:
      */
     boost::optional<ConstantValue> findIndexMask(const ir::Term *index, const ir::BasicBlock *basicBlock,
                                                  const Predecessors &predecessors, const ir::dflow::Dataflow &dataflow);
+
+    /**
+     * Compilers copy an index to another register before a loop, and check
+     * the original in the loop.
+     *
+     * \param first         Term with the first value.
+     * \param second        Term with the second value.
+     * \param basicBlock    The basic block where the analyzed path starts.
+     * \param predecessors  Mapping from a basic block to its known predecessors.
+     * \param dataflow      Dataflow information about the path.
+     *
+     * \return True if the low halves of two registers come from the same
+     *         assignments before the basic block.
+     */
+    bool haveSameValue(const ir::Term *first, const ir::Term *second, const ir::BasicBlock *basicBlock,
+                       const Predecessors &predecessors, const ir::dflow::Dataflow &dataflow);
 
     /**
      * Finds the assignment that gives a register a constant value before a
@@ -453,6 +493,15 @@ private:
      */
     std::size_t getJumpTableSize(const std::vector<ByteAddr> &entries, std::size_t maxSize, const ir::Jump *jump,
                                  const Predecessors &predecessors) const;
+
+    /**
+     * \param address       Address of code that nothing leads to.
+     * \param predecessors  Predecessors of all basic blocks.
+     *
+     * \return True if this code goes on with code that has other predecessors.
+     *         A separate function does not do this.
+     */
+    bool joinsOtherCode(ByteAddr address, const Predecessors &predecessors) const;
 
     /**
      * Marks the code after calls that do not return, unless a jump with an
