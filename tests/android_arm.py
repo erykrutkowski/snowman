@@ -54,9 +54,11 @@ def mapping(nocode, tools, root, a64):
         text = run(nocode, image)
         listing = run(nocode, "--print-instructions", image)
         addresses = [int(x, 16) for x in re.findall(r"^([0-9a-f]+):", listing, re.M)]
-        assert [x - addresses[0] for x in addresses] == [0, 4, 12, 16, 20, 24, 32, 36], listing
+        assert [x - addresses[0] for x in addresses] == [0, 4, 12, 16, 20, 24, 32, 36, 48, 52, 56, 76, 80, 92, 96], listing
         assert "-23" in text and "return 42;" in text and "__asm__" not in text, text
         assert "(-0.0f)" in text and "std::bit_cast<double>(uint64_t{0x7ff8000000000035})" in text, text
+        text = run(nocode, path / "stripped.so")
+        assert ".inst" not in text and re.search(r"return [^;]*w0 \+ 29\b", text) and "fun_10340" not in text, text
 
 
 def symbols(nocode, tools, directory, mode, flags):

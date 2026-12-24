@@ -35,6 +35,7 @@ public:
     bool isAuthenticatedBranch() const;
     bool isAtomic() const;
     bool decoded() const { return decoded_ || isCtz() || isAuthenticatedBranch() || isAtomic(); }
+    bool isUnknown() const override;
     uint32_t encoding() const;
     void print(QTextStream &out) const override;
 };

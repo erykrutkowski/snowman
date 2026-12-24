@@ -77,6 +77,18 @@ static QString extensionToString(std::uint32_t word) {
     return name + order + suffix + " " + reg(rm, wide) + ", " + reg(rd, wide) + ", " + address;
 }
 
+bool Instruction::isUnknown() const {
+    const auto word = encoding();
+    if (decoded() || entryMarker() || word == 0xd50323bf || word == 0xd50323ff) {
+        // UDF, which includes a zero word, is never the start of a function.
+        return !(word >> 16);
+    }
+    // SVE, SME and vector instructions can be newer than the disassembler.
+    const unsigned group = (word >> 25) & 15;
+    const bool scalable = group == 2 || (group == 0 && word > 0x80000000);
+    return !scalable && (word & 0x9f000000) != 0x0e000000;
+}
+
 void Instruction::print(QTextStream &out) const {
     if (const char *marker = entryMarker()) {
         out << marker;

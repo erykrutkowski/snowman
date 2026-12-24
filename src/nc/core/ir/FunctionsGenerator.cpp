@@ -75,6 +75,18 @@ void FunctionsGenerator::makeFunctions(const Program &program, Functions &functi
 
     auto addFunction = [&](const std::vector<const BasicBlock *> &basicBlocks, const BasicBlock *entry) {
         auto function = makeFunction(basicBlocks, entry);
+        /*
+         * Nothing leads to this address. Leading bytes that are not an
+         * instruction are constants between functions.
+         */
+        if (function->entry() && !program.isFunctionEntry(*entry->address()) &&
+            cfg.getPredecessors(entry).empty()) {
+            auto &statements = function->entry()->statements();
+            while (!statements.empty() && statements.front()->instruction() &&
+                   statements.front()->instruction()->isUnknown()) {
+                statements.pop_front();
+            }
+        }
         if (function->isEmpty()) {
             return;
         }
