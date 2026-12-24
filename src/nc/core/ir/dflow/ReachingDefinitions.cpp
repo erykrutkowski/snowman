@@ -176,7 +176,8 @@ void ReachingDefinitions::merge(const ReachingDefinitions &those) {
         } else {
             std::vector<const Term *> merged;
             merged.reserve(i->definitions().size() + j->definitions().size());
-            std::set_union(i->definitions().begin(), i->definitions().end(), j->definitions().begin(), j->definitions().end(), std::back_inserter(merged));
+            std::set_union(i->definitions().begin(), i->definitions().end(), j->definitions().begin(), j->definitions().end(),
+                           std::back_inserter(merged), TermLess());
 
             if (a.size() < b.size()) {
                 result.push_back(Chunk(a, std::move(merged)));

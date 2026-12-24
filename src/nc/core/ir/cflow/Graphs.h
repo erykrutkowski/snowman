@@ -5,7 +5,7 @@
 
 #include <nc/config.h>
 
-#include <boost/unordered_map.hpp>
+#include <nc/core/ir/FunctionMap.h>
 
 #include "Graph.h"
 
@@ -13,14 +13,12 @@ namespace nc {
 namespace core {
 namespace ir {
 
-class Function;
-
 namespace cflow {
 
 /**
  * Mapping from a function to its structural graph.
  */
-class Graphs: public boost::unordered_map<const Function *, std::unique_ptr<const Graph>> {};
+class Graphs: public FunctionMap<Graph> {};
 
 } // namespace cflow
 } // namespace ir

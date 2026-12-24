@@ -28,6 +28,7 @@
 #include <queue>
 
 #include <boost/unordered_map.hpp>
+#include <boost/unordered_set.hpp>
 
 #include <nc/common/Foreach.h>
 #include <nc/common/Range.h>
@@ -443,18 +444,22 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
         branches.push_back(exitOrDefaultBranch);
     }
 
-    std::sort(branches.begin(), branches.end());
-    branches.erase(std::unique(branches.begin(), branches.end()), branches.end());
+    // Remove duplicates and keep the order of the cases.
+    boost::unordered_set<Node *> seenBranches;
+    branches.erase(std::remove_if(branches.begin(), branches.end(),
+        [&](Node *node) { return !seenBranches.insert(node).second; }), branches.end());
 
     /*
      * Using BFS, for each branch, compute the nodes reachable solely from this branch.
      */
     boost::unordered_map<Node *, Node *> node2branch;
+    std::vector<Node *> branchNodes; // Keys of the map in the order of insertion.
     std::queue<Node *> queue;
 
     foreach (Node *node, branches) {
         queue.push(node);
         node2branch[node] = node;
+        branchNodes.push_back(node);
     }
 
     while (!queue.empty()) {
@@ -478,6 +483,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
 
                 if (branch != nullptr) {
                     node2branch[outEdge->head()] = branch;
+                    branchNodes.push_back(outEdge->head());
                     queue.push(outEdge->head());
                 }
             }
@@ -549,11 +555,9 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
         subregion->setDefaultBasicBlock(defaultBranch->getEntryBasicBlock());
     }
 
-    foreach (const auto &pair, node2branch) {
-        assert(pair.second != nullptr);
-
-        if (pair.second != exitBranch) {
-            subregion->nodes().push_back(pair.first);
+    foreach (Node *node, branchNodes) {
+        if (nc::find(node2branch, node) != exitBranch) {
+            subregion->nodes().push_back(node);
         }
     }
 

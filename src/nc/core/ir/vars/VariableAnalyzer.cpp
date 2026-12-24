@@ -24,7 +24,10 @@
 
 #include "VariableAnalyzer.h"
 
-#include <boost/range/adaptor/map.hpp>
+#include <algorithm>
+#include <map>
+
+#include <boost/unordered_map.hpp>
 
 #include <nc/common/DisjointSet.h>
 #include <nc/common/Foreach.h>
@@ -58,7 +61,7 @@ void VariableAnalyzer::analyze() {
     foreach (const auto &functionAndDataflow, dataflows_) {
         const auto &dataflow = *functionAndDataflow.second;
 
-        boost::unordered_map<const Term *, std::unique_ptr<TermSet>> term2set;
+        std::map<const Term *, std::unique_ptr<TermSet>, TermLess> term2set;
 
         /*
          * Make a set for each read or write term which has a memory location.
@@ -97,18 +100,22 @@ void VariableAnalyzer::analyze() {
         /*
          * Compute the terms belonging to each set.
          */
-        boost::unordered_map<TermSet *, std::vector<Variable::TermAndLocation>> set2termsAndLocations;
+        boost::unordered_map<TermSet *, std::size_t> set2index;
+        std::vector<std::vector<Variable::TermAndLocation>> termsAndLocationsOfSets;
         foreach (auto &termAndSet, term2set) {
             const Term *term = termAndSet.first;
             TermSet *set = termAndSet.second->findSet();
 
-            set2termsAndLocations[set].push_back(Variable::TermAndLocation(term, dataflow.getMemoryLocation(term)));
+            auto index = set2index.emplace(set, termsAndLocationsOfSets.size());
+            if (index.second) termsAndLocationsOfSets.emplace_back();
+            termsAndLocationsOfSets[index.first->second].push_back(
+                Variable::TermAndLocation(term, dataflow.getMemoryLocation(term)));
         }
 
         /*
          * Create local variables.
          */
-        foreach (auto &termsAndLocations, set2termsAndLocations | boost::adaptors::map_values) {
+        foreach (auto &termsAndLocations, termsAndLocationsOfSets) {
             variables_.addVariable(std::make_unique<Variable>(Variable::LOCAL, std::move(termsAndLocations)));
         }
     }
@@ -119,7 +126,9 @@ void VariableAnalyzer::analyze() {
     if (!globalMemoryAccesses.empty()) {
         std::sort(globalMemoryAccesses.begin(), globalMemoryAccesses.end(),
             [](const Variable::TermAndLocation &a, const Variable::TermAndLocation &b) {
-                return a.location < b.location;
+                if (a.location < b.location) return true;
+                if (b.location < a.location) return false;
+                return TermLess()(a.term, b.term);
             });
 
         auto begin = globalMemoryAccesses.begin();

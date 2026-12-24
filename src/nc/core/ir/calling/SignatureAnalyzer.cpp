@@ -4,7 +4,7 @@
 #include "SignatureAnalyzer.h"
 
 #include <algorithm>
-#include <cstdint> /* uintptr_t */
+#include <map>
 
 #include <boost/range/adaptor/map.hpp>
 
@@ -56,6 +56,7 @@ void SignatureAnalyzer::addArmJniSymbol(const image::Symbol *symbol) {
 
 void SignatureAnalyzer::analyze() {
     computeMappings();
+    computeOrder();
     computeUses();
     computeArgumentsAndReturnValues();
     computeSignatures();
@@ -105,6 +106,41 @@ void SignatureAnalyzer::computeMappings() {
             }
         }
     }
+}
+
+void SignatureAnalyzer::computeOrder() {
+    // Signatures of callees are a source of information about callers.
+    boost::unordered_set<CalleeId> visited;
+    std::vector<std::pair<CalleeId, std::vector<CalleeId>>> stack;
+
+    auto enter = [&](const CalleeId &calleeId) {
+        if (!visited.insert(calleeId).second) return;
+        std::vector<CalleeId> callees;
+        foreach (const auto *function, nc::find(id2referrers_, calleeId).functions) {
+            const auto &dataflow = *dataflows_.at(function);
+            foreach (const auto *call, nc::find(function2calls_, function)) {
+                callees.push_back(getCalleeId(call, dataflow));
+            }
+        }
+        std::reverse(callees.begin(), callees.end());
+        stack.push_back(std::make_pair(calleeId, std::move(callees)));
+    };
+
+    foreach (const auto &functionAndDataflow, dataflows_) {
+        enter(getCalleeId(functionAndDataflow.first));
+        while (!stack.empty()) {
+            auto &callees = stack.back().second;
+            if (callees.empty()) {
+                calleeIds_.push_back(stack.back().first);
+                stack.pop_back();
+            } else {
+                const auto callee = callees.back();
+                callees.pop_back();
+                enter(callee);
+            }
+        }
+    }
+    assert(calleeIds_.size() == id2referrers_.size());
 }
 
 void SignatureAnalyzer::computeUses() {
@@ -183,7 +219,7 @@ void SignatureAnalyzer::computeArgumentsAndReturnValues() {
     do {
         changed = false;
 
-        foreach (const CalleeId &calleeId, id2referrers_ | boost::adaptors::map_keys) {
+        foreach (const CalleeId &calleeId, calleeIds_) {
             if (computeArguments(calleeId)) {
                 changed = true;
             }
@@ -254,12 +290,13 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
     struct Placement {
         MemoryLocation inFunctions;
         bool proven;
+        std::size_t undecided; ///< Number of other calls that do not contradict the argument.
         boost::unordered_map<const Call *, MemoryLocation> inCalls;
 
-        Placement(): proven(false) {}
+        Placement(): proven(false), undecided(0) {}
     };
 
-    boost::unordered_map<MemoryLocation, Placement> placements;
+    std::map<MemoryLocation, Placement> placements;
 
     foreach (auto function, referrers.functions) {
         foreach (const auto &use, getUndefinedUses(function)) {
@@ -279,12 +316,23 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
         }
     }
 
+    if (unknownBody) {
+        foreach (auto &locationAndPlacement, placements) {
+            foreach (auto call, referrers.calls) {
+                if (!nc::contains(locationAndPlacement.second.inCalls, call) &&
+                    isPossibleArgument(call, locationAndPlacement.first)) {
+                    ++locationAndPlacement.second.undecided;
+                }
+            }
+        }
+    }
+
     const bool variadic = variadic_.find(calleeId) != variadic_.end();
     auto getArgumentLocation = [&](const Placement &placement) -> MemoryLocation {
         if (placement.inFunctions) {
             return placement.inFunctions;
         } else if (!variadic && !placement.inCalls.empty() &&
-                   placement.inCalls.size() * 2 >= referrers.calls.size() &&
+                   placement.inCalls.size() * 2 + placement.undecided >= referrers.calls.size() &&
                    isHomogeneous(placement.inCalls | boost::adaptors::map_values)) {
             return placement.inCalls.begin()->second;
         } else {
@@ -301,7 +349,8 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
                 arguments.push_back(location);
                 // Without the function itself, trust all its callers.
                 if (locationAndPlacement.second.proven || (unknownBody &&
-                    locationAndPlacement.second.inCalls.size() == referrers.calls.size())) proven.push_back(location);
+                    locationAndPlacement.second.inCalls.size() + locationAndPlacement.second.undecided ==
+                        referrers.calls.size())) proven.push_back(location);
             }
         } else {
             foreach (const auto &callAndLocation, locationAndPlacement.second.inCalls) {
@@ -381,7 +430,7 @@ bool SignatureAnalyzer::computeReturnValue(const CalleeId &calleeId) {
         Placement(): votes(0) {}
     };
 
-    boost::unordered_map<MemoryLocation, Placement> placements;
+    std::map<MemoryLocation, Placement> placements;
 
     foreach (auto call, referrers.calls) {
         foreach (const auto &memoryLocation, getUsedReturnValueLocations(call)) {
@@ -531,6 +580,41 @@ std::vector<std::pair<MemoryLocation, bool>> SignatureAnalyzer::getUndefinedUses
     return result;
 }
 
+namespace {
+
+/**
+ * Whether a term is read only to compute a flag that nobody reads. T32 code
+ * prefers short instructions, such as MOVS, that always update the flags.
+ */
+bool isDeadFlag(const Term *read, const dflow::Uses &uses, int depth = 0) {
+    const auto *assignment = read->statement() ? read->statement()->asAssignment() : nullptr;
+    if (!assignment || assignment->left()->size() != 1 || !assignment->left()->asMemoryLocationAccess() || depth > 3) {
+        return false;
+    }
+    foreach (const auto &use, uses.getUses(assignment->left())) {
+        if (!isDeadFlag(use.term(), uses, depth + 1)) return false;
+    }
+    return true;
+}
+
+} // anonymous namespace
+
+bool SignatureAnalyzer::isPossibleArgument(const Call *call, const MemoryLocation &location) {
+    const auto *function = call->basicBlock()->function();
+    const auto &entryValues = function2entryValues_[function];
+    if (entryValues.isIntact(call, location)) return true;
+    if (!entryValues.isAvailable(call, location)) return false;
+
+    const auto definitions = dataflows_.at(function)->getDefinitions(
+        hooks_.getCallHook(call)->snapshotStatement()).projected(location);
+    foreach (const auto &chunk, definitions.chunks()) {
+        foreach (const Term *term, chunk.definitions()) {
+            if (intersect(term, chunk.location())) return true;
+        }
+    }
+    return false;
+}
+
 std::vector<MemoryLocation> SignatureAnalyzer::getUnusedDefines(const Call *call) {
     assert(call != nullptr);
 
@@ -541,13 +625,16 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedDefines(const Call *call
     auto &dataflow = *dataflows_.at(function);
     auto &uses = *function2uses_.at(function);
     auto fixer = StackOffsetFixer(callHook->stackPointer(), dataflow);
+    const auto &entryValues = function2entryValues_[function];
 
     foreach (const auto &chunk, dataflow.getDefinitions(callHook->snapshotStatement()).chunks()) {
+        // Arguments of an earlier call are not arguments of this one.
+        if (!entryValues.isAvailable(call, chunk.location())) continue;
         foreach (const Term *term, chunk.definitions()) {
             if (intersect(term, chunk.location())) {
                 bool used = false;
                 foreach (const auto &use, uses.getUses(term)) {
-                    if (intersect(use.term(), use.location())) {
+                    if (intersect(use.term(), use.location()) && !isDeadFlag(use.term(), uses)) {
                         used = true;
                         break;
                     }
@@ -734,7 +821,7 @@ MemoryLocation SignatureAnalyzer::intersect(const Term *term, const MemoryLocati
 }
 
 void SignatureAnalyzer::computeSignatures() {
-    foreach (const auto &calleeId, id2referrers_ | boost::adaptors::map_keys) {
+    foreach (const auto &calleeId, calleeIds_) {
         computeSignatures(calleeId);
         canceled_.poll();
     }

@@ -69,6 +69,9 @@ class SignatureAnalyzer {
     /** Mapping from a callee id to the functions, calls, and returns with this id. */
     boost::unordered_map<CalleeId, Referrers> id2referrers_;
 
+    /** All callee ids. A callee precedes its callers whenever possible. */
+    std::vector<CalleeId> calleeIds_;
+
     /** Mapping from a function to the list of calls in it.*/
     boost::unordered_map<const Function *, std::vector<const Call *>> function2calls_;
 
@@ -139,6 +142,11 @@ private:
     void computeMappings();
 
     /**
+     * Computes the order in which signatures are reconstructed.
+     */
+    void computeOrder();
+
+    /**
      * Precomputes uses information.
      */
     void computeUses();
@@ -187,6 +195,15 @@ private:
      *         false if only a guess about a call shows the read.
      */
     std::vector<std::pair<MemoryLocation, bool>> getUndefinedUses(const Function *function);
+
+    /**
+     * \param[in] call     Valid pointer to a call.
+     * \param[in] location Location of an argument register.
+     *
+     * \return True if the register can contain an argument of the call: either
+     *         an argument of the calling function, or a value computed by it.
+     */
+    bool isPossibleArgument(const Call *call, const MemoryLocation &location);
 
     /**
      * \param[in] call Valid pointer to a call statement.

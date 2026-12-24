@@ -61,9 +61,19 @@ public:
      */
     bool isIntact(const Call *call, const MemoryLocation &location) const;
 
+    /**
+     * \param[in] call          Valid pointer to a call.
+     * \param[in] location      Location of an argument register.
+     *
+     * \return False if the register has no meaningful value, because an
+     *         earlier call has overwritten it and nothing wrote to it since.
+     */
+    bool isAvailable(const Call *call, const MemoryLocation &location) const;
+
 private:
     std::vector<Read> reads_;
     boost::unordered_map<const Call *, std::vector<MemoryLocation>> intact_;
+    boost::unordered_map<const Call *, std::vector<MemoryLocation>> clobbered_;
 };
 
 }}}} // namespace nc::core::ir::calling

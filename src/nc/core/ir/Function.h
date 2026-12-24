@@ -28,6 +28,8 @@
 #include <cassert>
 #include <memory>
 
+#include <cstdint>
+
 #include <boost/noncopyable.hpp>
 
 #include <nc/common/Printable.h>
@@ -49,6 +51,7 @@ public:
 private:
     BasicBlock *entry_; ///< Entry basic block.
     BasicBlocks basicBlocks_; ///< All basic blocks of the function.
+    std::uint64_t serial_; ///< Position in the order of creation.
 
 public:
     /**
@@ -60,6 +63,11 @@ public:
      * Destructor.
      */
     ~Function();
+
+    /**
+     * \return Position of this function in the order of creation.
+     */
+    std::uint64_t serial() const { return serial_; }
 
     /**
      * \return Pointer to the entry basic block. Can be nullptr.

@@ -3,7 +3,11 @@
 
 #include "Uses.h"
 
+#include <algorithm>
+
 #include <nc/common/Foreach.h>
+
+#include <nc/core/ir/Term.h>
 
 #include "Dataflow.h"
 
@@ -19,6 +23,11 @@ Uses::Uses(const Dataflow &dataflow) {
                 term2uses_[definition].push_back(Use(chunk.location(), termAndDefinitions.first));
             }
         }
+    }
+    foreach (auto &termAndUses, term2uses_) {
+        std::sort(termAndUses.second.begin(), termAndUses.second.end(), [](const Use &a, const Use &b) {
+            return a.term() != b.term() ? TermLess()(a.term(), b.term()) : a.location() < b.location();
+        });
     }
 }
 

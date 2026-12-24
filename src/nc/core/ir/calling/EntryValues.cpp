@@ -46,7 +46,8 @@ struct Fact {
 struct State {
     enum Kind {
         UNREACHED, ///< No path has been seen yet.
-        WRITTEN,   ///< Written on all paths.
+        CLOBBERED, ///< Overwritten by a call on all paths.
+        WRITTEN,   ///< Written on all paths, or overwritten by a call on some of them.
         GUARDED,   ///< Written if the fact holds.
         ENTRY      ///< Can contain the value from the function entry.
     } kind;
@@ -60,8 +61,10 @@ struct State {
 State merge(const State &a, const State &b) {
     if (a.kind == State::UNREACHED || a == b) return b;
     if (b.kind == State::UNREACHED) return a;
-    if (a.kind == State::WRITTEN && b.kind == State::GUARDED) return b;
-    if (b.kind == State::WRITTEN && a.kind == State::GUARDED) return a;
+    auto isWritten = [](const State &state) { return state.kind == State::WRITTEN || state.kind == State::CLOBBERED; };
+    if (isWritten(a) && isWritten(b)) return State::WRITTEN;
+    if (isWritten(a) && b.kind == State::GUARDED) return b;
+    if (isWritten(b) && a.kind == State::GUARDED) return a;
     return State::ENTRY;
 }
 
@@ -108,12 +111,18 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
             reads[term->statement()].push_back(std::make_pair(index, Read(term, location)));
         }
     }
+    foreach (auto &statementAndReads, reads) {
+        std::sort(statementAndReads.second.begin(), statementAndReads.second.end(),
+                  [](const std::pair<int, Read> &a, const std::pair<int, Read> &b) {
+                      return TermLess()(a.second.first, b.second.first);
+                  });
+    }
 
     typedef std::vector<State> States;
     auto execute = [&](const Statement *statement, States &states) {
         if (statement->asCall()) {
             // Nothing survives in an argument register.
-            states.assign(states.size(), State::WRITTEN);
+            states.assign(states.size(), State::CLOBBERED);
         } else if (statement->kind() == Statement::INLINE_ASSEMBLY) {
             // Most opaque instructions are vector operations with an
             // unknown destination.
@@ -210,14 +219,21 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
                 if (intact) reads_.push_back(read.second);
             }
             if (auto call = statement->asCall()) {
-                auto &intact = intact_[call];
                 for (std::size_t i = 0; i < registers.size(); ++i) {
-                    if (states[i].kind == State::ENTRY) intact.push_back(registers[i]);
+                    if (states[i].kind == State::ENTRY) intact_[call].push_back(registers[i]);
+                    if (states[i].kind == State::CLOBBERED) clobbered_[call].push_back(registers[i]);
                 }
             }
             execute(statement, states);
         }
     }
+}
+
+bool EntryValues::isAvailable(const Call *call, const MemoryLocation &location) const {
+    foreach (const auto &reg, nc::find(clobbered_, call)) {
+        if (reg.overlaps(location)) return false;
+    }
+    return true;
 }
 
 bool EntryValues::isIntact(const Call *call, const MemoryLocation &location) const {

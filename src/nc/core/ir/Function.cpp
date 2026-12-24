@@ -24,6 +24,8 @@
 
 #include "Function.h"
 
+#include <atomic>
+
 #include <QTextStream>
 
 #include <nc/common/Foreach.h>
@@ -37,7 +39,10 @@ namespace nc {
 namespace core {
 namespace ir {
 
-Function::Function(): entry_(nullptr) {}
+Function::Function(): entry_(nullptr) {
+    static std::atomic<std::uint64_t> next(0);
+    serial_ = next++;
+}
 
 Function::~Function() {}
 

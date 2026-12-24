@@ -117,6 +117,8 @@ def check(cli, tools, cxx, root, mode, qemu, ubsan, update):
     failures = []
     for kind in ("normal", "stripped"):
         text = run(cli, host / (kind + ".so"))
+        # Addresses of objects in memory differ in each run. The result does not.
+        assert run(cli, host / (kind + ".so")) == text, (mode, kind, "differs in the second run")
         # Barriers and hints stay visible. Everything else has C++ semantics.
         opaque = re.findall(r'__asm__\("([^"]*)"\);', text)
         assert all(re.match(r"(dmb|dsb|isb|clrex|prfm|yield)\b", code) for code in opaque), (mode, kind, opaque)
