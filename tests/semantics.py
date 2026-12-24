@@ -148,7 +148,9 @@ def check(cli, tools, cxx, root, mode, qemu, ubsan, update):
 if __name__ == "__main__":
     # A crash is a test failure, not a system crash report. Linux skips a
     # core dump handler entirely when the limit is one byte.
-    resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+    # The limit of the caller can already be zero, and it cannot be raised.
+    limit = 1 if resource.getrlimit(resource.RLIMIT_CORE)[1] else 0
+    resource.setrlimit(resource.RLIMIT_CORE, (limit, limit))
     cli, llvm, cxx, root = sys.argv[1:5]
     qemu = next((a[7:] for a in sys.argv if a.startswith("--qemu=")), None)
     chosen = [a[7:] for a in sys.argv if a.startswith("--mode=")]
