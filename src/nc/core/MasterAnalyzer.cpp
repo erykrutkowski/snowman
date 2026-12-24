@@ -204,7 +204,7 @@ void MasterAnalyzer::reconstructTypes(Context &context) const {
     ir::types::TypeAnalyzer(
         *types, *context.functions(), *context.dataflows(), *context.variables(),
         *context.livenesses(), *context.hooks(), *context.signatures(),
-        context.cancellationToken())
+        *context.image()->platform().architecture(), context.cancellationToken())
     .analyze();
 
     context.setTypes(std::move(types));

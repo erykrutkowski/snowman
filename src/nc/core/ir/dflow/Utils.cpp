@@ -117,6 +117,12 @@ bool isRegisterSave(const Term *write, const MemoryLocation &stackPointer, const
     return false;
 }
 
+bool isCleared(const Term *definition) {
+    if (!definition->isWrite() || !definition->source()) return false;
+    const auto *intrinsic = definition->source()->asIntrinsic();
+    return intrinsic && intrinsic->intrinsicKind() == Intrinsic::CLEARED_BITS;
+}
+
 } // namespace dflow
 } // namespace ir
 } // namespace core

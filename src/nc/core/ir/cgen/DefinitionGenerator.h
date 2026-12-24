@@ -25,6 +25,8 @@
 
 #include <nc/config.h>
 
+#include <QString>
+
 #include <boost/optional.hpp>
 #include <boost/unordered_map.hpp>
 #include <boost/unordered_set.hpp>
@@ -55,6 +57,7 @@ class BasicBlock;
 class CFG;
 class Dominators;
 class Dereference;
+class Helper;
 class Intrinsic;
 class Jump;
 class JumpTarget;
@@ -343,13 +346,37 @@ private:
     std::unique_ptr<likec::Expression> doMakeExpression(const Intrinsic *intrinsic);
 
     /**
+     * Creates high-level expression from the given term.
+     *
+     * \param[in] helper Valid pointer to the term.
+     *
+     * \return Valid pointer to the created high-level expression.
+     */
+    std::unique_ptr<likec::Expression> doMakeExpression(const Helper *helper);
+
+    /**
      * \param[in] name Name of an intrinsic function.
      * \param[in] returnType Valid pointer to a LikeC type.
      *
      * \return Valid pointer to a LikeC call expression calling an intrinsic
      *         with the given name and return type without arguments.
      */
-    std::unique_ptr<likec::CallOperator> makeIntrinsicCall(QLatin1String name, const likec::Type *returnType);
+    std::unique_ptr<likec::CallOperator> makeIntrinsicCall(QString name, const likec::Type *returnType);
+
+    /**
+     * \param term Valid pointer to a term whose bits represent a floating-point number.
+     *
+     * \return Valid pointer to an expression of a floating-point type.
+     */
+    std::unique_ptr<likec::Expression> makeFloatExpression(const Term *term);
+
+    /**
+     * \param term          Valid pointer to a term.
+     * \param expression    Valid pointer to a floating-point expression with the value of the term.
+     *
+     * \return Valid pointer to an expression of the type that the term has.
+     */
+    std::unique_ptr<likec::Expression> makeFloatResult(const Term *term, std::unique_ptr<likec::Expression> expression);
 
     /**
      * Creates an integer constant with given value from given term.

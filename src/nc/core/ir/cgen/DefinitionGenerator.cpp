@@ -748,7 +748,9 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::doMakeStatement(const Sta
                 left->setTerm(low->left());
                 return std::make_unique<likec::ExpressionStatement>(
                     std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ASSIGN,
-                        std::move(left), std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                        std::move(left), std::make_unique<likec::Typecast>(
+                            parent().makeType(parent().types().getType(low->right()))->isFloat() ?
+                                likec::Typecast::REINTERPRET_CAST : likec::Typecast::STATIC_CAST,
                             tree().makeIntegerType(32, true), makeExpression(low->right()))));
             }
 
@@ -1099,6 +1101,9 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
         case Term::BINARY_OPERATOR: {
             return doMakeExpression(term->asBinaryOperator());
         }
+        case Term::HELPER: {
+            return doMakeExpression(term->asHelper());
+        }
         default: {
             unreachable();
             return nullptr;
@@ -1107,13 +1112,32 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
 }
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const UnaryOperator *unary) {
-    std::unique_ptr<likec::Expression> operand(makeExpression(unary->operand()));
+    std::unique_ptr<likec::Expression> operand;
+    switch (unary->operatorKind()) {
+        case UnaryOperator::FLOAT_NEGATE:
+        case UnaryOperator::FLOAT_SQRT:
+        case UnaryOperator::FLOAT_ABS:
+        case UnaryOperator::FLOAT_FLOOR:
+        case UnaryOperator::FLOAT_CEIL:
+        case UnaryOperator::FLOAT_TRUNC:
+        case UnaryOperator::FLOAT_ROUND:
+        case UnaryOperator::FLOAT_IS_NAN:
+        case UnaryOperator::FLOAT_TO_SIGNED:
+        case UnaryOperator::FLOAT_TO_UNSIGNED:
+        case UnaryOperator::FLOAT_CONVERT:
+            operand = makeFloatExpression(unary->operand());
+            break;
+        default:
+            operand = makeExpression(unary->operand());
+            break;
+    }
 
     switch (unary->operatorKind()) {
         case UnaryOperator::FLOAT_VALUE:
             return operand;
         case UnaryOperator::BITS_TO_FLOAT: {
-            if (parent().types().getType(unary)->isInteger()) return operand;
+            if (!parent().makeType(parent().types().getType(unary))->isFloat()) return operand;
+            if (parent().makeType(parent().types().getType(unary->operand()))->isFloat()) return operand;
             auto type = tree().makeFloatType(unary->size());
             const auto &bits = dataflow_.getValue(unary->operand())->abstractValue();
             if (bits.isConcrete()) return std::make_unique<likec::FloatingConstant>(bits.asConcrete(), type);
@@ -1124,6 +1148,8 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
             return call;
         }
         case UnaryOperator::FLOAT_TO_BITS: {
+            if (!parent().makeType(parent().types().getType(unary->operand()))->isFloat()) return operand;
+            if (parent().makeType(parent().types().getType(unary))->isFloat()) return operand;
             if (const auto *literal = operand->as<likec::FloatingConstant>()) {
                 if (literal->bits().size() == unary->size()) {
                     return std::make_unique<likec::IntegerConstant>(literal->bits(),
@@ -1136,7 +1162,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
             return call;
         }
         case UnaryOperator::FLOAT_NEGATE:
-            return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::NEGATION, std::move(operand));
+            return makeFloatResult(unary, std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::NEGATION, std::move(operand)));
         case UnaryOperator::FLOAT_SQRT:
         case UnaryOperator::FLOAT_ABS:
         case UnaryOperator::FLOAT_FLOOR:
@@ -1155,7 +1181,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
             }
             auto call = makeIntrinsicCall(QLatin1String(name), tree().makeFloatType(unary->size()));
             call->addArgument(std::move(operand));
-            return call;
+            return makeFloatResult(unary, std::move(call));
         }
         case UnaryOperator::FLOAT_IS_NAN: {
             auto call = makeIntrinsicCall(QLatin1String("std::isnan"), tree().makeIntegerType(1, true));
@@ -1175,8 +1201,8 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const U
                     unary->operatorKind() == UnaryOperator::FLOAT_FROM_UNSIGNED);
                 operand = std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, input, std::move(operand));
             }
-            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
-                tree().makeFloatType(unary->size()), std::move(operand));
+            return makeFloatResult(unary, std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                tree().makeFloatType(unary->size()), std::move(operand)));
         }
         case UnaryOperator::BIT_REVERSE:
         case UnaryOperator::BYTE_SWAP: {
@@ -1249,17 +1275,18 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
         auto product = binary->left()->asBinaryOperator();
         assert(product && product->operatorKind() == BinaryOperator::FLOAT_MUL);
         auto call = makeIntrinsicCall(QLatin1String("std::fma"), tree().makeFloatType(binary->size()));
-        call->addArgument(makeExpression(product->left()));
-        call->addArgument(makeExpression(product->right()));
-        call->addArgument(makeExpression(binary->right()));
-        return call;
+        call->addArgument(makeFloatExpression(product->left()));
+        call->addArgument(makeFloatExpression(product->right()));
+        call->addArgument(makeFloatExpression(binary->right()));
+        return makeFloatResult(binary, std::move(call));
     }
 
     const types::Type *leftType = parent().types().getType(binary->left());
     const types::Type *rightType = parent().types().getType(binary->right());
 
-    std::unique_ptr<likec::Expression> left(makeExpression(binary->left()));
-    std::unique_ptr<likec::Expression> right(makeExpression(binary->right()));
+    const bool floats = binary->isFloat();
+    std::unique_ptr<likec::Expression> left(floats ? makeFloatExpression(binary->left()) : makeExpression(binary->left()));
+    std::unique_ptr<likec::Expression> right(floats ? makeFloatExpression(binary->right()) : makeExpression(binary->right()));
 
     // An immediate displacement added to a pointer is a byte offset.
     // In a low-based ELF it can also happen to index a printable string.
@@ -1275,13 +1302,13 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
 
     switch (binary->operatorKind()) {
         case BinaryOperator::FLOAT_ADD:
-            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ADD, std::move(left), std::move(right));
+            return makeFloatResult(binary, std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ADD, std::move(left), std::move(right)));
         case BinaryOperator::FLOAT_SUB:
-            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::SUB, std::move(left), std::move(right));
+            return makeFloatResult(binary, std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::SUB, std::move(left), std::move(right)));
         case BinaryOperator::FLOAT_MUL:
-            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::MUL, std::move(left), std::move(right));
+            return makeFloatResult(binary, std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::MUL, std::move(left), std::move(right)));
         case BinaryOperator::FLOAT_DIV:
-            return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::DIV, std::move(left), std::move(right));
+            return makeFloatResult(binary, std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::DIV, std::move(left), std::move(right)));
         case BinaryOperator::FLOAT_EQUAL:
             return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::EQ, std::move(left), std::move(right));
         case BinaryOperator::FLOAT_LESS:
@@ -1458,6 +1485,15 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                                                   tree().makeIntegerType(rightType->size(), true), std::move(right)));
 
         case BinaryOperator::EQUAL: {
+            // Compare the bits of a number, not its value.
+            auto compareBits = [&](std::unique_ptr<likec::Expression> &operand, const types::Type *type) {
+                if (parent().makeType(type)->isFloat()) {
+                    operand = std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                        tree().makeIntegerType(type->size(), true), std::move(operand));
+                }
+            };
+            compareBits(left, leftType);
+            compareBits(right, rightType);
             // C++ promotes byte and halfword sums to int. A machine
             // equality (including the zero flag) observes the wrapped
             // result. For example, 0 - 1 - 255 is zero in eight bits.
@@ -1547,6 +1583,8 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const I
         case Intrinsic::ARM_EXCLUSIVE_FAILED:
             return makeIntrinsicCall(QLatin1String("__exclusive_store_failed"),
                                      tree().makeIntegerType(intrinsic->size(), true));
+        case Intrinsic::CLEARED_BITS:
+            return std::make_unique<likec::IntegerConstant>(0, tree().makeIntegerType(intrinsic->size(), true));
         case Intrinsic::EXCEPTION_OBJECT:
             return makeIntrinsicCall(QLatin1String("__exception_object"),
                 tree().makePointerType(tree().pointerSize(), tree().makeVoidType()));
@@ -1569,10 +1607,43 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const I
     return makeIntrinsicCall(QLatin1String("__intrinsic"), parent().makeType(parent().types().getType(intrinsic)));
 }
 
-std::unique_ptr<likec::CallOperator> DefinitionGenerator::makeIntrinsicCall(QLatin1String name,
-                                                                          const likec::Type *returnType) {
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeFloatExpression(const Term *term) {
+    auto expression = makeExpression(term);
+    if (parent().makeType(parent().types().getType(term))->isFloat() || (term->size() != 32 && term->size() != 64)) {
+        return expression;
+    }
+    // The register or the memory also holds integers. Keep the bits.
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, tree().makeFloatType(term->size()), std::move(expression));
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeFloatResult(const Term *term, std::unique_ptr<likec::Expression> expression) {
+    const auto *type = parent().makeType(parent().types().getType(term));
+    if (type->isFloat() || (term->size() != 32 && term->size() != 64)) return expression;
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, tree().makeIntegerType(term->size(), true), std::move(expression));
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const Helper *helper) {
+    const bool floats = helper->representation() == Helper::FLOATS;
+    auto call = makeIntrinsicCall(QString::fromStdString(helper->name()), floats ?
+        static_cast<const likec::Type *>(tree().makeFloatType(helper->size())) : tree().makeIntegerType(helper->size(), true));
+    foreach (const auto &operand, helper->operands()) {
+        if (const auto *constant = operand->asConstant()) {
+            call->addArgument(std::make_unique<likec::IntegerConstant>(constant->value().value(), tree().makeIntegerType(32, false)));
+        } else if (floats) {
+            call->addArgument(makeFloatExpression(operand.get()));
+        } else if (operand->asHelper()) {
+            call->addArgument(makeExpression(operand.get()));
+        } else {
+            call->addArgument(std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                tree().makeIntegerType(operand->size(), true), makeExpression(operand.get())));
+        }
+    }
+    return floats ? makeFloatResult(helper, std::move(call)) : std::move(call);
+}
+
+std::unique_ptr<likec::CallOperator> DefinitionGenerator::makeIntrinsicCall(QString name, const likec::Type *returnType) {
     return std::make_unique<likec::CallOperator>(std::make_unique<likec::UndeclaredIdentifier>(
-        name, std::make_unique<likec::FunctionPointerType>(parent().tree().pointerSize(), returnType)));
+        std::move(name), std::make_unique<likec::FunctionPointerType>(parent().tree().pointerSize(), returnType)));
 }
 
 namespace {
@@ -1644,10 +1715,11 @@ const Assignment *DefinitionGenerator::zeroExtendingWrite(const Assignment *assi
     }
     const auto *low = location.addr() == 0 ? assignment : other;
     const auto *high = location.addr() == 0 ? other : assignment;
+    const bool cleared = dflow::isCleared(high->left());
     if (dataflow_.getMemoryLocation(low->left()) != MemoryLocation(location.domain(), 0, 32) ||
         dataflow_.getMemoryLocation(high->left()) != MemoryLocation(location.domain(), 32, 32) ||
-        !high->right()->asConstant() || high->right()->asConstant()->value().value() != 0 ||
-        !parent().makeType(parent().types().getType(low->right()))->isInteger()) {
+        (!cleared && (!high->right()->asConstant() || high->right()->asConstant()->value().value() != 0)) ||
+        (!cleared && !parent().makeType(parent().types().getType(low->right()))->isInteger())) {
         return nullptr;
     }
     return low;
@@ -1798,7 +1870,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const
         whole.size() <= 64 && identifier->declaration()->type()->isInteger() &&
         (termLocation.size() == 8 || termLocation.size() == 16 || termLocation.size() == 32)) {
         const auto *type = parent().makeType(parent().types().getType(term));
-        if (type->isInteger()) {
+        if (type->isInteger() || (type->isFloat() && type->size() == 32)) {
             std::unique_ptr<likec::Expression> value = std::move(identifier);
             const auto offset = termLocation.addr() - whole.addr();
             if (offset) {
@@ -1806,6 +1878,10 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const
                     std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
                         tree().makeIntegerType(whole.size(), true), std::move(value)),
                     std::make_unique<likec::IntegerConstant>(offset, tree().makeIntegerType(tree().intSize(), false)));
+            }
+            if (type->isFloat()) {
+                value = std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, tree().makeIntegerType(32, true), std::move(value));
+                return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type, std::move(value));
             }
             return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, type, std::move(value));
         }
@@ -2047,6 +2123,12 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
             auto binary = term->asBinaryOperator();
             return canBeMoved(binary->left(), destination) &&
                    canBeMoved(binary->right(), destination);
+        }
+        case Term::HELPER: {
+            foreach (const auto &operand, term->asHelper()->operands()) {
+                if (!canBeMoved(operand.get(), destination)) return false;
+            }
+            return true;
         }
     }
     unreachable();

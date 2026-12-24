@@ -21,7 +21,7 @@ namespace likec {
  * Useful for representing intrinsic functions.
  */
 class UndeclaredIdentifier: public Expression {
-    QLatin1String name_;
+    QString name_;
     std::unique_ptr<Type> type_;
 
 public:
@@ -29,13 +29,13 @@ public:
      * \param name Name of the identifier.
      * \param type Valid pointer to the type of the identifier.
      */
-    UndeclaredIdentifier(QLatin1String name, std::unique_ptr<Type> type)
+    UndeclaredIdentifier(QString name, std::unique_ptr<Type> type)
         : Expression(Expression::UNDECLARED_IDENTIFIER), name_(std::move(name)), type_(std::move(type)) {}
 
     /**
      * \return Name of the identifier.
      */
-    const QLatin1String &name() const { return name_; }
+    const QString &name() const { return name_; }
 
     /**
      * \return Valid pointer to the type of the identifier.

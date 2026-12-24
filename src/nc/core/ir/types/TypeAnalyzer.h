@@ -30,6 +30,11 @@ namespace nc {
 class CancellationToken;
 
 namespace core {
+
+namespace arch {
+    class Architecture;
+}
+
 namespace ir {
 
 class BinaryOperator;
@@ -70,6 +75,7 @@ class TypeAnalyzer {
     const liveness::Livenesses &livenesses_; ///< Set of terms producing actual high-level code.
     const calling::Hooks &hooks_; ///< Hooks manager.
     const calling::Signatures &signatures_; ///< Signatures of functions.
+    const arch::Architecture &architecture_; ///< Architecture of the program.
     const CancellationToken &canceled_;
 
 public:
@@ -83,15 +89,17 @@ public:
      * \param[in] livenesses Liveness information.
      * \param[in] hooks Hooks manager.
      * \param[in] signatures Signatures of functions.
+     * \param[in] architecture Architecture of the program.
      * \param[in] canceled Cancellation token.
      */
     TypeAnalyzer(Types &types, const Functions &functions, const dflow::Dataflows &dataflows,
         const vars::Variables &variables, const liveness::Livenesses &livenesses,
         const calling::Hooks &hooks, const calling::Signatures &signatures,
-        const CancellationToken &canceled
+        const arch::Architecture &architecture, const CancellationToken &canceled
     ):
         types_(types), functions_(functions), dataflows_(dataflows), variables_(variables),
-        livenesses_(livenesses), hooks_(hooks), signatures_(signatures), canceled_(canceled)
+        livenesses_(livenesses), hooks_(hooks), signatures_(signatures),
+        architecture_(architecture), canceled_(canceled)
     {}
 
     /**
@@ -100,6 +108,17 @@ public:
     void analyze();
 
 private:
+    /**
+     * Recomputes types of all terms until nothing changes.
+     */
+    void propagateTypes();
+
+    /**
+     * Chooses types for values that move between general registers, vector
+     * registers and memory without a hint about the kind of the value.
+     */
+    void settleTransfers();
+
     /**
      * Unites types of terms assigned to each other.
      */

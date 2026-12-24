@@ -815,7 +815,7 @@ bool SignatureAnalyzer::isPossibleArgument(const Call *call, const MemoryLocatio
         hooks_.getCallHook(call)->snapshotStatement()).projected(location);
     foreach (const auto &chunk, definitions.chunks()) {
         foreach (const Term *term, chunk.definitions()) {
-            if (term->isWrite() && intersect(term, chunk.location())) return true;
+            if (term->isWrite() && !dflow::isCleared(term) && intersect(term, chunk.location())) return true;
         }
     }
     return false;
@@ -839,7 +839,7 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedDefines(const Call *call
         // Arguments of an earlier call are not arguments of this one.
         if (!entryValues.isAvailable(call, chunk.location())) continue;
         foreach (const Term *term, chunk.definitions()) {
-            if (term->isWrite() && intersect(term, chunk.location())) {
+            if (term->isWrite() && !dflow::isCleared(term) && intersect(term, chunk.location())) {
                 if (convention && !convention->pushedArguments() &&
                     dflow::isRegisterSave(term, convention->stackPointer(), dataflow)) continue;
                 // A cleanup ignores the type of the exception.
@@ -1101,6 +1101,7 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
                 break;
             }
             foreach (const Term *definition, chunk.definitions()) {
+                if (dflow::isCleared(definition)) continue;
                 if (auto intersection = intersect(definition, chunk.location())) {
                     bool used = false;
                     foreach (const auto &use, uses.getUses(definition)) {
@@ -1206,7 +1207,7 @@ BitSize SignatureAnalyzer::getReturnedSize(const Jump *jump, const MemoryLocatio
         foreach (const auto &chunk, chunks) {
             foreach (const Term *definition, chunk.definitions()) {
                 const auto part = intersect(definition, chunk.location());
-                if (!part) continue;
+                if (!part || dflow::isCleared(definition)) continue;
                 BitSize size = part.endAddr() - reg.addr();
                 const auto *assignment = definition->statement() ? definition->statement()->asAssignment() : nullptr;
                 if (assignment && assignment->left() == definition && definition->size() == reg.size()) {

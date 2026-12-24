@@ -570,6 +570,13 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const ReachingDefinition
                     value->makeNotReturnAddress();
                     break;
                 }
+                case Intrinsic::CLEARED_BITS: {
+                    value->setAbstractValue(SizedValue(term->size(), 0));
+                    value->makeNotStackOffset();
+                    value->makeNotProduct();
+                    value->makeNotReturnAddress();
+                    break;
+                }
                 case Intrinsic::ZERO_STACK_OFFSET: {
                     value->setAbstractValue(AbstractValue(term->size(), -1, -1));
                     value->makeStackOffset(0);
@@ -601,6 +608,27 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const ReachingDefinition
             return computeValue(term->asUnaryOperator(), definitions);
         case Term::BINARY_OPERATOR:
             return computeValue(term->asBinaryOperator(), definitions);
+        case Term::HELPER: {
+            const auto &operands = term->asHelper()->operands();
+            foreach (const auto &operand, operands) {
+                computeValue(operand.get(), definitions);
+            }
+            Value *value = dataflow().getValue(term);
+            value->setAbstractValue(AbstractValue(term->size(), -1, -1));
+            if (term->asHelper()->name() == "std::rotr") {
+                const auto &rotated = dataflow().getValue(operands[0].get())->abstractValue();
+                const auto &count = dataflow().getValue(operands[1].get())->abstractValue();
+                if (count.isConcrete()) {
+                    const auto right = count.asConcrete().value() % term->size();
+                    value->setAbstractValue((rotated.asUnsigned() >> SizedValue(term->size(), right)) |
+                                            (rotated << SizedValue(term->size(), (term->size() - right) % term->size())));
+                }
+            }
+            value->makeNotStackOffset();
+            value->makeNotProduct();
+            value->makeNotReturnAddress();
+            return value;
+        }
         default: {
             log_.warning(tr("%1: Unknown term kind: %2.").arg(Q_FUNC_INFO).arg(term->kind()));
             return dataflow().getValue(term);

@@ -236,6 +236,12 @@ void LivenessAnalyzer::propagateLiveness(const Term *term) {
             makeLive(binary->right());
             break;
         }
+        case Term::HELPER: {
+            foreach (const auto &operand, term->asHelper()->operands()) {
+                makeLive(operand.get());
+            }
+            break;
+        }
         default:
             log_.warning(tr("%1: Unknown term kind: %2.").arg(Q_FUNC_INFO).arg(term->kind()));
             break;

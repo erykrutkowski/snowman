@@ -83,6 +83,14 @@ bool isReturnAddress(const Term *term, const Dataflow &dataflow);
  */
 bool isRegisterSave(const Term *write, const MemoryLocation &stackPointer, const Dataflow &dataflow);
 
+/**
+ * \param[in] definition   Valid pointer to a term.
+ *
+ * \return True if the term is the rest of a register that a write to its lower
+ *         part cleared. The zeroes aren't an argument or a result.
+ */
+bool isCleared(const Term *definition);
+
 } // namespace dflow
 } // namespace ir
 } // namespace core

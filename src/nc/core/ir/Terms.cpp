@@ -27,6 +27,7 @@
 #include <QTextStream>
 
 #include <nc/common/Unreachable.h>
+#include <nc/common/Foreach.h>
 #include <nc/common/make_unique.h>
 
 namespace nc {
@@ -281,6 +282,36 @@ void BinaryOperator::print(QTextStream &out) const {
             break;
     }
     out << ' ' << *right() << ')';
+}
+
+Helper::Helper(std::string name, std::vector<std::unique_ptr<Term>> operands, SmallBitSize size, Representation representation):
+    Term(HELPER, size), name_(std::move(name)), representation_(representation), operands_(std::move(operands))
+{
+    assert(!name_.empty());
+}
+
+std::unique_ptr<Term> Helper::doClone() const {
+    std::vector<std::unique_ptr<Term>> operands;
+    foreach (const auto &operand, operands_) {
+        operands.push_back(operand->clone());
+    }
+    return std::make_unique<Helper>(name_, std::move(operands), size(), representation_);
+}
+
+void Helper::doCallOnChildren(const std::function<void(Term *)> &fun) {
+    foreach (const auto &operand, operands_) {
+        fun(operand.get());
+    }
+}
+
+void Helper::print(QTextStream &out) const {
+    out << name_.c_str() << '(';
+    const char *separator = "";
+    foreach (const auto &operand, operands_) {
+        out << separator << *operand;
+        separator = ", ";
+    }
+    out << ')';
 }
 
 } // namespace ir

@@ -254,6 +254,15 @@ void expand(InspectorItem *item, const core::ir::Term *term, const core::Context
             item->addChild(tr("right"), binary->right());
             break;
         }
+        case core::ir::Term::HELPER: {
+            auto *helper = term->asHelper();
+            item->addComment(tr("Helper Function"));
+            item->addChild(tr("name = %1").arg(QString::fromStdString(helper->name())));
+            foreach (const auto &operand, helper->operands()) {
+                item->addChild(tr("operand"), static_cast<const core::ir::Term *>(operand.get()));
+            }
+            break;
+        }
         default: {
             item->addChild(tr("kind = %1").arg(term->kind()));
             break;

@@ -43,6 +43,7 @@ namespace ir {
 
 class Constant;
 class Intrinsic;
+class Helper;
 class BinaryOperator;
 class Dereference;
 class MemoryLocationAccess;
@@ -67,6 +68,7 @@ public:
         DEREFERENCE, ///< Dereference.
         UNARY_OPERATOR, ///< Unary operator.
         BINARY_OPERATOR, ///< Binary operator.
+        HELPER, ///< Value computed by a named function without side effects.
     };
 
     /**
@@ -179,6 +181,11 @@ public:
     inline const UnaryOperator *asUnaryOperator() const;
     inline const BinaryOperator *asBinaryOperator() const;
 
+    /**
+     * \return Pointer to this term cast to Helper. Can be nullptr.
+     */
+    inline const Helper *asHelper() const;
+
 protected:
     /**
      * \return Valid pointer to the clone of this term.
@@ -224,5 +231,6 @@ NC_REGISTER_TERM_CLASS(nc::core::ir::MemoryLocationAccess, nc::core::ir::Term::M
 NC_REGISTER_TERM_CLASS(nc::core::ir::Dereference,          nc::core::ir::Term::DEREFERENCE)
 NC_REGISTER_TERM_CLASS(nc::core::ir::UnaryOperator,        nc::core::ir::Term::UNARY_OPERATOR)
 NC_REGISTER_TERM_CLASS(nc::core::ir::BinaryOperator,       nc::core::ir::Term::BINARY_OPERATOR)
+NC_REGISTER_TERM_CLASS(nc::core::ir::Helper,               nc::core::ir::Term::HELPER)
 
 /* vim:set et sts=4 sw=4: */
