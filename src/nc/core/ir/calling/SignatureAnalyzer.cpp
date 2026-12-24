@@ -615,13 +615,17 @@ std::vector<std::pair<MemoryLocation, bool>> SignatureAnalyzer::getUndefinedUses
     const auto &uses = *function2uses_.at(function);
     auto isAllocation = [&](const Term *read) {
         // PUSH with an arbitrary register is the shortest way to allocate
-        // stack space. A parameter would be read back.
+        // stack space, and POP to free it. A parameter would be used again.
         const auto *assignment = read->statement()->asAssignment();
         if (!assignment || convention->pushedArguments()) return false;
         if (!dflow::isRegisterSave(assignment->left(), convention->stackPointer(), dataflow)) return false;
         const auto &slotUses = uses.getUses(assignment->left());
         return std::none_of(slotUses.begin(), slotUses.end(),
-            [](const dflow::Uses::Use &use) { return use.term()->isRead(); });
+            [&](const dflow::Uses::Use &use) {
+                const auto *load = use.term()->statement()->asAssignment();
+                const bool dead = load && load->right() == use.term() && uses.getUses(load->left()).empty();
+                return use.term()->isRead() && !dead;
+            });
     };
     foreach (const auto &read, entryValues.reads()) {
         const auto isSaved = [&](const MemoryLocation &reg) { return reg.covers(read.second); };
