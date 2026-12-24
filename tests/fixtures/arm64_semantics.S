@@ -383,4 +383,43 @@ caller lower_word, split_pair, "add x0, x0, #1"
 caller pass_pair, split_pair
 caller upper_of_passed, pass_pair, "mvn x0, x1"
 
+// LLVM moves repeated code out of functions at -Oz. It ignores the calling
+// convention and works on the registers and the frame of its callers.
+.macro moved name, first, second
+.type \name, %function
+\name:
+    \first
+    \second
+    ret
+.size \name, .-\name
+.endm
+moved moved_sum, "add x9, x9, x10, lsl #2", "eor x19, x19, x9"
+moved moved_alloc, "sub sp, sp, #32", "stp x0, x1, [sp, #8]"
+moved moved_free, "ldr x11, [sp, #16]", "add sp, sp, #32"
+
+begin outlined
+    stp x19, x30, [sp, #-16]!
+    mov x9, x0
+    mov x10, x1
+    mov x19, x2
+    bl moved_sum
+    bl moved_alloc
+    bl moved_free
+    eor x0, x19, x9, ror #3
+    add x0, x0, x11, lsl #1
+    ldp x19, x30, [sp], #16
+end outlined
+
+// GCC keeps arguments in place if it knows that the callee ignores them.
+begin simple_leaf
+    add x0, x0, x0, lsl #1
+end simple_leaf
+begin surviving
+    stp x29, x30, [sp, #-16]!
+    bl simple_leaf
+    eor x0, x0, x3, lsl #2
+    sub x0, x0, x1
+    ldp x29, x30, [sp], #16
+end surviving
+
 .section .note.GNU-stack,"",%progbits

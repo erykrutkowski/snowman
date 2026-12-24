@@ -17,6 +17,31 @@ LAYOUTS = {
 }
 
 
+def signatures(nocode, tools, directory, mode, flags):
+    a64 = mode == "aarch64"
+    for level in ("-O0", "-O2", "-Oz"):
+        root = directory / ("signatures" + level)
+        root.mkdir(parents=True, exist_ok=True)
+        obj = root / "signatures.o"
+        command(tools / "clang", *flags, level, "-fPIC", "-ffreestanding", "-c", FIXTURES / "android_signatures.c", "-o", obj)
+        for kind, options in (("normal", []), ("stripped", ["--strip-all"])):
+            image = root / (kind + ".so")
+            command(tools / "ld.lld", "-shared", "--unresolved-symbols=ignore-all", *options, obj, "-o", image)
+            text = run(nocode, image)
+            image.with_suffix(".cpp").write_text(text, encoding="utf-8")
+            found = {name: body(text, name)[0].split(", ") for name in
+                     ("ints", "words", "last", "four", "log2", "log3", "log5", "log7")}
+            for name, count in (("ints", 8), ("words", 8), ("last", 8), ("four", 4)):
+                assert "..." not in found[name], (mode, level, kind, name, found[name])
+                if level == "-O0":
+                    assert len(found[name]) == count, (mode, level, kind, name, found[name])
+            for count in (2, 3, 5, 7):
+                parameters = found[f"log{count}"]
+                # ARM32 passes further arguments like any others, on the stack.
+                variadic = a64 or count < 4
+                assert parameters[count:] == ["..."] * variadic, (mode, level, kind, count, parameters)
+
+
 def body(text, name):
     match = re.search(rf"^[^\n;=]*\b{name}\(([^\n]*)\) \{{\n(.*?)^\}}", text, re.M | re.S)
     assert match, (name, text)
@@ -100,3 +125,4 @@ if __name__ == "__main__":
         modes["aarch64"] = ["--target=aarch64-linux-android24", "-mllvm", "-aarch64-min-jump-table-entries=4"]
     for mode, flags in modes.items():
         check(cli, Path(compiler), Path(out).resolve() / mode, mode, flags)
+        signatures(cli, Path(compiler), Path(out).resolve() / mode, mode, flags)

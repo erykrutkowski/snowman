@@ -540,3 +540,15 @@ caller pass_pair, split_pair
 caller upper_of_passed, pass_pair, "mvn r0, r1"
 caller third_word, split_four, "mov r0, r2"
 caller last_words, split_four, "add r0, r3, r2, lsl #1"
+
+/* GCC keeps arguments in place if it knows that the callee ignores them. */
+begin simple_leaf
+    add r0, r0, r0, lsl #1
+end simple_leaf
+begin surviving
+    push {r4, lr}
+    bl simple_leaf
+    eor r0, r0, r3, lsl #2
+    sub r0, r0, r1
+    pop {r4, pc}
+.size surviving, .-surviving
