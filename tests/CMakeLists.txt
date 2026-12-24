@@ -86,6 +86,10 @@ if(NC_ENABLE_ARM64 AND Python3_EXECUTABLE)
         add_test(NAME arm64-corpus COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm64_corpus.py"
             $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm64"
             $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+        # The first seeds are arbitrary, the others found mistakes.
+        add_test(NAME arm64-random COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/random_programs.py"
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/random"
+            --seeds=20-29,38,319,602,642,692,706,863,962,1029 $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
     endif()
 endif()
 
