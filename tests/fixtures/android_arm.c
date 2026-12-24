@@ -21,13 +21,13 @@ U32 read_word(const U32 *base, U32 i) { return base[i]; }
 void store_half(unsigned short *base, int i, U32 v) { base[i] = v; }
 
 /* A callee can change a local variable and any other memory. */
-__attribute__((noinline, visibility("hidden"))) void advance(U32 *p, U32 step) { *p += step; }
+__attribute__((noinline, visibility("hidden"))) void advance(U32 *p, U32 step) { *p ^= step; }
 U32 escaped(U32 x, U32 y) {
     U32 v = x, first;
     advance(&v, y);
     first = v;
     advance(&v, 3);
-    return v * 10 + first;
+    return v ^ first << 4;
 }
 U32 initialized(U32 x) {
     U32 v = 5;
@@ -37,7 +37,7 @@ U32 initialized(U32 x) {
 U32 reload(U32 *p, U32 x) {
     U32 before = *p;
     advance(p, x);
-    return before * 7 + *p;
+    return before << 3 ^ *p;
 }
 
 #if defined(__aarch64__) || defined(TEST_A64)

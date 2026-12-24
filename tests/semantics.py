@@ -128,13 +128,14 @@ def check(cli, tools, cxx, root, mode, qemu, ubsan, update):
         text = re.sub(r'__asm__\("[^"]*"\);', ";", text)
         if not a64:
             # Addresses have 32 bits in the output and more on the host.
-            text = text.replace("reinterpret_cast<int32_t>(", "reinterpret_cast<intptr_t>(")
+            text = re.sub(r"reinterpret_cast<(u?int)32_t>\(", r"reinterpret_cast<\1ptr_t>(", text)
         (host / (kind + ".cpp")).write_text(text, encoding="utf-8")
         body = [PRELUDE, "namespace recovered {", f'#include "{kind}.cpp"', "}"]
         body += [adapter(name, text, a64) for name in functions]
         body += ["static const Entry ENTRIES[] = {", *[f'    {{"{name}", call_{name}}},' for name in functions], "};"]
         (host / "entries.inc").write_text("\n".join(body) + "\n", encoding="utf-8")
-        options = ["-fsanitize=undefined", "-fno-sanitize-recover=all"] if ubsan else []
+        # The processors can load and store words at any address.
+        options = ["-fsanitize=undefined", "-fno-sanitize=alignment", "-fno-sanitize-recover=all"] if ubsan else []
         # Registers wrap around. Recovered signed variables do too.
         command(cxx, "-std=c++20", "-O1", "-w", "-fwrapv", *defines, *options, "-iquote", host,
                 FIXTURES / "semantics.cpp", "-o", host / kind)

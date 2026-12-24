@@ -583,6 +583,17 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
                         narrowUnsigned(product->right());
                     }
                 }
+                // Registers wrap around, but signed arithmetic must not
+                // overflow. Convert the operands instead of the result.
+                if (typeCalculator_.getType(binary->left().get())->isInteger()) {
+                    auto convert = [&](std::unique_ptr<Expression> &operand) {
+                        operand = simplify(std::make_unique<Typecast>(Typecast::STATIC_CAST, target, std::move(operand)));
+                    };
+                    const bool constant = binary->left()->is<IntegerConstant>();
+                    if (!constant) convert(binary->left());
+                    if (constant || binary->right()->is<BinaryOperator>()) convert(binary->right());
+                    return std::move(node->operand());
+                }
             }
         } else if (auto unary = node->operand()->as<UnaryOperator>()) {
             if (unary->operatorKind() == UnaryOperator::NEGATION) narrowUnsigned(unary->operand());
