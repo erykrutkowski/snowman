@@ -574,7 +574,102 @@ void IRGenerator::propagateNoReturn() {
     } while (changed);
 }
 
+void IRGenerator::computeReturnRegisters() {
+    const auto *architecture = image_->platform().architecture();
+    if (!architecture->name().startsWith(QLatin1String("arm"))) return;
+
+    auto isRegister = [&](const ir::Term *term, const char *name) {
+        const auto *access = term->asMemoryLocationAccess();
+        const auto *reg = access ? architecture->registers()->getRegister(access->memoryLocation()) : nullptr;
+        return reg && reg->lowercaseName() == QLatin1String(name);
+    };
+    foreach (const auto *basicBlock, program_->basicBlocks()) {
+        foreach (const auto *statement, basicBlock->statements()) {
+            const auto *assignment = statement->asAssignment();
+            const auto *left = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+            if (!left || nc::contains(returnRegisters_, left->memoryLocation())) continue;
+
+            const auto *source = assignment->right();
+            if (const auto *dereference = source->asDereference()) {
+                source = dereference->address();
+                if (const auto *sum = source->asBinaryOperator()) source = sum->left();
+                if (isRegister(source, "sp")) returnRegisters_.push_back(left->memoryLocation());
+            } else if (isRegister(source, "lr")) {
+                returnRegisters_.push_back(left->memoryLocation());
+            }
+        }
+    }
+}
+
+bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock) const {
+    const auto *architecture = image_->platform().architecture();
+    const bool a64 = architecture->name() == QLatin1String("aarch64");
+    if (!a64 && !architecture->name().startsWith(QLatin1String("arm"))) return false;
+
+    const auto *jump = basicBlock->getJump();
+    const auto &target = jump->thenTarget();
+    if (!jump->instruction() || !target.address() || target.basicBlock() || target.table() ||
+        nc::contains(relativeJumps_, jump)) return false;
+
+    auto getName = [&](const ir::Term *term) {
+        const auto *access = term->asMemoryLocationAccess();
+        const auto *reg = access ? architecture->registers()->getRegister(access->memoryLocation()) : nullptr;
+        return reg ? reg->lowercaseName() : QString();
+    };
+
+    // Follow copies of the address back to the load of the pointer.
+    const auto &statements = basicBlock->statements();
+    auto position = statements.get_iterator(static_cast<const ir::Statement *>(jump));
+    const auto *term = target.address();
+    for (int depth = 0; depth < 8; ++depth) {
+        if (const auto *access = term->asMemoryLocationAccess()) {
+            // BR never returns by convention. BX can use any register.
+            if (QStringList({"lr", "pc", "x30"}).contains(getName(term))) return false;
+            const ir::Term *source = nullptr;
+            while (position != statements.begin()) {
+                const auto *assignment = (*--position)->asAssignment();
+                const auto *left = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+                if (left && left->memoryLocation().overlaps(access->memoryLocation())) {
+                    if (left->memoryLocation() != access->memoryLocation()) return false;
+                    source = assignment->right();
+                    break;
+                }
+            }
+            if (!source) {
+                return std::none_of(returnRegisters_.begin(), returnRegisters_.end(),
+                    [&](const ir::MemoryLocation &reg) { return reg.overlaps(access->memoryLocation()); });
+            }
+            term = source;
+        } else if (const auto *dereference = term->asDereference()) {
+            const auto *address = dereference->address();
+            if (const auto *sum = address->asBinaryOperator()) {
+                if (sum->operatorKind() != ir::BinaryOperator::ADD || !sum->right()->asConstant()) return false;
+                address = sum->left();
+            }
+            return address->asMemoryLocationAccess() && !QStringList({"sp", "pc"}).contains(getName(address));
+        } else if (const auto *binary = term->asBinaryOperator()) {
+            const auto isZero = [](const ir::Term *operand) {
+                return operand->asConstant() && operand->asConstant()->value().value() == 0;
+            };
+            if (binary->operatorKind() == ir::BinaryOperator::AND && binary->right()->asConstant()) {
+                term = binary->left(); // Bit 0 selects the instruction set.
+            } else if (binary->operatorKind() == ir::BinaryOperator::OR && isZero(binary->left())) {
+                term = binary->right(); // A64 encodes MOV this way.
+            } else if (binary->operatorKind() == ir::BinaryOperator::OR && isZero(binary->right())) {
+                term = binary->left();
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
 void IRGenerator::makeTailCalls() {
+    computeReturnRegisters();
+
     std::vector<ByteAddr> entries;
     foreach (auto basicBlock, program_->basicBlocks()) {
         if (basicBlock->address() && program_->isFunctionEntry(*basicBlock->address())) {
@@ -630,6 +725,18 @@ void IRGenerator::makeTailCalls() {
             if (auto address = getCallee(jump, jump->thenTarget().basicBlock())) {
                 auto removed = basicBlock->statements().pop_back();
                 addCall(basicBlock, removed->asJump(), *address);
+            } else if (isIndirectTailCall(basicBlock)) {
+                auto removed = basicBlock->statements().pop_back();
+                const auto *address = removed->asJump()->thenTarget().address();
+                std::unique_ptr<ir::Statement> statements[] = {
+                    std::make_unique<ir::Call>(address->clone()),
+                    std::make_unique<ir::Jump>(ir::JumpTarget(
+                        std::make_unique<ir::Intrinsic>(ir::Intrinsic::RETURN_ADDRESS, address->size())))
+                };
+                for (auto &statement : statements) {
+                    statement->setInstruction(removed->instruction());
+                    basicBlock->pushBack(std::move(statement));
+                }
             }
         } else {
             for (auto target : {&jump->thenTarget(), &jump->elseTarget()}) {

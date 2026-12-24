@@ -36,6 +36,8 @@
 #include <nc/common/LogToken.h>
 #include <nc/common/Types.h>
 
+#include <nc/core/ir/MemoryLocation.h>
+
 namespace nc {
 namespace core {
 
@@ -77,6 +79,7 @@ class IRGenerator {
     const LogToken &log_; ///< Log token.
     std::unique_ptr<arch::Disassembler> disassembler_; ///< Disassembler.
     std::vector<ir::Jump *> relativeJumps_; ///< Jumps that seem to use a table of offsets.
+    std::vector<ir::MemoryLocation> returnRegisters_; ///< Registers that can contain a return address.
     std::vector<std::pair<ir::Call *, ByteAddr>> directCalls_; ///< Calls of known functions.
     boost::unordered_map<ByteAddr, ByteAddr> thunks_; ///< Thunks of the linker and the functions that they jump to.
     boost::unordered_map<const arch::Instruction *, ByteAddr> instruction2callee_; ///< Functions called by instructions.
@@ -156,6 +159,21 @@ private:
      * Otherwise, the code of the callee would become a part of the caller.
      */
     void makeTailCalls();
+
+    /**
+     * \param basicBlock Valid pointer to a basic block that ends with an
+     *                   unconditional jump to an unknown address.
+     *
+     * \return True if the jump goes to another function through a pointer,
+     *         i.e. it is neither a return nor a jump through a table.
+     */
+    bool isIndirectTailCall(const ir::BasicBlock *basicBlock) const;
+
+    /**
+     * Finds registers that can contain a return address on ARM32: those that
+     * the program sets from LR or from the stack.
+     */
+    void computeReturnRegisters();
 
     /**
      * Finds functions that never return, because each path through them ends

@@ -61,6 +61,12 @@ def check(nocode, tools, directory, mode, flags):
         _, tail = body(text, "local_tail")
         assert re.search(r"\blocal_target\(\w+, ", tail) and "return;" not in tail, (mode, layout, tail)
 
+        # So is a jump through a function pointer.
+        _, dispatch = body(text, "dispatch")
+        assert "goto" not in dispatch and re.search(r"\([rx]0, [^;]* \+ 7\)+;", dispatch), (mode, layout, dispatch)
+        _, apply = body(text, "apply")
+        assert "goto" not in apply and re.search(r"\((?:\w+<\w+>\()*[rwx][01]", apply), (mode, layout, apply)
+
         # All cases of the table belong to the function.
         _, choose = body(text, "choose")
         cases = re.findall(r"^    case \d+:", choose, re.M)

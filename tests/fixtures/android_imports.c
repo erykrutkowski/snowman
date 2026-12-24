@@ -82,3 +82,15 @@ long long sizes(unsigned long long *p, unsigned long long v) {
     *(volatile unsigned char *)p = 7;
     return *(volatile unsigned short *)p;
 }
+
+/* A branch to a function pointer is a call as well. */
+struct ops {
+    int (*first)(struct ops *, int);
+    int (*second)(struct ops *, int);
+};
+int dispatch(struct ops *ops, int x) {
+    return ops->second(ops, x + 7);
+}
+int apply(int (*function)(int), int x) {
+    return function(x);
+}
