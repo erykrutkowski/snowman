@@ -31,6 +31,52 @@ const char *Instruction::entryMarker() const {
     }
 }
 
+bool Instruction::isAuthenticatedBranch() const {
+    const auto word = encoding();
+    return word == 0xd65f0bff || word == 0xd65f0fff ||                                    // RETAA, RETAB
+           (word & 0xffdff81f) == 0xd61f081f ||                                           // BRAAZ, BLRAAZ, ...
+           (word & 0xffdff800) == 0xd71f0800;                                             // BRAA, BLRAA, ...
+}
+
+bool Instruction::isAtomic() const {
+    const auto word = encoding();
+    return ((word & 0x3f208c00) == 0x38200000 && ((word >> 12) & 7) < 4) || // LDADD, LDCLR, LDEOR, LDSET
+           (word & 0x3f20fc00) == 0x38208000 ||                             // SWP
+           (word & 0x3ffffc00) == 0x38bfc000 ||                             // LDAPR
+           (word & 0x3fa07c00) == 0x08a07c00;                               // CAS
+}
+
+// Assembler spelling for the additions the bundled disassembler lacks.
+static QString extensionToString(std::uint32_t word) {
+    auto reg = [](unsigned index, bool wide, bool stack = false) -> QString {
+        if (index == 31) return stack ? "sp" : wide ? "xzr" : "wzr";
+        return QString(wide ? "x" : "w") + QString::number(index);
+    };
+    const unsigned rd = word & 31, rn = (word >> 5) & 31, rm = (word >> 16) & 31;
+    if ((word & 0xfe000000) == 0xd6000000) {
+        const char key = word & 0x400 ? 'b' : 'a';
+        if ((word & 0xffffdfff & 0xfffffbff) == 0xd65f0bff) return QString("reta%1").arg(key);
+        const char *name = word & 0x200000 ? "blra" : "bra";
+        if (!(word & 0x01000000)) return QString("%1%2z %3").arg(name).arg(key).arg(reg(rn, true));
+        return QString("%1%2 %3, %4").arg(name).arg(key).arg(reg(rn, true), reg(rd, true, true));
+    }
+    const unsigned size = word >> 30;
+    const bool wide = size == 3;
+    const QString address = "[" + reg(rn, true, true) + "]";
+    const QString suffix = size == 0 ? "b" : size == 1 ? "h" : "";
+    if ((word & 0x3ffffc00) == 0x38bfc000) return "ldapr" + suffix + " " + reg(rd, wide) + ", " + address;
+    QString name, order;
+    if (word & 0x10000000) {
+        static const char *const names[] = {"ldadd", "ldclr", "ldeor", "ldset"};
+        name = word & 0x8000 ? "swp" : names[(word >> 12) & 3];
+        order = QString(word & 0x800000 ? "a" : "") + (word & 0x400000 ? "l" : "");
+    } else {
+        name = "cas";
+        order = QString(word & 0x400000 ? "a" : "") + (word & 0x8000 ? "l" : "");
+    }
+    return name + order + suffix + " " + reg(rm, wide) + ", " + reg(rd, wide) + ", " + address;
+}
+
 void Instruction::print(QTextStream &out) const {
     if (const char *marker = entryMarker()) {
         out << marker;
@@ -46,6 +92,8 @@ void Instruction::print(QTextStream &out) const {
                    (index == 31 ? QString("zr") : QString::number(index));
         };
         out << "ctz " << name(encoding() & 31) << ", " << name((encoding() >> 5) & 31);
+    } else if (isAuthenticatedBranch() || isAtomic()) {
+        out << extensionToString(encoding());
     } else {
         out << QString(".inst 0x%1").arg(encoding(), 8, 16, QChar('0'));
     }

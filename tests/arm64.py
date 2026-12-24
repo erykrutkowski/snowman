@@ -123,18 +123,18 @@ def check(nocode, path):
         write(0x9e670000, op, 0x9e660000, RET)
         output = run(nocode, path)
         assert result in output and "__asm__" not in output and ">> 64" not in output, output
-    # Packed ADD and SSHR operate on multiple lanes. Keep them explicit.
+    # Packed ADD of 64-bit lanes works on the two halves. Keep SSHR explicit.
     write(0x4ee08400, 0x4f400400, 0x0f3f0400, RET)
-    assert run(nocode, path).count("__asm__") == 3
+    assert run(nocode, path).count("__asm__") == 2
     write(0xdac01800, RET)
     assert "ctz x0, x0" in run(nocode, "--print-instructions", path)
     assert "std::countr_zero(x0)" in run(nocode, path)
     write(0xfc627800, RET)  # LDR D0, [X0, X2, LSL #3]
     output = run(nocode, path)
     assert "double " in output and "__asm__" not in output, output
-    write(0xf8a16800, 0x3dc00020, 0x4e21d400, RET)  # PRFM, LDR Q and packed FADD stay opaque.
+    write(0xf8a16800, 0x3dc00020, 0x4e21d400, RET)  # PRFM, and packed FADD stay opaque. LDR Q copies two halves.
     output = run(nocode, path)
-    assert "prfm " in output and "ldr q0," in output and "fadd v0.4s," in output, output
+    assert "prfm " in output and "ldr q0," not in output and "fadd v0.4s," in output, output
     # Fixed-point, packed and different rounding modes cannot reuse FCVTZS.
     write(0x1e18e000, 0x0ea1b800, 0x1e200000, 0x9e610000, 0x1e244000, 0x1e67c000, RET)
     output = run(nocode, path)

@@ -57,6 +57,18 @@ if(NC_TEST_LLVM_DIR AND Python3_EXECUTABLE)
         add_test(NAME arm-numeric COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm_numeric.py"
             $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-numeric"
             $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+        # The checksums from QEMU are a part of the fixtures. With QEMU itself
+        # the test also proves that they are still right.
+        find_program(NC_TEST_QEMU_ARM qemu-arm)
+        find_program(NC_TEST_QEMU_AARCH64 qemu-aarch64)
+        set(qemu_option)
+        if(NC_TEST_QEMU_ARM AND NC_TEST_QEMU_AARCH64)
+            get_filename_component(qemu_dir "${NC_TEST_QEMU_ARM}" DIRECTORY)
+            set(qemu_option "--qemu=${qemu_dir}")
+        endif()
+        add_test(NAME arm-semantics COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/semantics.py"
+            $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-semantics"
+            ${qemu_option} $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
     endif()
 endif()
 
