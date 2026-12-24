@@ -803,6 +803,15 @@ void TreePrinter::doPrint(const Block *node) {
         }
     }
 
+    // A label needs a statement after it.
+    if (!node->statements().empty()) {
+        const auto kind = node->statements().back()->statementKind();
+        if (kind == Statement::CASE_LABEL || kind == Statement::DEFAULT_LABEL || kind == Statement::LABEL_STATEMENT) {
+            printIndent();
+            out_ << ";\n";
+        }
+    }
+
     indentLess();
     printIndent();
     out_ << "}";
