@@ -36,6 +36,7 @@
 #include <nc/core/ir/Functions.h>
 #include <nc/core/ir/FunctionsGenerator.h>
 #include <nc/core/ir/Program.h>
+#include <nc/core/ir/calling/Convention.h>
 #include <nc/core/ir/calling/Conventions.h>
 #include <nc/core/ir/calling/Hooks.h>
 #include <nc/core/ir/calling/SignatureAnalyzer.h>
@@ -126,8 +127,18 @@ void MasterAnalyzer::dataflowAnalysis(Context &context, ir::Function *function) 
 
     context.hooks()->instrument(function, dataflow.get());
 
-    ir::dflow::DataflowAnalyzer(*dataflow, context.image()->platform().architecture(), context.cancellationToken(),
-                                context.logToken(), context.image().get()).analyze(ir::CFG(function->basicBlocks()));
+    ir::dflow::DataflowAnalyzer analyzer(*dataflow, context.image()->platform().architecture(), context.cancellationToken(),
+                                         context.logToken(), context.image().get());
+    if (function->entry() && !(context.signatures() && context.signatures()->getSignature(function))) {
+        if (const auto *convention = context.hooks()->getConvention(ir::calling::getCalleeId(function))) {
+            std::vector<ir::MemoryLocation> arguments;
+            foreach (const auto &group, convention->argumentGroups()) {
+                arguments.insert(arguments.end(), group.begin(), group.end());
+            }
+            analyzer.setEntryLocations(function->entry(), std::move(arguments));
+        }
+    }
+    analyzer.analyze(ir::CFG(function->basicBlocks()));
 
     context.dataflows()->emplace(function, std::move(dataflow));
 }

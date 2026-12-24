@@ -31,6 +31,10 @@
 #include <nc/common/LogToken.h>
 
 #include <cassert>
+#include <cstdint>
+#include <vector>
+
+#include <nc/core/ir/MemoryLocation.h>
 
 namespace nc {
 
@@ -38,6 +42,7 @@ namespace core {
 
 namespace arch {
     class Architecture;
+    class Register;
 }
 
 namespace image {
@@ -46,8 +51,8 @@ namespace image {
 
 namespace ir {
 
+class BasicBlock;
 class CFG;
-class MemoryLocation;
 class Statement;
 class Term;
 class UnaryOperator;
@@ -72,6 +77,21 @@ class DataflowAnalyzer {
     const LogToken &log_;
     const image::Image *image_; ///< Image to read constant memory from. Can be nullptr.
 
+    /** Basic block where the caller's values are available. Can be nullptr. */
+    const BasicBlock *entry_;
+    std::vector<MemoryLocation> entryLocations_; ///< Registers that can contain a value given by the caller.
+    std::uint64_t entryValues_; ///< Bit mask of the registers that can still contain this value.
+
+    /** How to change an abstract value that keeps getting new unknown bits. */
+    enum class Widening {
+        NONE,    ///< Add only the new bits.
+        PARTIAL, ///< Forget the changing part.
+        FULL     ///< Forget everything above the first new bit.
+    };
+
+    Widening widening_; ///< Current widening mode.
+    bool valuesChanged_; ///< Whether an abstract value changed in the current iteration.
+
 public:
     /**
      * Constructor.
@@ -84,7 +104,8 @@ public:
      */
     DataflowAnalyzer(Dataflow &dataflow, const arch::Architecture *architecture,
         const CancellationToken &canceled, const LogToken &log, const image::Image *image = nullptr):
-        dataflow_(dataflow), architecture_(architecture), canceled_(canceled), log_(log), image_(image)
+        dataflow_(dataflow), architecture_(architecture), canceled_(canceled), log_(log), image_(image),
+        entry_(nullptr), entryValues_(0), widening_(Widening::NONE), valuesChanged_(false)
     {
         assert(architecture != nullptr);
     }
@@ -100,12 +121,51 @@ public:
     const arch::Architecture *architecture() const { return architecture_; }
 
     /**
+     * Sets the registers that can contain arguments, as long as the signature
+     * of the function is not known. Such a register does not have a constant
+     * value, even if all the definitions found in the function are constant.
+     *
+     * \param entry     Valid pointer to the entry basic block of the function.
+     * \param locations Memory locations of the registers.
+     */
+    void setEntryLocations(const BasicBlock *entry, std::vector<MemoryLocation> locations) {
+        entry_ = entry;
+        entryLocations_ = std::move(locations);
+        if (entryLocations_.size() > 64) entryLocations_.resize(64);
+    }
+
+    /**
      * Performs joint reaching definitions and constant propagation/folding
      * analysis on the given control flow graph.
      *
      * \param[in] cfg Control flow graph to run dataflow analysis on.
      */
     void analyze(const CFG &cfg);
+
+private:
+    /**
+     * Runs the abstract interpretation loop on the given control flow graph
+     * until reaching a fixpoint.
+     *
+     * \param[in] cfg Control flow graph to run dataflow analysis on.
+     */
+    void interpret(const CFG &cfg);
+
+    /**
+     * Finds the parts of the stack frame that are accessed through an address
+     * computed at run time, e.g. arrays indexed by a variable.
+     *
+     * \return True if new parts have been found. The dataflow must be recomputed then.
+     */
+    bool findFrameObjects();
+
+    /**
+     * \return Pointer to the stack pointer register, if the architecture is a flavor
+     *         of ARM, nullptr otherwise.
+     */
+    const arch::Register *getArmStackPointer() const;
+
+public:
 
     /**
      * Executes a statement.
@@ -231,6 +291,15 @@ private:
      * \param definitions       Reaching definitions.
      */
     void handleKill(const MemoryLocation &memoryLocation, ReachingDefinitions &definitions);
+
+    /**
+     * Sets the abstract value of a term that reads a memory location.
+     * Makes sure that the values converge in a loop.
+     *
+     * \param value    Valid pointer to the dataflow value of the term.
+     * \param newValue Abstract value merged from the current definitions.
+     */
+    void updateAbstractValue(Value *value, const AbstractValue &newValue);
 };
 
 } // namespace dflow

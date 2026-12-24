@@ -27,6 +27,7 @@
 #include <climits>
 
 #include <boost/unordered_map.hpp>
+#include <boost/unordered_set.hpp>
 
 #include <nc/common/CancellationToken.h>
 #include <nc/common/Foreach.h>
@@ -71,6 +72,43 @@ void remove_if(Map &map, Pred pred) {
 } // anonymous namespace
 
 void DataflowAnalyzer::analyze(const CFG &cfg) {
+    dataflow().frameObjects().clear();
+
+    // Each pass makes the objects larger. Normally, the second pass
+    // confirms the result of the first one.
+    for (int npasses = 0; npasses < 8; ++npasses) {
+        interpret(cfg);
+        if (!findFrameObjects()) break;
+
+        // Values and definitions depend on the variables that are tracked.
+        dataflow().term2value().clear();
+        dataflow().term2location().clear();
+        dataflow().term2definitions().clear();
+        dataflow().escapes().clear();
+    }
+    if (dataflow().term2value().empty()) interpret(cfg);
+
+    /*
+     * Find local variables that are used directly as well.
+     */
+    dataflow().sharedVariables().clear();
+    if (!dataflow().escapes().empty()) {
+        std::set<ByteSize> offsets;
+        foreach (const auto &termAndEscape, dataflow().escapes()) {
+            offsets.insert(termAndEscape.second.offset);
+        }
+        foreach (const auto &termAndLocation, dataflow().term2location()) {
+            const auto &location = termAndLocation.second;
+            if (location && location.domain() == MemoryDomain::STACK && location.addr() % CHAR_BIT == 0 &&
+                (termAndLocation.first->isRead() || termAndLocation.first->isWrite()) &&
+                offsets.count(location.addr() / CHAR_BIT) && !dataflow().isInFrameObject(location)) {
+                dataflow().sharedVariables().insert(location.addr() / CHAR_BIT);
+            }
+        }
+    }
+}
+
+void DataflowAnalyzer::interpret(const CFG &cfg) {
     /*
      * Returns true if the given term does not cover given memory location.
      */
@@ -81,6 +119,9 @@ void DataflowAnalyzer::analyze(const CFG &cfg) {
     /* Mapping of a basic block to the definitions reaching its end. */
     boost::unordered_map<const BasicBlock *, ReachingDefinitions> outDefinitions;
 
+    /* Mapping of a basic block to the registers that can contain the caller's values at its end. */
+    boost::unordered_map<const BasicBlock *, std::uint64_t> outEntryValues;
+
     /*
      * Running abstract interpretation until reaching a fixpoint several times in a row.
      */
@@ -88,15 +129,24 @@ void DataflowAnalyzer::analyze(const CFG &cfg) {
     int nfixpoints = 0;
 
     while (nfixpoints++ < 3) {
+        valuesChanged_ = false;
+        // Most values settle at once. A counter in a loop gets one more
+        // unknown bit per iteration, unless it is widened.
+        widening_ = niterations < 5 ? Widening::NONE : niterations < 20 ? Widening::PARTIAL : Widening::FULL;
+
         /*
          * Run abstract interpretation on all basic blocks.
          */
         foreach (auto basicBlock, cfg.basicBlocks()) {
             ReachingDefinitions definitions;
 
+            entryValues_ = basicBlock == entry_ && !entryLocations_.empty() ?
+                bitMask<std::uint64_t>(entryLocations_.size()) : 0;
+
             /* Merge reaching definitions from predecessors. */
             foreach (const BasicBlock *predecessor, cfg.getPredecessors(basicBlock)) {
                 definitions.merge(outDefinitions[predecessor]);
+                if (!entryLocations_.empty()) entryValues_ |= outEntryValues[predecessor];
             }
 
             /* Remove definitions that do not cover the memory location that they define. */
@@ -113,7 +163,16 @@ void DataflowAnalyzer::analyze(const CFG &cfg) {
                 oldDefinitions = std::move(definitions);
                 nfixpoints = 0;
             }
+            if (!entryLocations_.empty()) {
+                auto &oldEntryValues = outEntryValues[basicBlock];
+                if (oldEntryValues != entryValues_) {
+                    oldEntryValues = entryValues_;
+                    nfixpoints = 0;
+                }
+            }
         }
+        entryValues_ = 0;
+        if (valuesChanged_) nfixpoints = 0;
 
         /*
          * Some terms might have changed their addresses. Filter again.
@@ -148,25 +207,187 @@ void DataflowAnalyzer::analyze(const CFG &cfg) {
     remove_if(dataflow().term2location(), disappeared);
     remove_if(dataflow().term2definitions(), disappeared);
     remove_if(dataflow().escapes(), disappeared);
+}
+
+const arch::Register *DataflowAnalyzer::getArmStackPointer() const {
+    const auto &name = architecture()->name();
+    if (!name.startsWith(QLatin1String("arm")) && name != QLatin1String("aarch64")) return nullptr;
+
+    const auto &registers = architecture()->registers()->registers();
+    const auto stackPointer = std::find_if(registers.begin(), registers.end(),
+        [](const arch::Register *reg) { return reg->lowercaseName() == QLatin1String("sp"); });
+    assert(stackPointer != registers.end());
+    return *stackPointer;
+}
+
+bool DataflowAnalyzer::findFrameObjects() {
+    const auto *stackPointer = getArmStackPointer();
+    if (!stackPointer) return false;
+
+    auto isStackPointer = [&](const Term *term) {
+        const auto *access = term->asMemoryLocationAccess();
+        return access && access->memoryLocation().domain() == stackPointer->memoryLocation().domain();
+    };
 
     /*
-     * Find local variables that are used directly as well.
+     * Offset of a local variable that the term points to. Arguments passed
+     * on the stack have nonnegative offsets.
      */
-    dataflow().sharedVariables().clear();
-    if (!dataflow().escapes().empty()) {
-        std::set<ByteSize> offsets;
-        foreach (const auto &termAndEscape, dataflow().escapes()) {
-            offsets.insert(termAndEscape.second.offset);
+    const auto &term2value = dataflow().term2value();
+    auto getLocalOffset = [&](const Term *term) -> boost::optional<ByteSize> {
+        const auto i = term2value.find(term->source() ? term->source() : term);
+        if (i == term2value.end() || !i->second->isStackOffset() || i->second->stackOffset() >= 0) return boost::none;
+        return static_cast<ByteSize>(i->second->stackOffset());
+    };
+
+    /*
+     * Accessed locations in the stack frame and offsets of saved registers.
+     */
+    std::vector<MemoryLocation> locations;
+    std::set<ByteSize> savedRegisters;
+    foreach (const auto &termAndLocation, dataflow().term2location()) {
+        const auto *term = termAndLocation.first;
+        const auto &location = termAndLocation.second;
+        if (!location || location.domain() != MemoryDomain::STACK || location.addr() >= 0 ||
+            !(term->isRead() || term->isWrite())) continue;
+        locations.push_back(location);
+
+        const auto *source = term->isWrite() ? term->source() : nullptr;
+        if (!source) continue;
+        bool isSaved = dataflow().getValue(source)->isReturnAddress();
+        if (const auto *unary = source->asUnaryOperator()) source = unary->operand(); // FLOAT_VALUE of a vector register.
+        if (source->asMemoryLocationAccess() && dataflow().getDefinitions(source).empty()) isSaved = true;
+        if (isSaved) savedRegisters.insert(location.addr() / CHAR_BIT);
+    }
+    if (locations.empty()) return false;
+
+    /*
+     * The size of an object is unknown. Like for pointers passed to calls,
+     * assume that everything up to the saved registers can be a part of it.
+     */
+    auto getLimit = [&](ByteSize offset) -> ByteSize {
+        auto i = savedRegisters.upper_bound(offset);
+        return i == savedRegisters.end() ? 0 : *i;
+    };
+
+    std::vector<std::pair<ByteSize, ByteSize>> objects(dataflow().frameObjects().begin(), dataflow().frameObjects().end());
+    auto addObject = [&](ByteSize begin, ByteSize end) {
+        if (begin < end) objects.push_back(std::make_pair(begin, end));
+    };
+
+    /*
+     * Finds the base and the index in the computed address of an array's element.
+     */
+    auto getBase = [&](const BinaryOperator *binary, const Term *&index) -> boost::optional<ByteSize> {
+        if (binary->operatorKind() != BinaryOperator::ADD && binary->operatorKind() != BinaryOperator::SUB) return boost::none;
+        if (binary->size() != stackPointer->memoryLocation().size() || getLocalOffset(binary)) return boost::none;
+        const auto left = getLocalOffset(binary->left());
+        const auto right = getLocalOffset(binary->right());
+        if (left && !right) {
+            index = binary->right();
+            return left;
+        } else if (right && !left && binary->operatorKind() == BinaryOperator::ADD) {
+            index = binary->left();
+            return right;
         }
-        foreach (const auto &termAndLocation, dataflow().term2location()) {
-            const auto &location = termAndLocation.second;
-            if (location && location.domain() == MemoryDomain::STACK && location.addr() % CHAR_BIT == 0 &&
-                (termAndLocation.first->isRead() || termAndLocation.first->isWrite()) &&
-                offsets.count(location.addr() / CHAR_BIT)) {
-                dataflow().sharedVariables().insert(location.addr() / CHAR_BIT);
+        return boost::none;
+    };
+
+    boost::unordered_set<const Term *> elementAddresses;
+    foreach (const auto &termAndLocation, dataflow().term2location()) {
+        const auto *dereference = termAndLocation.first->asDereference();
+        const auto *binary = dereference && !termAndLocation.second ? dereference->address()->asBinaryOperator() : nullptr;
+        const Term *index = nullptr;
+        const auto base = binary ? getBase(binary, index) : boost::none;
+        if (!base || binary->operatorKind() != BinaryOperator::ADD) continue;
+
+        // Often the index is known to be small, e.g. it is a masked value.
+        const auto i = term2value.find(index);
+        if (i == term2value.end() || !i->second->abstractValue().isComplete()) continue;
+        const auto &value = i->second->abstractValue();
+        const auto maximum = value.oneBits();
+        const auto minimum = value.oneBits() & ~value.zeroBits();
+        if (maximum < 0x100000) {
+            addObject(*base + minimum, std::min<ByteSize>(*base + maximum + dereference->size() / CHAR_BIT, getLimit(*base)));
+            elementAddresses.insert(binary);
+        }
+    }
+
+    ByteSize lowest = 0;
+    foreach (const auto &location, locations) {
+        if (location.addr() < lowest * CHAR_BIT) lowest = (location.addr() - (CHAR_BIT - 1)) / CHAR_BIT;
+    }
+
+    foreach (const auto &termAndValue, term2value) {
+        const auto *binary = termAndValue.first->asBinaryOperator();
+        if (!binary || nc::contains(elementAddresses, binary)) continue;
+        const Term *index = nullptr;
+        const auto base = getBase(binary, index);
+        if (!base) continue;
+        // Allocation of a variable-length array.
+        const auto *assignment = binary->statement() ? binary->statement()->asAssignment() : nullptr;
+        if (assignment && assignment->right() == binary && isStackPointer(assignment->left())) continue;
+        addObject(binary->operatorKind() == BinaryOperator::SUB ? std::min(lowest, *base) : *base, getLimit(*base));
+    }
+
+    /*
+     * Pointers that have different values on different paths, e.g. in a loop
+     * over the elements of an array.
+     */
+    foreach (const auto &termAndDefinitions, dataflow().term2definitions()) {
+        const auto *term = termAndDefinitions.first;
+        const auto value = term2value.find(term);
+        // The arguments of a call are not known yet.
+        if (!term->statement() || term->statement()->asTouch() || isStackPointer(term) ||
+            value == term2value.end() || !value->second->isNotStackOffset()) continue;
+
+        foreach (const auto &chunk, termAndDefinitions.second.chunks()) {
+            if (chunk.definitions().size() < 2 || chunk.location().addr() != dataflow().getMemoryLocation(term).addr()) continue;
+
+            boost::optional<ByteSize> base;
+            bool descending = false;
+            foreach (const Term *definition, chunk.definitions()) {
+                if (!definition->isWrite()) continue;
+                if (const auto offset = getLocalOffset(definition)) base = base ? std::min(*base, *offset) : *offset;
+
+                const auto *step = definition->source() ? definition->source()->asBinaryOperator() : nullptr;
+                const auto i = step ? term2value.find(step->right()) : term2value.end();
+                if (i != term2value.end() && i->second->abstractValue().isConcrete()) {
+                    const bool negative = i->second->abstractValue().asConcrete().signedValue() < 0;
+                    descending |= step->operatorKind() == (negative ? BinaryOperator::ADD : BinaryOperator::SUB);
+                }
+            }
+            if (base) addObject(descending ? std::min(lowest, *base) : *base, getLimit(*base));
+        }
+    }
+    if (objects.empty()) return false;
+
+    /*
+     * Join the objects that overlap or are accessed together.
+     */
+    foreach (const auto &location, locations) {
+        const ByteSize begin = (location.addr() - (CHAR_BIT - 1)) / CHAR_BIT;
+        const ByteSize end = (location.endAddr() - (CHAR_BIT - 1)) / CHAR_BIT;
+        foreach (const auto &object, objects) {
+            if (begin < object.second && object.first < end && (begin < object.first || object.second < end)) {
+                addObject(begin, std::min<ByteSize>(end, 0));
+                break;
             }
         }
     }
+    std::sort(objects.begin(), objects.end());
+
+    std::map<ByteSize, ByteSize> result;
+    foreach (const auto &object, objects) {
+        if (!result.empty() && object.first < result.rbegin()->second) {
+            result.rbegin()->second = std::max(result.rbegin()->second, object.second);
+        } else {
+            result.insert(object);
+        }
+    }
+    if (result == dataflow().frameObjects()) return false;
+    dataflow().frameObjects() = std::move(result);
+    return true;
 }
 
 void DataflowAnalyzer::execute(const Statement *statement, ReachingDefinitions &definitions) {
@@ -200,6 +421,7 @@ void DataflowAnalyzer::execute(const Statement *statement, ReachingDefinitions &
         case Statement::CALL: {
             auto call = statement->asCall();
             computeValue(call->target(), definitions);
+            entryValues_ = 0;
             break;
         }
         case Statement::HALT: {
@@ -362,7 +584,7 @@ const ReachingDefinitions &DataflowAnalyzer::computeReachingDefinitions(const Te
 }
 
 bool DataflowAnalyzer::isTracked(const MemoryLocation &memoryLocation) const {
-    return memoryLocation && !architecture()->isGlobalMemory(memoryLocation);
+    return memoryLocation && !architecture()->isGlobalMemory(memoryLocation) && !dataflow().isInFrameObject(memoryLocation);
 }
 
 Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &memoryLocation,
@@ -445,7 +667,20 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
         }
     }
 
-    value->setAbstractValue(abstractValue);
+    // On another path, the register still contains an argument.
+    bool isArgument = false;
+    if (entryValues_) {
+        for (std::size_t i = 0; i < entryLocations_.size(); ++i) {
+            isArgument |= (entryValues_ >> i & 1) && entryLocations_[i].overlaps(memoryLocation);
+        }
+    }
+    if (isArgument) {
+        abstractValue = AbstractValue(abstractValue.size(), -1, -1);
+        value->makeNotStackOffset();
+        value->makeNotReturnAddress();
+    }
+
+    updateAbstractValue(value, abstractValue);
 
     /*
      * Merge stack offset and product flags.
@@ -465,6 +700,12 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
     }
 
     if (lowerBitsDefinitions) {
+        // A pointer can refer to different local variables, unlike the stack
+        // pointer itself.
+        const auto *stackPointer = getArmStackPointer();
+        const bool isPointer = stackPointer && memoryLocation.domain() != stackPointer->memoryLocation().domain();
+        boost::optional<SignedConstantValue> offset;
+
         foreach (auto definition, *lowerBitsDefinitions) {
             if (definition->accessType() == Term::MAY_WRITE) continue;
             auto definitionValue = dataflow().getValue(definition);
@@ -472,6 +713,8 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
             if (definitionValue->isNotStackOffset()) {
                 value->makeNotStackOffset();
             } else if (definitionValue->isStackOffset()) {
+                if (isPointer && offset && *offset != definitionValue->stackOffset()) value->makeNotStackOffset();
+                offset = definitionValue->stackOffset();
                 value->makeStackOffset(definitionValue->stackOffset());
             }
 
@@ -499,6 +742,36 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
     }
 
     return value;
+}
+
+void DataflowAnalyzer::updateAbstractValue(Value *value, const AbstractValue &newValue) {
+    const auto &oldValue = value->abstractValue();
+    auto zeroBits = newValue.zeroBits();
+    auto oneBits = newValue.oneBits();
+
+    if (widening_ != Widening::NONE) {
+        zeroBits |= oldValue.zeroBits();
+        oneBits |= oldValue.oneBits();
+
+        if (auto added = (zeroBits ^ oldValue.zeroBits()) | (oneBits ^ oldValue.oneBits())) {
+            // Forget the bits up to the end of a byte, half-word or word that
+            // still changes. The extension of a narrow counter stays known.
+            SmallBitSize begin = 0;
+            while (!(added >> begin & 1)) ++begin;
+            SmallBitSize end = CHAR_BIT;
+            while (end < newValue.size() && (widening_ == Widening::FULL || bitTruncate(added, end) != added)) end *= 2;
+
+            const auto unknown = bitMask<ConstantValue>(end) & ~bitMask<ConstantValue>(begin);
+            zeroBits |= unknown;
+            oneBits |= unknown;
+        }
+    }
+
+    const AbstractValue result(newValue.size(), zeroBits, oneBits);
+    if (result.zeroBits() != oldValue.zeroBits() || result.oneBits() != oldValue.oneBits()) {
+        valuesChanged_ = true;
+        value->setAbstractValue(result);
+    }
 }
 
 Value *DataflowAnalyzer::computeValue(const UnaryOperator *unary, const ReachingDefinitions &definitions) {
@@ -578,6 +851,18 @@ Value *DataflowAnalyzer::computeValue(const BinaryOperator *binary, const Reachi
                 value->makeStackOffset(rightValue->stackOffset() & leftValue->abstractValue().asConcrete().value());
             } else if ((leftValue->abstractValue().isNondeterministic() && leftValue->isNotStackOffset()) ||
                        (rightValue->abstractValue().isNondeterministic() && rightValue->isNotStackOffset())) {
+                value->makeNotStackOffset();
+            }
+            break;
+        }
+        case BinaryOperator::OR: {
+            /* Addition of an offset to an aligned address. The stack is always aligned on ARM64. */
+            if (leftValue->isStackOffset() && rightValue->abstractValue().isConcrete() &&
+                rightValue->abstractValue().asConcrete().value() < 16 &&
+                !(leftValue->stackOffset() & rightValue->abstractValue().asConcrete().value()) &&
+                architecture()->name() == QLatin1String("aarch64")) {
+                value->makeStackOffset(leftValue->stackOffset() + rightValue->abstractValue().asConcrete().value());
+            } else if (leftValue->isNotStackOffset() || rightValue->abstractValue().isNondeterministic()) {
                 value->makeNotStackOffset();
             }
             break;
@@ -734,6 +1019,11 @@ void DataflowAnalyzer::handleWrite(const Term *term, const MemoryLocation &memor
     if (isTracked(memoryLocation)) {
         definitions.addDefinition(memoryLocation, term);
     }
+    if (entryValues_) {
+        for (std::size_t i = 0; i < entryLocations_.size(); ++i) {
+            if (entryLocations_[i].overlaps(memoryLocation)) entryValues_ &= ~(std::uint64_t(1) << i);
+        }
+    }
 }
 
 void DataflowAnalyzer::handleEscape(const Term *term, const MemoryLocation &memoryLocation, ReachingDefinitions &definitions) {
@@ -781,15 +1071,10 @@ void DataflowAnalyzer::handleEscape(const Term *term, const MemoryLocation &memo
 
     // A register pushed only in order to allocate the variable does not
     // initialize it.
-    const auto &name = architecture()->name();
-    if (name.startsWith(QLatin1String("arm")) || name == QLatin1String("aarch64")) {
-        const auto &registers = architecture()->registers()->registers();
-        const auto stackPointer = std::find_if(registers.begin(), registers.end(),
-            [](const arch::Register *reg) { return reg->lowercaseName() == QLatin1String("sp"); });
-        assert(stackPointer != registers.end());
+    if (const auto *stackPointer = getArmStackPointer()) {
         auto isAllocation = [&](const MemoryLocation &location, const Term *definition) {
             return location.domain() == MemoryDomain::STACK && location.addr() == begin && definition->isWrite() &&
-                   isRegisterSave(definition, (*stackPointer)->memoryLocation(), dataflow());
+                   isRegisterSave(definition, stackPointer->memoryLocation(), dataflow());
         };
         definitions.filterOut(isAllocation);
         escape.definitions.erase(std::remove_if(escape.definitions.begin(), escape.definitions.end(),

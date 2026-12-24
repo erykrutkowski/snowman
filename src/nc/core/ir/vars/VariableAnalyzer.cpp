@@ -63,6 +63,7 @@ void VariableAnalyzer::analyze() {
         const auto &dataflow = *functionAndDataflow.second;
 
         std::map<const Term *, std::unique_ptr<TermSet>, TermLess> term2set;
+        std::map<const Term *, MemoryLocation, TermLess> frameAccesses;
 
         /*
          * Make a set for each read or write term which has a memory location.
@@ -74,6 +75,8 @@ void VariableAnalyzer::analyze() {
             if ((term->isRead() || term->isWrite()) && location) {
                 if (architecture_->isGlobalMemory(location)) {
                     globalMemoryAccesses.push_back(Variable::TermAndLocation(term, location));
+                } else if (dataflow.isInFrameObject(location)) {
+                    frameAccesses[term] = location;
                 } else {
                     term2set[term] = std::make_unique<TermSet>();
                 }
@@ -126,6 +129,19 @@ void VariableAnalyzer::analyze() {
             if (index.second) termsAndLocationsOfSets.emplace_back();
             termsAndLocationsOfSets[index.first->second].push_back(
                 Variable::TermAndLocation(term, dataflow.getMemoryLocation(term)));
+        }
+
+        /*
+         * Create arrays and structures in the stack frame.
+         */
+        foreach (const auto &object, dataflow.frameObjects()) {
+            const MemoryLocation location(MemoryDomain::STACK, object.first * CHAR_BIT, (object.second - object.first) * CHAR_BIT);
+            std::vector<Variable::TermAndLocation> accesses;
+            foreach (const auto &access, frameAccesses) {
+                if (location.covers(access.second)) accesses.push_back(Variable::TermAndLocation(access.first, access.second));
+            }
+            variables_.addFrameObject(functionAndDataflow.first, object.first,
+                std::make_unique<Variable>(Variable::LOCAL, std::move(accesses), location, true));
         }
 
         /*

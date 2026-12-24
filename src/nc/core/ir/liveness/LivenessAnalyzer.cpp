@@ -102,7 +102,8 @@ void LivenessAnalyzer::computeLiveness(const Statement *statement) {
             auto assignment = statement->asAssignment();
             auto memoryLocation = dataflow_.getMemoryLocation(assignment->left());
 
-            if (!memoryLocation || architecture_->isGlobalMemory(memoryLocation)) {
+            if (!memoryLocation || architecture_->isGlobalMemory(memoryLocation) ||
+                dataflow_.isInFrameObject(memoryLocation)) {
                 makeLive(assignment->left());
             }
             break;

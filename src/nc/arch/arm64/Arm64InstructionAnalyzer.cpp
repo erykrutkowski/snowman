@@ -174,7 +174,9 @@ class Lifter {
         const bool sub = word & (1u << 30);
         const bool flags = word & (1u << 29);
         auto left = read(rn, width, allowStack);
-        auto result = sub ? factory.value(left - right) : factory.value(left + right);
+        const auto *imm = right.term()->asConstant();
+        auto result = imm && !imm->value().value() ? left : // MOV to or from SP.
+                      sub ? factory.value(left - right) : factory.value(left + right);
         if (flags) setFlags(append, left, right, result, sub);
         write(rd, std::move(result), allowStack && !flags);
     }
@@ -338,7 +340,10 @@ class Lifter {
         if (!immediate && (word & (1u << 21))) {
             right = factory.value(~right);
         }
-        auto result = operation == 1 ? factory.value(left | right) :
+        // MOV and MVN of registers, and MOV of a bitmask immediate. A plain
+        // copy lets the analyses see that both registers have the same value.
+        auto result = rn == 31 && (operation == 1 || operation == 2) ? right :
+                      operation == 1 ? factory.value(left | right) :
                       operation == 2 ? factory.value(left ^ right) : factory.value(left & right);
         if (operation == 3) {
             signAndZero(append, result);

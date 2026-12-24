@@ -38,11 +38,13 @@ class SizedValue;
 namespace core {
 
 namespace likec {
+    class ArrayType;
     class CallOperator;
     class Block;
     class Expression;
     class LabelDeclaration;
     class Statement;
+    class Type;
 }
 
 namespace ir {
@@ -189,6 +191,13 @@ private:
     void makeStatements(const std::vector<cflow::Node *> &nodes, likec::Block *block, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB, SwitchContext &switchContext);
 
     /**
+     * \param basicBlock Valid pointer to a basic block.
+     *
+     * \return True iff the code of the basic block has statements besides its terminator.
+     */
+    bool hasStatements(const BasicBlock *basicBlock);
+
+    /**
      * Creates an expression from a condition node.
      *
      * \param node Valid pointer to the node.
@@ -258,6 +267,19 @@ private:
     std::unique_ptr<likec::Statement> makeJump(const Jump *jump, const JumpTarget &target, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB);
 
     /**
+     * Creates a switch statement consisting of jumps only for a jump via a
+     * table that is not a part of a switch region.
+     *
+     * \param[in] target        Target of the jump having a jump table.
+     * \param[in] nextBB        Pointer to the basic block, whose code will textually
+     *                          follow the basic block of the created statement. Can be nullptr.
+     * \param[in] continueBB    Pointer to the basic block getting control by continue statement. Can be nullptr.
+     *
+     * \return Pointer to the created statement. Can be nullptr, if the index in the table is not known.
+     */
+    std::unique_ptr<likec::Statement> makeSwitch(const JumpTarget &target, const BasicBlock *nextBB, const BasicBlock *continueBB);
+
+    /**
      * Creates a LikeC expression for given term and sets the pointer to source IR term
      * in created IR expression.
      *
@@ -319,6 +341,35 @@ private:
      * \param[in] value Value of the constant.
      */
     std::unique_ptr<likec::Expression> makeConstant(const Term *term, const SizedValue &value);
+
+    /**
+     * \param[in] variable Valid pointer to an array or a structure in the stack frame.
+     *
+     * \return Valid pointer to the type for declaring the variable.
+     */
+    const likec::ArrayType *makeFrameObjectType(const vars::Variable *variable);
+
+    /**
+     * Creates the address of a part of an array or a structure in the stack frame.
+     *
+     * \param[in] variable  Valid pointer to the variable.
+     * \param[in] offset    Offset of the part in bytes.
+     * \param[in] type      Valid pointer to the type of the address.
+     *
+     * \return Valid pointer to the expression.
+     */
+    std::unique_ptr<likec::Expression> makeFrameObjectAddress(const vars::Variable *variable, ByteSize offset,
+                                                              const likec::Type *type);
+
+    /**
+     * Creates an access to a part of an array or a structure in the stack frame.
+     *
+     * \param[in] variable Valid pointer to the variable.
+     * \param[in] term     Valid pointer to the term.
+     *
+     * \return Valid pointer to the expression.
+     */
+    std::unique_ptr<likec::Expression> makeFrameObjectAccess(const vars::Variable *variable, const Term *term);
 
     /**
      * Creates the address of a local variable that a pointer refers to.

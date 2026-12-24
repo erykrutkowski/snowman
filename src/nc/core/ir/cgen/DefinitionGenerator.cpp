@@ -57,6 +57,8 @@
 #include <nc/core/ir/dflow/Utils.h>
 #include <nc/core/ir/dflow/Value.h>
 #include <nc/core/ir/liveness/Livenesses.h>
+#include <nc/core/ir/misc/ArrayAccess.h>
+#include <nc/core/ir/misc/PatternRecognition.h>
 #include <nc/core/ir/types/Type.h>
 #include <nc/core/ir/types/Types.h>
 #include <nc/core/ir/vars/Variables.h>
@@ -169,7 +171,8 @@ likec::VariableDeclaration *DefinitionGenerator::makeLocalVariableDeclaration(co
         auto nameAndComment = parent().nameGenerator().getLocalVariableName(variable->memoryLocation(), variableDeclarations_.size());
 
         auto variableDeclaration = std::make_unique<likec::VariableDeclaration>(
-            std::move(nameAndComment.name()), parent().makeVariableType(variable));
+            std::move(nameAndComment.name()),
+            variable->isFrameObject() ? makeFrameObjectType(variable) : parent().makeVariableType(variable));
         variableDeclaration->setComment(std::move(nameAndComment.comment()));
 
         result = variableDeclaration.get();
@@ -291,10 +294,15 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
             std::unique_ptr<likec::Expression> condition(makeExpression(region->nodes()[0], block,
                 region->nodes()[1]->getEntryBasicBlock(), region->exitBasicBlock(), switchContext));
 
+            /* Control reaches the exit from the end of the body and if the condition is false. */
             auto thenBlock = std::make_unique<likec::Block>();
-            makeStatements(region->nodes()[1], thenBlock.get(), nextBB, breakBB, continueBB, switchContext);
+            makeStatements(region->nodes()[1], thenBlock.get(), region->exitBasicBlock(), breakBB, continueBB, switchContext);
 
             block->addStatement(std::make_unique<likec::If>(std::move(condition), std::move(thenBlock)));
+
+            if (auto jump = makeJump(region->exitBasicBlock(), nextBB, breakBB, continueBB)) {
+                block->addStatement(std::move(jump));
+            }
 
             break;
         }
@@ -357,7 +365,12 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
             auto body = std::make_unique<likec::Block>();
             const BasicBlock *conditionBB = region->loopCondition()->getEntryBasicBlock();
 
-            makeStatements(nodes, body.get(), conditionBB, nextBB, conditionBB, switchContext);
+            /*
+             * 'continue' goes to the condition in parentheses. The other statements
+             * of its basic block are at the end of the body and would be skipped.
+             */
+            makeStatements(nodes, body.get(), conditionBB, region->exitBasicBlock(),
+                hasStatements(conditionBB) ? nullptr : conditionBB, switchContext);
 
             auto condition = makeExpression(region->loopCondition(), body.get(),
                 region->entry()->getEntryBasicBlock(),
@@ -452,17 +465,33 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
             makeStatements(nodes, body.get(), exitBB, exitBB, continueBB, newSwitchContext);
 
             /*
-             * Generate case labels that were not generated before.
+             * Generate case labels that were not generated before. Their
+             * basic blocks are outside of the switch.
              */
+            if (!newSwitchContext.caseValuesMap().empty() && !body->statements().empty()) {
+                const auto *last = body->statements().back().get();
+                if (!last->is<likec::Break>() && !last->is<likec::Goto>() && !last->is<likec::Return>() &&
+                    !last->is<likec::Continue>()) {
+                    if (auto jump = makeJump(exitBB, nullptr, exitBB, continueBB)) body->addStatement(std::move(jump));
+                }
+            }
             foreach (const auto &pair, newSwitchContext.caseValuesMap()) {
                 foreach (ConstantValue value, pair.second) {
                     body->addStatement(std::make_unique<likec::CaseLabel>(
                         std::make_unique<likec::IntegerConstant>(value, newSwitchContext.valueType())));
                 }
-                body->addStatement(std::make_unique<likec::Goto>(
-                    std::make_unique<likec::IntegerConstant>(
-                        pair.first,
-                        tree().makeIntegerType(tree().pointerSize(), true))));
+                const BasicBlock *target = nullptr;
+                foreach (const auto &entry, *jumpTable) {
+                    if (entry.address() == pair.first) target = entry.basicBlock();
+                }
+                if (target) {
+                    body->addStatement(makeJump(target, nullptr, exitBB, continueBB));
+                } else {
+                    body->addStatement(std::make_unique<likec::Goto>(
+                        std::make_unique<likec::IntegerConstant>(
+                            pair.first,
+                            tree().makeIntegerType(tree().pointerSize(), true))));
+                }
             }
 
             /* Generate the switch. */
@@ -483,6 +512,20 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
     default:
         unreachable();
     }
+}
+
+bool DefinitionGenerator::hasStatements(const BasicBlock *basicBlock) {
+    foreach (const ir::Statement *statement, basicBlock->statements()) {
+        if (const auto *assignment = statement->asAssignment()) {
+            if (!nc::contains(hookStatements_, statement) && liveness_.isLive(assignment->left()) &&
+                !isSubstituted(assignment->left())) {
+                return true;
+            }
+        } else if (statement->asCall() || statement->kind() == ir::Statement::INLINE_ASSEMBLY) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void DefinitionGenerator::makeStatements(const std::vector<cflow::Node *> &nodes, likec::Block *block, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB, SwitchContext &switchContext) {
@@ -784,10 +827,44 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const Jump *jump
             }
             return std::make_unique<likec::Return>();
         }
+        if (target.table()) {
+            if (auto witch = makeSwitch(target, nextBB, continueBB)) return witch;
+        }
         return std::make_unique<likec::Goto>(makeExpression(target.address()));
     } else {
         return std::make_unique<likec::Goto>(std::make_unique<likec::String>(QLatin1String("???")));
     }
+}
+
+std::unique_ptr<likec::Statement> DefinitionGenerator::makeSwitch(const JumpTarget &target, const BasicBlock *nextBB,
+                                                                  const BasicBlock *continueBB) {
+    assert(target.address() && target.table());
+
+    const auto access = misc::recognizeJumpTableAccess(target.address(), dataflow_).entry;
+    if (!access || !access.index() || !liveness_.isLive(access.index())) return nullptr;
+
+    // Keep the order of the cases.
+    std::vector<std::pair<const BasicBlock *, std::vector<ConstantValue>>> cases;
+    ConstantValue value = 0;
+    foreach (const auto &entry, *target.table()) {
+        if (!entry.basicBlock()) return nullptr;
+        auto i = std::find_if(cases.begin(), cases.end(),
+            [&](const std::pair<const BasicBlock *, std::vector<ConstantValue>> &pair) { return pair.first == entry.basicBlock(); });
+        if (i == cases.end()) i = cases.insert(cases.end(), std::make_pair(entry.basicBlock(), std::vector<ConstantValue>()));
+        i->second.push_back(value++);
+    }
+
+    const auto *valueType = tree().makeIntegerType(access.index()->size(), true);
+    auto body = std::make_unique<likec::Block>();
+    foreach (const auto &pair, cases) {
+        foreach (ConstantValue caseValue, pair.second) {
+            body->addStatement(std::make_unique<likec::CaseLabel>(std::make_unique<likec::IntegerConstant>(caseValue, valueType)));
+        }
+        body->addStatement(makeJump(pair.first, nullptr, nextBB, continueBB));
+    }
+    return std::make_unique<likec::Switch>(
+        std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, valueType, makeExpression(access.index())),
+        std::move(body));
 }
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeExpression(const Term *term) {
@@ -1479,7 +1556,96 @@ const Assignment *DefinitionGenerator::zeroExtendingWrite(const Assignment *assi
     return low;
 }
 
+const likec::ArrayType *DefinitionGenerator::makeFrameObjectType(const vars::Variable *variable) {
+    assert(variable != nullptr);
+    assert(variable->isFrameObject());
+
+    const ByteSize begin = variable->memoryLocation().addr() / CHAR_BIT;
+    const ByteSize size = variable->memoryLocation().size() / CHAR_BIT;
+
+    const likec::Type *elementType = nullptr;
+    const Term *elementTerm = nullptr;
+
+    // Consider the type of an element, preferring small ones and those
+    // found first.
+    auto consider = [&](const Term *term, const types::Type *type) {
+        if (!type || !type->size() || type->size() % CHAR_BIT || size % (type->size() / CHAR_BIT)) return;
+        if (elementTerm && (elementType->size() < type->size() ||
+                            (elementType->size() == type->size() && TermLess()(elementTerm, term)))) return;
+        elementTerm = term;
+        elementType = parent().makeType(type);
+        if (!elementType->isScalar()) elementType = tree().makeIntegerType(type->size(), true);
+    };
+
+    foreach (const auto &termAndValue, dataflow_.term2value()) {
+        const auto *term = termAndValue.first;
+        if (!term->isRead() || !liveness_.isLive(term)) continue;
+        const auto object = dataflow_.getPointedFrameObject(term);
+        const auto *type = object && *object == begin ? parent().types().getType(term) : nullptr;
+        if (type && type->isPointer()) consider(term, type->pointee());
+    }
+    if (!elementType) {
+        foreach (const auto &termAndLocation, variable->termsAndLocations()) {
+            consider(termAndLocation.term, parent().types().getType(termAndLocation.term));
+        }
+    }
+    if (!elementType) elementType = tree().makeIntegerType(CHAR_BIT, true);
+
+    return tree().makeArrayType(elementType, size / (elementType->size() / CHAR_BIT));
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeFrameObjectAddress(const vars::Variable *variable, ByteSize offset,
+                                                                               const likec::Type *type) {
+    auto *declaration = makeVariableDeclaration(variable);
+    const auto *elementType = declaration->type()->as<likec::PointerType>()->as<likec::ArrayType>()->elementType();
+    const ByteSize elementSize = elementType->size() / CHAR_BIT;
+    std::unique_ptr<likec::Expression> result = std::make_unique<likec::VariableIdentifier>(declaration);
+
+    if (offset % elementSize == 0) {
+        if (offset) {
+            result = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ADD, std::move(result),
+                std::make_unique<likec::IntegerConstant>(offset / elementSize, tree().makeIntegerType(tree().intSize(), false)));
+        }
+        const auto *pointer = type->as<likec::PointerType>();
+        if (pointer && pointer->pointeeType() == elementType) return result;
+    } else {
+        result = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ADD,
+            std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                tree().makeIntegerType(tree().pointerSize(), true), std::move(result)),
+            std::make_unique<likec::IntegerConstant>(offset, tree().makeIntegerType(tree().pointerSize(), true)));
+    }
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type, std::move(result));
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeFrameObjectAccess(const vars::Variable *variable, const Term *term) {
+    const auto &location = dataflow_.getMemoryLocation(term);
+    const ByteSize offset = (location.addr() - variable->memoryLocation().addr()) / CHAR_BIT;
+    const auto *type = parent().makeType(parent().types().getType(term));
+    auto *declaration = makeVariableDeclaration(variable);
+    const auto *elementType = declaration->type()->as<likec::PointerType>()->as<likec::ArrayType>()->elementType();
+
+    if (type->size() == elementType->size() && offset % (elementType->size() / CHAR_BIT) == 0 &&
+        (type == elementType || (type->isInteger() && elementType->isInteger()))) {
+        std::unique_ptr<likec::Expression> element = std::make_unique<likec::BinaryOperator>(
+            likec::BinaryOperator::ARRAY_SUBSCRIPT,
+            std::make_unique<likec::VariableIdentifier>(declaration),
+            std::make_unique<likec::IntegerConstant>(offset / (elementType->size() / CHAR_BIT),
+                                                     tree().makeIntegerType(tree().intSize(), false)));
+        if (type == elementType || term->isWrite()) return element;
+        return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST, type, std::move(element));
+    }
+    return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::DEREFERENCE,
+        makeFrameObjectAddress(variable, offset, tree().makePointerType(type)));
+}
+
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeSharedVariableAddress(const Term *term) {
+    if (const auto object = dataflow_.getPointedFrameObject(term)) {
+        const auto *variable = parent().variables().getFrameObject(function_, *object);
+        assert(variable != nullptr && "A frame object must have a variable.");
+        return makeFrameObjectAddress(variable, dataflow_.getValue(term)->stackOffset() - *object,
+                                      parent().makeType(parent().types().getType(term)));
+    }
+
     const BitAddr address = dataflow_.getValue(term)->stackOffset() * CHAR_BIT;
 
     if (sharedVariables_.empty()) {
@@ -1520,6 +1686,10 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const
 
     auto variable = parent().variables().getVariable(term);
     assert(variable != nullptr);
+
+    if (variable->isFrameObject()) {
+        return makeFrameObjectAccess(variable, term);
+    }
 
     auto identifier = std::make_unique<likec::VariableIdentifier>(makeVariableDeclaration(variable));
 
@@ -1632,7 +1802,8 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
         return false;
     }
 
-    if (!parent().variables().getVariable(write)->isLocal()) {
+    const auto *variable = parent().variables().getVariable(write);
+    if (!variable->isLocal() || variable->isFrameObject()) {
         return false;
     }
 
@@ -1679,7 +1850,11 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
         if (sourceSubstitute->asIntrinsic() &&
             (sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID ||
              sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_EXCLUSIVE_FAILED)) return false;
-        if (sourceSubstitute->kind() == Term::UNARY_OPERATOR || sourceSubstitute->kind() == Term::BINARY_OPERATOR) {
+        const auto *unary = sourceSubstitute->asUnaryOperator();
+        const bool isLiteral = unary && unary->operatorKind() == UnaryOperator::BITS_TO_FLOAT &&
+                               dataflow_.getValue(unary->operand())->abstractValue().isConcrete();
+        if (!isLiteral &&
+            (sourceSubstitute->kind() == Term::UNARY_OPERATOR || sourceSubstitute->kind() == Term::BINARY_OPERATOR)) {
             /* We do not want to substitute complex expressions multiple times. */
             return false;
         }
@@ -1725,7 +1900,8 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
         }
         case Term::MEMORY_LOCATION_ACCESS:
         case Term::DEREFERENCE: {
-            if (auto variable = parent().variables().getVariable(term)) {
+            auto variable = parent().variables().getVariable(term);
+            if (variable && !variable->isFrameObject()) {
                 /*
                  * This assumes that our dataflow analysis has successfully
                  * detected all accesses to the local variable, which obviously
