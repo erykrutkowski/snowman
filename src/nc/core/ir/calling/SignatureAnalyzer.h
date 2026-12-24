@@ -279,6 +279,14 @@ private:
     std::vector<MemoryLocation> getUnusedReturnValueLocations(const Jump *jump);
 
     /**
+     * \param[in] jump      Valid pointer to a return jump.
+     * \param[in] location  Lowest bits of a register with the return value.
+     *
+     * \return Number of bits that the function computes for this register.
+     */
+    BitSize getReturnedSize(const Jump *jump, const MemoryLocation &location);
+
+    /**
      * \param definition    Write to the register after the first return value location.
      * \param lower         The first return value location.
      * \param dataflow      Dataflow information of the function.

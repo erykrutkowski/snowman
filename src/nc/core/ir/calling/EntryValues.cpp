@@ -153,9 +153,6 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
     CFG cfg(function->basicBlocks());
     boost::unordered_map<const BasicBlock *, States> in, out;
     boost::unordered_map<const BasicBlock *, Fact> facts; // Fact that holds in the entire basic block.
-    foreach (const auto *basicBlock, function->basicBlocks()) {
-        in[basicBlock] = out[basicBlock] = States(registers.size());
-    }
 
     // A fact on the edge between two basic blocks.
     auto edgeFact = [&](const BasicBlock *from, const BasicBlock *to) -> Fact {
@@ -170,16 +167,27 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
     };
 
     // States only move towards ENTRY for a fixed set of facts. The limit
-    // covers facts that change while loops are being discovered.
-    bool changed = true;
-    for (int iteration = 0; changed && iteration < 50; ++iteration) {
+    // covers facts that change while loops are being discovered. If they
+    // do not settle, do without them. The number of steps is limited then.
+    bool useFacts = true, changed = true;
+    for (int iteration = 0; changed; ++iteration) {
+        if (useFacts && iteration == 50) {
+            useFacts = false;
+            facts.clear();
+            iteration = 0;
+        }
+        if (iteration == 0) {
+            foreach (const auto *basicBlock, function->basicBlocks()) {
+                in[basicBlock] = out[basicBlock] = States(registers.size());
+            }
+        }
         changed = false;
         foreach (const auto *basicBlock, function->basicBlocks()) {
             const auto &predecessors = cfg.getPredecessors(basicBlock);
             States states(registers.size(), basicBlock == function->entry() ? State::ENTRY : State::UNREACHED);
             const bool joins = predecessors.size() + (basicBlock == function->entry()) > 1;
             foreach (const auto *predecessor, predecessors) {
-                const auto fact = edgeFact(predecessor, basicBlock);
+                const auto fact = useFacts ? edgeFact(predecessor, basicBlock) : Fact();
                 const auto &incoming = out[predecessor];
                 for (std::size_t i = 0; i < registers.size(); ++i) {
                     State state = incoming[i];
@@ -192,7 +200,7 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
                     states[i] = merge(states[i], state);
                 }
             }
-            if (!joins && !predecessors.empty()) {
+            if (useFacts && !joins && !predecessors.empty()) {
                 facts[basicBlock] = edgeFact(predecessors.front(), basicBlock);
             }
             // A new execution of the defining block changes the condition.
@@ -208,15 +216,6 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
                 changed = true;
             }
         }
-    }
-    if (changed) {
-        // Use the reads without any definition only.
-        foreach (const auto &statementReads, reads) {
-            foreach (const auto &read, statementReads.second) {
-                if (dataflow.getDefinitions(read.second.first).empty()) reads_.push_back(read.second);
-            }
-        }
-        return;
     }
 
     foreach (const auto *basicBlock, function->basicBlocks()) {

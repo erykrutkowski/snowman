@@ -458,7 +458,8 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
                     locationAndPlacement.second.inCalls.size() + locationAndPlacement.second.undecided ==
                         referrers.calls.size())) proven.push_back(location);
             }
-        } else {
+        } else if (unknownBody || variadic || jniCall) {
+            // Otherwise, a few callers left an unused value in the register.
             foreach (const auto &callAndLocation, locationAndPlacement.second.inCalls) {
                 if (callAndLocation.second.addr() == locationAndPlacement.first.addr()) {
                     extraArguments[callAndLocation.first].push_back(callAndLocation.second);
@@ -636,6 +637,15 @@ bool SignatureAnalyzer::computeReturnValue(const CalleeId &calleeId) {
                 }
             }
         }
+    } else if (returnValueLocation && !convention->returnValueExtensions().empty() && !referrers.calls.empty()) {
+        // They can also use only the lowest bits of a single register.
+        auto size = returnValueLocation.size();
+        foreach (auto function, referrers.functions) {
+            foreach (auto ret, nc::find(function2returns_, function)) {
+                size = std::max(size, getReturnedSize(ret, returnValueLocation));
+            }
+        }
+        returnValueLocation = returnValueLocation.resized(size);
     }
 
     auto &oldReturnValueLocation = id2returnValue_[calleeId];
@@ -1112,6 +1122,41 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
             if (transferred.front().covers(*it)) {
                 result.erase(it);
                 break;
+            }
+        }
+    }
+    return result;
+}
+
+BitSize SignatureAnalyzer::getReturnedSize(const Jump *jump, const MemoryLocation &location) {
+    const auto *function = jump->basicBlock()->function();
+    const auto &dataflow = *dataflows_.at(function);
+    BitSize result = 0;
+
+    foreach (const auto &locationAndTerm, hooks_.getReturnHook(jump)->speculativeReturnValueTerms()) {
+        const auto &reg = locationAndTerm.first;
+        if (!reg.covers(location) || reg.addr() != location.addr()) continue;
+
+        const auto &chunks = dataflow.getDefinitions(locationAndTerm.second).chunks();
+        // An argument that is still in its register is returned as is.
+        if (chunks.empty()) return reg.size();
+        foreach (const auto &chunk, chunks) {
+            foreach (const Term *definition, chunk.definitions()) {
+                const auto part = intersect(definition, chunk.location());
+                if (!part) continue;
+                BitSize size = part.endAddr() - reg.addr();
+                const auto *assignment = definition->statement() ? definition->statement()->asAssignment() : nullptr;
+                if (assignment && assignment->left() == definition && definition->size() == reg.size()) {
+                    // A write to a narrow register clears the rest.
+                    const auto *extension = assignment->right()->asUnaryOperator();
+                    const auto *constant = assignment->right()->asConstant();
+                    if (extension && extension->operatorKind() == UnaryOperator::ZERO_EXTEND) {
+                        size = std::min<BitSize>(size, extension->operand()->size());
+                    } else if (constant && constant->value().value() <= 0xffffffff) {
+                        size = std::min<BitSize>(size, 32);
+                    }
+                }
+                result = std::max(result, size);
             }
         }
     }
