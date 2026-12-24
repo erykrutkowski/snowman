@@ -99,6 +99,12 @@ public:
     }
 
     /**
+     * \return All basic blocks in reverse postorder: each block comes after
+     *         its predecessors, except those that jump back to it.
+     */
+    std::vector<const BasicBlock *> getReversePostorder() const;
+
+    /**
      * Prints the CFG in DOT format into a stream.
      *
      * \param[in] out Output stream.

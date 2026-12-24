@@ -119,6 +119,9 @@ void DataflowAnalyzer::interpret(const CFG &cfg) {
     /* Mapping of a basic block to the definitions reaching its end. */
     boost::unordered_map<const BasicBlock *, ReachingDefinitions> outDefinitions;
 
+    /* Values and definitions reach most blocks in one iteration in this order. */
+    const auto basicBlocks = cfg.getReversePostorder();
+
     /* Mapping of a basic block to the registers that can contain the caller's values at its end. */
     boost::unordered_map<const BasicBlock *, std::uint64_t> outEntryValues;
 
@@ -137,7 +140,7 @@ void DataflowAnalyzer::interpret(const CFG &cfg) {
         /*
          * Run abstract interpretation on all basic blocks.
          */
-        foreach (auto basicBlock, cfg.basicBlocks()) {
+        foreach (auto basicBlock, basicBlocks) {
             ReachingDefinitions definitions;
 
             entryValues_ = basicBlock == entry_ && !entryLocations_.empty() ?
