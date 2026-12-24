@@ -501,7 +501,11 @@ void TreePrinter::doPrint(const CallOperator *node) {
         auto comment = node->comment();
         out_ << "/* " << comment.replace("*/", "* /") << " */ ";
     }
+    // The call binds stronger than a dereference or a cast of the pointer.
+    const bool braces = std::abs(getPrecedence(node->callee())) > std::abs(getPrecedence(node));
+    if (braces) out_ << '(';
     print(node->callee());
+    if (braces) out_ << ')';
     out_ << '(';
     bool comma = false;
     foreach (const auto &argument, node->arguments()) {

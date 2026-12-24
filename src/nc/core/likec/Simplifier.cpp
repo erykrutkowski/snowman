@@ -670,6 +670,9 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
     }
     if (node->castKind() == Typecast::REINTERPRET_CAST && node->type()->isInteger() && operandType->isInteger()) {
         node->setCastKind(Typecast::STATIC_CAST);
+    } else if (node->castKind() == Typecast::STATIC_CAST && (node->type()->isPointer() || operandType->isPointer())) {
+        // Removing an inner cast can expose a pointer.
+        node->setCastKind(Typecast::REINTERPRET_CAST);
     }
 
     return node;
