@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 
 #include <boost/unordered_map.hpp>
+#include <boost/unordered_set.hpp>
 
 #include <nc/common/CancellationToken.h>
 #include <nc/common/LogToken.h>
@@ -17,6 +18,7 @@
 #include <nc/core/ir/MemoryLocation.h>
 
 #include "ArmJni.h"
+#include "EntryValues.h"
 #include "CalleeId.h"
 
 namespace nc {
@@ -78,6 +80,18 @@ class SignatureAnalyzer {
 
     /** Mapping from a function to the term use information for this function. */
     boost::unordered_map<const Function *, std::unique_ptr<dflow::Uses>> function2uses_;
+
+    /** Mapping from a function to the places where argument registers keep their values from the entry. */
+    boost::unordered_map<const Function *, EntryValues> function2entryValues_;
+
+    /** Mapping from a variadic function to the registers it only saves for va_arg. */
+    boost::unordered_map<const Function *, std::vector<MemoryLocation>> function2savedRegisters_;
+
+    /** Mapping from a callee id to those of its formal arguments that the function certainly reads. */
+    boost::unordered_map<CalleeId, std::vector<MemoryLocation>> id2provenArguments_;
+
+    /** Callees that accept a variable number of arguments. */
+    boost::unordered_set<CalleeId> variadic_;
 
     /** Mapping from a callee id to the list of its formal arguments. */
     boost::unordered_map<CalleeId, std::vector<MemoryLocation>> id2arguments_;
@@ -155,12 +169,24 @@ private:
     bool computeReturnValue(const CalleeId &calleeId);
 
     /**
+     * Finds argument registers that the function only saves to its stack frame
+     * without reading them back. This is how variadic functions begin.
+     *
+     * \param[in] function      Valid pointer to a function.
+     * \param[in] convention    Calling convention of the function.
+     *
+     * \return The saved registers, or an empty list if the function is not variadic.
+     */
+    std::vector<MemoryLocation> getSavedRegisters(const Function *function, const Convention &convention);
+
+    /**
      * \param[in] function Valid pointer to a function.
      *
      * \return Memory locations in the function that are read in the function,
-     *         but whose value is not defined before it is read.
+     *         but whose value is not defined before it is read. The flag is
+     *         false if only a guess about a call shows the read.
      */
-    std::vector<MemoryLocation> getUndefinedUses(const Function *function);
+    std::vector<std::pair<MemoryLocation, bool>> getUndefinedUses(const Function *function);
 
     /**
      * \param[in] call Valid pointer to a call statement.

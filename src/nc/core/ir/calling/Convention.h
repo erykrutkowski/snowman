@@ -128,15 +128,21 @@ public:
      * are enumerated in the group. Then, the arguments from the second group,
      * and so on. If some memory location in a certain group does not have
      * a corresponding argument, then the arguments that belong to subsequent
-     * locations in the same group are not copied into the resulting sequence.
+     * locations in the same group are not copied into the resulting sequence,
+     * unless they are proven. In this case the location belongs to an unused
+     * parameter, and it is copied, too.
      * Moreover, stack arguments are copied into the result only if any group
      * has all its memory locations filled with arguments.
      *
      * \param arguments List of memory locations.
+     * \param proven    Those of the arguments that certainly exist.
+     * \param maxHole   Maximal number of consecutive unused parameters.
      *
      * \return Sorted list of memory locations.
      */
-    std::vector<MemoryLocation> sortArguments(std::vector<MemoryLocation> arguments) const;
+    std::vector<MemoryLocation> sortArguments(std::vector<MemoryLocation> arguments,
+                                              const std::vector<MemoryLocation> &proven = std::vector<MemoryLocation>(),
+                                              std::size_t maxHole = -1) const;
 
     /**
      * \return List of memory locations that can be used for passing return values.

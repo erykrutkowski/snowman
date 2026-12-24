@@ -140,6 +140,8 @@ set(SOURCES
     core/ir/calling/Convention.h
     core/ir/calling/EntryHook.cpp
     core/ir/calling/EntryHook.h
+    core/ir/calling/EntryValues.cpp
+    core/ir/calling/EntryValues.h
     core/ir/calling/FunctionSignature.h
     core/ir/calling/Hooks.cpp
     core/ir/calling/Hooks.h

@@ -100,10 +100,13 @@ def controls(cli, tools, root, flags, a64):
     build(tools, [*flags, "-O2"], "arm_jni_controls.c", path)
     for name in ("normal", "stripped"):
         text = run(cli, path / (name + ".so"))
-        # Each control uses only its fourth register. Neither a malformed
-        # descriptor nor conflicting aliases justify adding a prefix.
+        # Each control uses only its fourth register. The three unused
+        # parameters before it are positional. A malformed descriptor or
+        # conflicting aliases must not change their types.
         fn = re.findall(r"\b(?:ordinary_gap|Java_\w+)\(([^)]*)\) \{", text)
-        assert len(fn) == 10 and not any(fn), text
+        reg = "x" if a64 else "r"
+        assert len(fn) == 10 and all([p.split()[-1][1:] for p in args.split(", ")] == list("0123") and
+                                     args.count(reg) >= 3 for args in fn), text
         assert "(Lbroken)" not in text and "([V)" not in text and "(L;)" not in text, text
 
     path = root / "table"
