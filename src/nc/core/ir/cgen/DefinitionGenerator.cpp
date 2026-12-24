@@ -1246,6 +1246,19 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                 };
                 narrow(left);
                 narrow(right);
+            } else if ((width == 8 || width == 16) && leftType->size() == width && rightType->size() == width) {
+                // Equal bytes compare unequal if their promotions extend the
+                // sign of just one. Prefer the declared type to a constant's.
+                const auto *leftOperand = parent().makeType(leftType);
+                const auto *rightOperand = parent().makeType(rightType);
+                if (leftOperand->isInteger() && rightOperand->isInteger()) {
+                    const bool constant = left->is<likec::IntegerConstant>();
+                    if (constant || leftOperand != rightOperand || right->is<likec::IntegerConstant>()) {
+                        auto &operand = constant ? left : right;
+                        operand = std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                            constant ? rightOperand : leftOperand, std::move(operand));
+                    }
+                }
             }
             return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::EQ, std::move(left), std::move(right));
         }
@@ -1320,6 +1333,26 @@ std::unique_ptr<likec::CallOperator> DefinitionGenerator::makeIntrinsicCall(QLat
         name, std::make_unique<likec::FunctionPointerType>(parent().tree().pointerSize(), returnType)));
 }
 
+namespace {
+
+/** Whether an address belongs to a table for the linker or unwinder. */
+bool isLinkerTable(const image::Image &image, ByteAddr address) {
+    const auto *section = image.getSectionContainingAddress(address);
+    if (!section) return false;
+    const auto &name = section->name();
+    static const char *const tables[] = {".dynsym", ".dynstr", ".hash", ".interp", ".ARM.exidx", ".ARM.extab"};
+    static const char *const prefixes[] = {".gnu.hash", ".gnu.version", ".rel.", ".rela.", ".relr.", ".note", ".eh_frame"};
+    for (const char *table : tables) {
+        if (name == QLatin1String(table)) return true;
+    }
+    for (const char *prefix : prefixes) {
+        if (name.startsWith(QLatin1String(prefix))) return true;
+    }
+    return false;
+}
+
+} // anonymous namespace
+
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term *term, const SizedValue &value) {
     const types::Type *type = parent().types().getType(term);
     if (type->isFloat() && !type->isInteger() && (value.size() == 32 || value.size() == 64)) {
@@ -1343,7 +1376,16 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
 #endif
 
 #ifdef NC_PREFER_CSTRINGS_TO_CONSTANTS
-    {
+    // Shared libraries start at address zero, so any small number is also
+    // the address of a symbol name or a hash bucket. Code never refers to
+    // these tables. An address computed as an integer must also start a
+    // string, not point into the middle of one.
+    auto startsString = [&]() {
+        const auto previous = image::Reader(&parent().image()).readInt<uint8_t>(value.value() - 1, 1, ByteOrder::LittleEndian);
+        return !previous || *previous == 0;
+    };
+    if (!isLinkerTable(parent().image(), value.value()) &&
+        (type->isPointer() || !type->isInteger() || startsString())) {
         auto isAscii = [](const QString &string) -> bool {
             foreach (QChar c, string) {
                 if (c >= 0x80 || (c < 0x20 && c != '\r' && c != '\n' && c != '\t')) {

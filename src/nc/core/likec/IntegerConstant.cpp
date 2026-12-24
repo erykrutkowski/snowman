@@ -29,18 +29,23 @@ namespace core {
 namespace likec {
 
 IntegerConstant::IntegerConstant(const SizedValue &value, const IntegerType *type):
-    Expression(INTEGER_CONSTANT), value_(value), type_(type)
+    Expression(INTEGER_CONSTANT), value_(value), type_(type), signSpelled_(false)
 {
     assert(value.size() == type->size());
 }
 
 IntegerConstant::IntegerConstant(ConstantValue value, const IntegerType *type):
-    Expression(INTEGER_CONSTANT), value_(SizedValue(type->size(), value)), type_(type)
+    Expression(INTEGER_CONSTANT), value_(SizedValue(type->size(), value)), type_(type), signSpelled_(false)
 {}
 
 void IntegerConstant::setValue(const SizedValue &value) {
     assert(value.size() == type_->size());
     value_ = value;
+}
+
+bool IntegerConstant::isPrintedNegative() const {
+    if (type_->isUnsigned() || value_.size() <= 1 || value_.signedValue() >= 0) return false;
+    return signSpelled_ || value_.signedValue() >= -100;
 }
 
 } // namespace likec

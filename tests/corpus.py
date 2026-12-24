@@ -97,7 +97,7 @@ def corpus(nocode, cc, cxx, out, optimization):
     # Compile the actual emitted source unchanged. The control and class examples are for
     # structural checks only, since the decompiler does not recover full C++ types.
     objects = []
-    for source, functions in (("folding.c", ("masked", "bounded", "rotate_fields", "combine")),
+    for source, functions in (("folding.c", ("masked", "bounded", "rotate_fields", "combine", "below", "widen")),
                               ("lanes.S", ("read_high", "vector_roundtrip", "extract_byte", "extract_bit", "clear_high",
                                            "scalar_single", "scalar_double", "sub_one", "add_one", "borrow_out",
                                            "carry_out", "sub_equal", "add_overflow", "sub_overflow",
