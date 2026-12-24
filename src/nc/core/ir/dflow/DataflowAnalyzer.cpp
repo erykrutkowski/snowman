@@ -354,7 +354,10 @@ bool DataflowAnalyzer::findFrameObjects() {
      * Accessed locations in the stack frame and offsets of saved registers.
      */
     std::vector<MemoryLocation> locations;
+    std::set<MemoryLocation> written;
+    std::set<MemoryLocation> computed; // Written with something else than an argument or a preserved register.
     std::set<ByteSize> savedRegisters;
+    std::set<ByteSize> addressed; // Offsets of variables that have a pointer to them.
     foreach (const auto &termAndLocation, dataflow().term2location()) {
         const auto *term = termAndLocation.first;
         const auto &location = termAndLocation.second;
@@ -364,9 +367,12 @@ bool DataflowAnalyzer::findFrameObjects() {
 
         const auto *source = term->isWrite() ? term->source() : nullptr;
         if (!source) continue;
+        written.insert(location);
+        if (const auto offset = getLocalOffset(term)) addressed.insert(*offset);
         bool isSaved = dataflow().getValue(source)->isReturnAddress();
         if (const auto *unary = source->asUnaryOperator()) source = unary->operand(); // FLOAT_VALUE of a vector register.
         if (source->asMemoryLocationAccess() && dataflow().getDefinitions(source).empty()) isSaved = true;
+        if (!isSaved) computed.insert(location);
         if (isSaved) savedRegisters.insert(location.addr() / CHAR_BIT);
     }
 
@@ -497,6 +503,20 @@ bool DataflowAnalyzer::findFrameObjects() {
         }
     }
 
+    foreach (const auto &termAndEscape, dataflow().escapes()) {
+        addressed.insert(termAndEscape.second.offset);
+    }
+
+    // Locations that the function only writes to.
+    auto unread = written;
+    foreach (const auto &termAndLocation, dataflow().term2location()) {
+        const auto &location = termAndLocation.second;
+        if (!termAndLocation.first->isRead() || !location || location.domain() != MemoryDomain::STACK) continue;
+        for (auto i = unread.begin(); i != unread.end();) {
+            i = i->overlaps(location) ? unread.erase(i) : std::next(i);
+        }
+    }
+
     /*
      * Buffers that only other functions access. They end where something
      * else in the frame starts.
@@ -504,17 +524,43 @@ bool DataflowAnalyzer::findFrameObjects() {
     foreach (const auto &termAndEscape, dataflow().escapes()) {
         const auto begin = termAndEscape.second.offset;
         auto end = getLimit(begin);
-        bool isAccessed = false;
+        const auto next = addressed.upper_bound(begin);
+        if (next != addressed.end()) end = std::min(end, *next);
+
+        BitAddr accessed = begin * CHAR_BIT;
+        BitAddr nextLocation = end * CHAR_BIT;
         foreach (const auto &location, locations) {
             if (location.endAddr() <= begin * CHAR_BIT) continue;
-            isAccessed = isAccessed || location.addr() <= begin * CHAR_BIT;
-            end = std::min<ByteSize>(end, (location.addr() - (CHAR_BIT - 1)) / CHAR_BIT);
+            if (location.addr() <= begin * CHAR_BIT) accessed = std::max(accessed, location.endAddr());
+            nextLocation = std::min(nextLocation, location.addr());
         }
-        if (isAccessed) continue;
-        foreach (const auto &otherTermAndEscape, dataflow().escapes()) {
-            if (otherTermAndEscape.second.offset > begin) end = std::min(end, otherTermAndEscape.second.offset);
+        if (accessed == begin * CHAR_BIT) {
+            addObject(begin, (nextLocation - (CHAR_BIT - 1)) / CHAR_BIT);
+            continue;
         }
-        addObject(begin, end);
+
+        // The function also initializes the object. A compiler removes a
+        // store of a value that nobody reads, so the callee reads it. There
+        // can be padding between two fields. The function can read some of
+        // the fields itself. An unused argument is stored without
+        // optimizations, too: it says nothing about the variables before it.
+        const auto first = accessed;
+        auto last = first;
+        bool isRead = false;
+        for (auto i = written.lower_bound(MemoryLocation(MemoryDomain::STACK, first, 1));
+             i != written.end() && i->domain() == MemoryDomain::STACK && i->addr() < end * CHAR_BIT; ++i) {
+            const auto &location = *i;
+            if (location.addr() < accessed) continue;
+            const auto size = std::min<BitSize>(location.size(), 64);
+            if (location.addr() - accessed >= size || location.addr() % size) break;
+            accessed = location.endAddr();
+            if (!nc::contains(unread, location)) {
+                isRead = true;
+            } else if (!isRead || nc::contains(computed, location)) {
+                last = accessed;
+            }
+        }
+        if (last != first) addObject(begin, std::min<ByteSize>(end, last / CHAR_BIT));
     }
     if (objects.empty()) return false;
 
@@ -1235,6 +1281,7 @@ void DataflowAnalyzer::handleEscape(const Term *term, const MemoryLocation &memo
             if (definition->accessType() == Term::MAY_WRITE) return true;
             if (dataflow().getValue(definition)->isReturnAddress()) return true;
             const auto *source = definition->source();
+            if (source && source->asUnaryOperator()) source = source->asUnaryOperator()->operand(); // FLOAT_VALUE of a vector register.
             return source && source->asMemoryLocationAccess() && dataflow().getDefinitions(source).empty();
         });
     };
