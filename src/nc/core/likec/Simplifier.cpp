@@ -622,7 +622,13 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
                 }
             }
         } else if (auto unary = node->operand()->as<UnaryOperator>()) {
-            if (unary->operatorKind() == UnaryOperator::NEGATION) narrowUnsigned(unary->operand());
+            const auto *source = typeCalculator_.getType(unary)->as<IntegerType>();
+            if (unary->operatorKind() == UnaryOperator::NEGATION && source && source->isSigned() &&
+                source->size() == target->size()) {
+                // The smallest signed number has no negative counterpart.
+                unary->operand() = simplify(std::make_unique<Typecast>(Typecast::STATIC_CAST, target, std::move(unary->operand())));
+                return std::move(node->operand());
+            }
         }
     }
 

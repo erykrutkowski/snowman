@@ -504,6 +504,20 @@ private:
     const Term *getSubstitute(const Term *read);
 
     /**
+     * Like the previous function, but the given term can also read only the
+     * low part of the value.
+     */
+    const Term *getSubstitutedDefinition(const Term *read);
+
+    /**
+     * \param[in] read  Valid pointer to a term being read.
+     * \param[in] write Valid pointer to its definition.
+     *
+     * \return True if both are integers, and the term reads the low part of the register.
+     */
+    bool isLowPart(const Term *read, const Term *write);
+
+    /**
      * \param[in] write Valid pointer to a write term.
      *
      * \return True iff the write->source() can be safely put

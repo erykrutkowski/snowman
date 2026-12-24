@@ -1067,6 +1067,17 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
         if (const Term *substitute = getSubstitute(term)) {
             return makeExpression(substitute);
         }
+        if (const Term *whole = getSubstitutedDefinition(term)) {
+            // An instruction reads the low part of a register, and often
+            // another one wrote only this part.
+            const auto *extension = whole->asUnaryOperator();
+            if (extension && extension->operand()->size() >= term->size() &&
+                (extension->operatorKind() == UnaryOperator::ZERO_EXTEND ||
+                 extension->operatorKind() == UnaryOperator::SIGN_EXTEND) &&
+                parent().makeType(parent().types().getType(extension->operand()))->isInteger()) whole = extension->operand();
+            return std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                parent().makeType(parent().types().getType(term)), makeExpression(whole));
+        }
     }
 
     if (parent().variables().getVariable(term)) {
@@ -2075,6 +2086,11 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const
 }
 
 const Term *DefinitionGenerator::getSubstitute(const Term *read) {
+    const auto *source = getSubstitutedDefinition(read);
+    return source && source->size() == read->size() ? source : nullptr;
+}
+
+const Term *DefinitionGenerator::getSubstitutedDefinition(const Term *read) {
     assert(read != nullptr);
     assert(read->isRead());
     assert(liveness_.isLive(read));
@@ -2085,6 +2101,15 @@ const Term *DefinitionGenerator::getSubstitute(const Term *read) {
         }
     }
     return nullptr;
+}
+
+bool DefinitionGenerator::isLowPart(const Term *read, const Term *write) {
+    const auto &part = dataflow_.getMemoryLocation(read);
+    const auto &whole = dataflow_.getMemoryLocation(write);
+    return isRegisterLocation(whole) && whole.size() == 64 && part.domain() == whole.domain() && part.addr() == whole.addr() &&
+           (part.size() == 8 || part.size() == 16 || part.size() == 32) &&
+           parent().makeType(parent().types().getType(read))->isInteger() &&
+           parent().makeType(parent().types().getType(write->source()))->isInteger();
 }
 
 bool DefinitionGenerator::isSubstituted(const Term *write) {
@@ -2146,7 +2171,7 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
         }
 
         if (liveness_.isLive(read)) {
-            if (dataflow_.getMemoryLocation(read) != memoryLocation) {
+            if (dataflow_.getMemoryLocation(read) != memoryLocation && !isLowPart(read, write)) {
                 return false;
             }
 
@@ -2210,7 +2235,7 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
         return true;
     }
 
-    if (auto substitute = getSubstitute(term)) {
+    if (auto substitute = getSubstitutedDefinition(term)) {
         return canBeMoved(substitute, destination);
     }
 
