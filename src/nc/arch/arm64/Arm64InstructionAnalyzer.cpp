@@ -328,7 +328,11 @@ class Lifter {
         const unsigned count = s < r ? s + 1 : s - r + 1;
         const unsigned offset = s < r ? width - r : 0;
         auto field = r && !offset ? factory.value(unsigned_(src) >> constant(r, width)) : src;
-        if (op == 0 && (count == 8 || count == 16 || count == 32)) {
+        if (op != 1 && width == 64 && count == 32 && (offset || !r)) {
+            // SXTW and a scaled index use Wn. The rest of Xn can be garbage.
+            const auto low = read(rn, 32);
+            field = op == 0 ? factory.value(sign_extend(low, 64)) : factory.value(zero_extend(low, 64));
+        } else if (op == 0 && (count == 8 || count == 16 || count == 32)) {
             field = factory.value(sign_extend(truncate(field, count), width));
         } else {
             field = factory.value(field & constant(lowMask(count), width));
@@ -350,6 +354,10 @@ class Lifter {
         const unsigned operation = (word >> 29) & 3;
         const Bits mask = immediate ? logicalMask(word, width) : 0;
         if (immediate && !mask) return false;
+        if (operation == 0 && width == 64 && mask == 0xffffffff && rd != 31) {
+            write(rd, zero_extend(read(rn, 32), 64));
+            return true;
+        }
         auto left = read(rn, width);
         auto right = immediate ? factory.value(constant(mask, width))
                                : shifted((word >> 22) & 3, (word >> 10) & 63);

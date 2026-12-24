@@ -81,6 +81,9 @@ def check(nocode, path):
     ]:
         write(*words)
         result_text = run(nocode, path)
+        if result.startswith("0xffffff"):
+            # The unsigned type shows that the upper half of X0 is clear.
+            assert "uint32_t fun_" in result_text, (words, result_text)
         assert f"return {result};" in result_text and "__asm__" not in result_text, (words, result_text)
     # X1 = -7. Only ADD allows the simplifier to swap the operands.
     for op, expression in ((0x8b000020, "x0 - 7"), (0x8b010000, "x0 - 7"),
@@ -89,7 +92,7 @@ def check(nocode, path):
         assert f"return {expression};" in run(nocode, path)
     write(0x92800000, 0xd2800001, 0xf100003f, 0x1a810000, RET)  # CSEL W0, W0, W1, EQ
     output = run(nocode, path)
-    assert "0xffffffff" in output and "__asm__" not in output, output
+    assert "uint32_t fun_" in output and "0xffffffff" in output and "__asm__" not in output, output
     write(0xb4000060, MOV42, RET, MOV7, RET)  # CBZ
     output = run(nocode, path)
     assert "if (" in output and "return 7;" in output and "return 42;" in output, output
