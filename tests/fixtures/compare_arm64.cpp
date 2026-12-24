@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <bit>
 #include <cstdio>
 
 namespace original {

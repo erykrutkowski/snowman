@@ -37,7 +37,9 @@ public:
     // LDAPR also came later. NDK libraries select them at run time.
     bool isAuthenticatedBranch() const;
     bool isAtomic() const;
-    bool decoded() const { return decoded_ || isCtz() || isAuthenticatedBranch() || isAtomic(); }
+    // Dot products and rounding multiply-accumulate.
+    bool isVectorExtension() const;
+    bool decoded() const { return decoded_ || isCtz() || isAuthenticatedBranch() || isAtomic() || isVectorExtension(); }
     bool isUnknown() const override;
     uint32_t encoding() const;
     void print(QTextStream &out) const override;

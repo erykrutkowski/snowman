@@ -350,7 +350,9 @@ if(NC_ENABLE_ARM64)
     target_compile_definitions(nc PRIVATE NC_ENABLE_ARM64)
     target_sources(nc PRIVATE
         arch/arm64/Arm64Architecture.cpp
-        arch/arm64/Arm64InstructionAnalyzer.cpp)
+        arch/arm64/Arm64InstructionAnalyzer.cpp
+        arch/arm64/Arm64VectorDecoder.cpp
+        arch/arm64/Arm64VectorDecoder.h)
 endif()
 if(NC_ENABLE_MIPS)
     target_compile_definitions(nc PRIVATE NC_ENABLE_MIPS)

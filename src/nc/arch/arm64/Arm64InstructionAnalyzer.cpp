@@ -2,9 +2,14 @@
 /* See doc/licenses.asciidoc for the licensing information. */
 
 #include "Arm64Architecture.h"
+#include "Arm64VectorDecoder.h"
 
 #include <cstdint>
 #include <functional>
+#include <string>
+#include <vector>
+
+#include <boost/optional.hpp>
 
 #include <nc/common/CheckedCast.h>
 #include <nc/common/make_unique.h>
@@ -102,6 +107,22 @@ class Lifter {
         writeTo(append, index, std::move(expression), stack);
     }
 
+    /** Calls a function that has no counterpart among the operators. */
+    TermExpression helper(const std::string &name, const std::vector<TermExpression> &arguments, unsigned size = 64,
+                          core::ir::Helper::Representation representation = core::ir::Helper::BITS) const {
+        std::vector<std::unique_ptr<core::ir::Term>> operands;
+        for (const auto &argument : arguments) operands.push_back(argument.term()->clone());
+        return term(std::make_unique<core::ir::Helper>(name, std::move(operands), size, representation));
+    }
+
+    /** An argument that must be a constant. */
+    TermExpression immediate(unsigned value) const { return factory.value(constant(value, 32)); }
+
+    /** Rotates to the right. The function uses the count modulo the size of the value. */
+    TermExpression rotate(const TermExpression &value, const TermExpression &count) const {
+        return helper("std::rotr", {value, count}, value.size());
+    }
+
     TermExpression shifted(unsigned type, unsigned amount) const {
         auto source = read(rm, width);
         const auto count = constant(amount, width);
@@ -110,7 +131,7 @@ class Lifter {
             case 0: return factory.value(source << count);
             case 1: return factory.value(unsigned_(source) >> count);
             case 2: return factory.value(signed_(source) >> count);
-            default: return factory.value((unsigned_(source) >> count) | (source << constant(width - amount, width)));
+            default: return rotate(source, immediate(amount));
         }
     }
 
@@ -287,12 +308,7 @@ class Lifter {
             case 0: write(rd, value << count); break;
             case 1: write(rd, unsigned_(value) >> count); break;
             case 2: write(rd, signed_(value) >> count); break;
-            case 3: {
-                // RORV by zero must not shift either operand by its width.
-                const auto back = (constant(width, width) - count) & mask;
-                write(rd, (unsigned_(value) >> count) | (value << back));
-                break;
-            }
+            case 3: write(rd, rotate(value, read(rm, 32))); break;
         }
     }
 
@@ -424,10 +440,11 @@ class Lifter {
     void writeFloat(const Block &out, unsigned index, TermExpression result) const {
         const auto size = result.size();
         out[fp(index, size) ^= std::move(result)];
-        // Discard the previous high lane without inventing a double result.
+        // The rest of the register becomes zero. It is not a part of the number.
         if (size == 32) {
             const auto loc = Registers::getRegister(Registers::D0 + index)->memoryLocation();
-            out[kill(MemoryLocationExpression(core::ir::MemoryLocation(loc.domain(), 32, 32)))];
+            out[MemoryLocationExpression(core::ir::MemoryLocation(loc.domain(), 32, 32)) ^=
+                term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::CLEARED_BITS, 32))];
         }
         out[high(index) ^= constant(0, 64)];
     }
@@ -476,8 +493,386 @@ class Lifter {
         return factory.value(value * constant(size == 8 ? 0x0101010101010101ULL : 0x0001000100010001ULL, 64));
     }
 
+    /** Replaces an element. The value is zero-extended to 64 bits. */
+    void insertElement(unsigned index, unsigned position, unsigned size, TermExpression value) const {
+        const unsigned offset = position * size;
+        if (size < 64) {
+            if (offset % 64) value = factory.value(value << constant(offset % 64, 64));
+            value = factory.value((half(index, offset / 64) & constant(~(lowMask(size) << (offset % 64)), 64)) | value);
+        }
+        if (offset >= 64) append[high(index) ^= std::move(value)];
+        else append[fp(index, 64) ^= unary(core::ir::UnaryOperator::BITS_TO_FLOAT, std::move(value))];
+    }
+
+    /** Reads an element of a V register as a number. */
+    TermExpression number(unsigned index, unsigned position, unsigned size) const {
+        using U = core::ir::UnaryOperator;
+        if (!position) return fp(index, size);
+        auto bits = element(index, position, size);
+        return unary(U::BITS_TO_FLOAT, size == 64 ? bits : factory.value(truncate(std::move(bits), size)));
+    }
+
+    /** A whole V register as an argument. */
+    TermExpression combine(const std::string &type, const TermExpression &low, const TermExpression &upper) const {
+        return helper("vcombine_" + type, {low, upper}, 128);
+    }
+
+    /** Writes a V register that a helper function returns. */
+    void writeWhole(unsigned index, const std::string &type, const TermExpression &value) const {
+        writeVector(index, helper("vget_low_" + type, {value}), helper("vget_high_" + type, {value}));
+    }
+
+    /** The operation on numbers, if C++ has a counterpart. The addend comes first. */
+    boost::optional<TermExpression> numeric(const std::string &name, const std::vector<TermExpression> &x) const {
+        using U = core::ir::UnaryOperator;
+        using B = core::ir::BinaryOperator;
+        const auto size = x.front().size();
+        if (name == "vadd") return binary(B::FLOAT_ADD, x[0], x[1]);
+        if (name == "vsub") return binary(B::FLOAT_SUB, x[0], x[1]);
+        if (name == "vmul") return binary(B::FLOAT_MUL, x[0], x[1]);
+        if (name == "vdiv") return binary(B::FLOAT_DIV, x[0], x[1]);
+        if (name == "vabd") return unary(U::FLOAT_ABS, binary(B::FLOAT_SUB, x[0], x[1]));
+        if (name == "vfma") return binary(B::FLOAT_FMA, binary(B::FLOAT_MUL, x[1], x[2]), x[0]);
+        if (name == "vfms") return binary(B::FLOAT_FMA, binary(B::FLOAT_MUL, unary(U::FLOAT_NEGATE, x[1]), x[2]), x[0]);
+        if (name == "vneg") return unary(U::FLOAT_NEGATE, x[0]);
+        if (name == "vabs") return unary(U::FLOAT_ABS, x[0]);
+        if (name == "vsqrt") return unary(U::FLOAT_SQRT, x[0]);
+        if (name == "vrnd") return unary(U::FLOAT_TRUNC, x[0]);
+        if (name == "vrndm") return unary(U::FLOAT_FLOOR, x[0]);
+        if (name == "vrndp") return unary(U::FLOAT_CEIL, x[0]);
+        if (name == "vrnda") return unary(U::FLOAT_ROUND, x[0]);
+        // The names of the C library. FMAX returns NaN if any operand is NaN.
+        const bool single = size == 32;
+        const char *function = name == "vrndn" ? (single ? "roundevenf" : "roundeven") : name == "vrndx" ? "std::rint" : name == "vrndi" ? "std::nearbyint" :
+                               name == "vmaxnm" ? "std::fmax" : name == "vminnm" ? "std::fmin" :
+                               name == "vmax" ? (single ? "fmaximumf" : "fmaximum") : name == "vmin" ? (single ? "fminimumf" : "fminimum") : nullptr;
+        if (function) return helper(function, x, size, core::ir::Helper::FLOATS);
+        return boost::none;
+    }
+
+    /** The operation on 64-bit elements, if C++ has a counterpart. */
+    boost::optional<TermExpression> whole(const VectorOperation &operation, const std::vector<TermExpression> &x) const {
+        using U = core::ir::UnaryOperator;
+        const std::string name = operation.name, source = operation.source;
+        if (operation.type == 'f') {
+            if (source == "_s64" || source == "_u64") {
+                if (operation.immediate >= 0) return boost::none;
+                return unary(U::FLOAT_TO_BITS, unary(source == "_s64" ? U::FLOAT_FROM_SIGNED : U::FLOAT_FROM_UNSIGNED, x[0]));
+            }
+            std::vector<TermExpression> numbers;
+            for (const auto &bits : x) numbers.push_back(unary(U::BITS_TO_FLOAT, bits));
+            auto result = numeric(name, numbers);
+            if (result) return unary(U::FLOAT_TO_BITS, std::move(*result));
+            return boost::none;
+        }
+        const auto shift = constant(operation.immediate, 64);
+        if (name == "vadd") return factory.value(x[0] + x[1]);
+        if (name == "vsub") return factory.value(x[0] - x[1]);
+        if (name == "vneg") return factory.value(-x[0]);
+        if (name == "vshl_n") return factory.value(x[0] << shift);
+        if (name == "vshr_n" || name == "vsra_n") {
+            // Right shifts permit 64. Use zero or the sign mask in that case.
+            const bool all = operation.immediate == 64;
+            auto value = operation.type == 's' ? factory.value(signed_(x.back()) >> constant(all ? 63 : operation.immediate, 64)) :
+                         all ? zero() : factory.value(unsigned_(x.back()) >> shift);
+            return name == "vshr_n" ? value : factory.value(x[0] + value);
+        }
+        return boost::none;
+    }
+
+    /** Extends one 32-bit element to 64 bits. */
+    TermExpression extended(const TermExpression &bits, unsigned position, bool isSigned) const {
+        if (isSigned) return factory.value(position ? factory.value(signed_(bits) >> constant(32, 64)) :
+                                                      factory.value(sign_extend(factory.value(truncate(bits, 32)), 64)));
+        return factory.value(position ? factory.value(unsigned_(bits) >> constant(32, 64)) :
+                                        factory.value(bits & constant(0xffffffff, 64)));
+    }
+
+    // Lane arithmetic works on the two halves of the registers. The helper
+    // functions have the names and the meaning of the Arm C Language
+    // Extensions, but take and return plain integers with the same bits.
+    bool lanes() const {
+        using Kind = VectorOperation::Kind;
+        using U = core::ir::UnaryOperator;
+        VectorOperation operation;
+        if (!decodeVectorOperation(word, operation)) return false;
+        const bool full = !operation.scalar && word & (1u << 30);
+        const unsigned size = operation.size, count = 64 / size;
+        const std::string name = operation.name, function = operation.function();
+        const auto typeOf = [](char type, unsigned bits) { return type + std::to_string(bits); };
+        const auto type = typeOf(operation.type, size);
+
+        // Scalar forms of the same operations.
+        auto scalar = [&](unsigned index) {
+            return size == 32 ? factory.value(zero_extend(unary(U::FLOAT_TO_BITS, fp(index, 32)), 64)) : half(index, 0);
+        };
+        auto source = [&](unsigned index, unsigned part) { return operation.scalar ? scalar(index) : half(index, part); };
+        if (operation.scalar && operation.type == 'f' && !operation.source[0] && operation.kind == Kind::LANES && size >= 32) {
+            std::vector<TermExpression> numbers;
+            if (operation.accumulate) numbers.push_back(fp(rd, size));
+            numbers.push_back(fp(rn, size));
+            if (operation.lane >= 0) numbers.push_back(number(operation.laneRegister, operation.lane, size));
+            else if (!operation.unary) numbers.push_back(fp(rm, size));
+            if (auto result = numeric(name, numbers)) {
+                writeFloat(append, rd, std::move(*result));
+                return true;
+            }
+        }
+        auto finish = [&](TermExpression low, TermExpression upper, unsigned bits) {
+            if (operation.scalar) {
+                if (bits < 64) low = factory.value(low & constant(lowMask(bits), 64));
+                writeVector(rd, std::move(low), zero());
+            } else {
+                writeVector(rd, std::move(low), std::move(upper));
+            }
+        };
+        // The second operand, together with the position of its only used element.
+        auto second = [&](std::vector<TermExpression> &arguments, unsigned part) {
+            if (operation.lane >= 0) {
+                arguments.push_back(half(operation.laneRegister, operation.lane / count));
+                if (size < 64) arguments.push_back(immediate(operation.lane % count));
+            } else if (!operation.unary) {
+                arguments.push_back(source(rm, part));
+            }
+            if (operation.immediate >= 0) arguments.push_back(immediate(operation.immediate));
+        };
+
+        switch (operation.kind) {
+            case Kind::LANES: {
+                auto compute = [&](unsigned part) -> TermExpression {
+                    std::vector<TermExpression> arguments;
+                    if (operation.accumulate) arguments.push_back(source(rd, part));
+                    arguments.push_back(source(rn, part));
+                    if (size == 64) {
+                        auto operands = arguments;
+                        if (operation.lane >= 0) operands.push_back(half(operation.laneRegister, operation.lane));
+                        else if (!operation.unary) operands.push_back(source(rm, part));
+                        if (auto result = whole(operation, operands)) return *result;
+                    }
+                    second(arguments, part);
+                    auto named = operation;
+                    if (size == 64) named.lane = -1;
+                    return helper(named.function(), arguments);
+                };
+                finish(compute(0), full ? compute(1) : zero(), size);
+                break;
+            }
+            case Kind::PAIRS: {
+                auto compute = [&](const TermExpression &left, const TermExpression &right) -> TermExpression {
+                    if (size == 64) {
+                        auto single = operation;
+                        const auto base = "v" + name.substr(2);
+                        single.name = base.c_str();
+                        if (auto result = whole(single, {left, right})) return *result;
+                    }
+                    return helper(function, {left, right});
+                };
+                if (full) finish(compute(half(rn, 0), half(rn, 1)), compute(half(rm, 0), half(rm, 1)), 64);
+                else finish(compute(half(rn, 0), half(rm, 0)), zero(), 64);
+                break;
+            }
+            case Kind::ACROSS: {
+                const bool wide = name == "vaddlv";
+                const unsigned bits = wide ? 2 * size : size;
+                auto result = half(rn, 0);
+                if (wide) {
+                    result = helper(function, {result}, bits);
+                    if (full) result = factory.value(result + helper(function, {half(rn, 1)}, bits));
+                } else {
+                    if (full) result = helper(name.substr(0, name.size() - 1) + "_" + type, {result, half(rn, 1)});
+                    result = helper(function, {result}, bits);
+                }
+                finish(bits < 64 ? factory.value(zero_extend(result, 64)) : result, zero(), 64);
+                break;
+            }
+            case Kind::LONG: {
+                const unsigned part = full;
+                const char kind = operation.type == 'p' ? 'u' : operation.type;
+                const auto n = half(rn, part);
+                if (size == 32 && operation.type != 'p' && !operation.scalar) {
+                    const bool isSigned = operation.type == 's';
+                    const auto m = operation.lane >= 0 ? half(operation.laneRegister, operation.lane / 2) : half(rm, part);
+                    auto compute = [&](unsigned position) -> boost::optional<TermExpression> {
+                        if (operation.type == 'f') return unary(U::FLOAT_TO_BITS, unary(U::FLOAT_CONVERT, number(rn, 2 * part + position, 32), 64));
+                        const auto left = extended(n, position, isSigned);
+                        if (name == "vmovl") return left;
+                        if (name == "vshll_n") return factory.value(left << constant(operation.immediate, 64));
+                        const auto right = extended(m, operation.lane >= 0 ? operation.lane % 2 : position, isSigned);
+                        if (name == "vaddl") return factory.value(left + right);
+                        if (name == "vsubl") return factory.value(left - right);
+                        if (name == "vmull") return factory.value(left * right);
+                        if (name == "vmlal") return factory.value(half(rd, position) + factory.value(left * right));
+                        if (name == "vmlsl") return factory.value(half(rd, position) - factory.value(left * right));
+                        return boost::none;
+                    };
+                    if (auto low = compute(0)) {
+                        writeVector(rd, std::move(*low), std::move(*compute(1)));
+                        break;
+                    }
+                }
+                std::vector<TermExpression> arguments;
+                if (operation.accumulate) {
+                    arguments.push_back(combine(typeOf(kind, 2 * size), half(rd, 0), operation.scalar ? zero() : half(rd, 1)));
+                }
+                arguments.push_back(n);
+                second(arguments, part);
+                const auto result = helper(function, arguments, 128);
+                const auto wide = typeOf(kind, size == 64 ? 64 : 2 * size);
+                finish(helper("vget_low_" + wide, {result}), operation.scalar ? zero() : helper("vget_high_" + wide, {result}), 2 * size);
+                break;
+            }
+            case Kind::WIDE: {
+                if (size == 32) {
+                    const auto m = half(rm, full);
+                    auto compute = [&](unsigned position) {
+                        const auto right = extended(m, position, operation.type == 's');
+                        return name == "vaddw" ? factory.value(half(rn, position) + right) : factory.value(half(rn, position) - right);
+                    };
+                    writeVector(rd, compute(0), compute(1));
+                } else {
+                    const auto wide = typeOf(operation.type, 2 * size);
+                    writeWhole(rd, wide, helper(function, {combine(wide, half(rn, 0), half(rn, 1)), half(rm, full)}, 128));
+                }
+                break;
+            }
+            case Kind::NARROW: {
+                const auto upper = operation.scalar ? zero() : half(rn, 1);
+                auto result = zero();
+                if (size == 64 && (name == "vmovn" || name == "vshrn_n")) {
+                    auto low = half(rn, 0), top = upper;
+                    if (operation.immediate >= 0) {
+                        low = factory.value(unsigned_(low) >> constant(operation.immediate, 64));
+                        top = factory.value(unsigned_(top) >> constant(operation.immediate, 64));
+                    }
+                    result = factory.value((low & constant(0xffffffff, 64)) | (top << constant(32, 64)));
+                } else {
+                    std::vector<TermExpression> arguments = {combine(type, half(rn, 0), upper)};
+                    if (!operation.unary) arguments.push_back(combine(type, half(rm, 0), half(rm, 1)));
+                    if (operation.immediate >= 0) arguments.push_back(immediate(operation.immediate));
+                    result = helper(function, arguments);
+                }
+                if (full) append[high(rd) ^= std::move(result)];
+                else finish(std::move(result), zero(), size / 2);
+                break;
+            }
+        }
+        return true;
+    }
+
+    /** Operations that move elements, and cryptographic operations on whole registers. */
+    bool rearrangement() const {
+        const bool full = word & (1u << 30);
+        const unsigned size = 8u << ((word >> 22) & 3);
+        const auto type = "u" + std::to_string(size);
+        if ((word & 0xbf208c00) == 0x0e000800) { // UZP, TRN and ZIP
+            const unsigned opcode = (word >> 12) & 3;
+            const bool second = word & (1u << 14);
+            if (!opcode || (size == 64 && !full)) return false;
+            if (size == 64) {
+                writeVector(rd, half(rn, second), half(rm, second));
+                return true;
+            }
+            const std::string name = opcode == 1 ? "vuzp" : opcode == 2 ? "vtrn" : "vzip";
+            const auto same = name + (second ? "2_" : "1_") + type;
+            if (!full) {
+                writeVector(rd, helper(same, {half(rn, 0), half(rm, 0)}), zero());
+            } else if (opcode == 1) {
+                writeVector(rd, helper(same, {half(rn, 0), half(rn, 1)}), helper(same, {half(rm, 0), half(rm, 1)}));
+            } else if (opcode == 2) {
+                writeVector(rd, helper(same, {half(rn, 0), half(rm, 0)}), helper(same, {half(rn, 1), half(rm, 1)}));
+            } else {
+                writeVector(rd, helper(name + "1_" + type, {half(rn, second), half(rm, second)}),
+                                helper(name + "2_" + type, {half(rn, second), half(rm, second)}));
+            }
+        } else if ((word & 0xbfe08400) == 0x2e000000) { // EXT
+            const unsigned position = (word >> 11) & 15, shift = (position % 8) * 8;
+            auto part = [&](unsigned index) {
+                const unsigned halves = full ? 2 : 1;
+                return half(index < halves ? rn : rm, index % halves);
+            };
+            auto extract = [&](unsigned index) {
+                if (!shift) return part(index);
+                return factory.value((unsigned_(part(index)) >> constant(shift, 64)) | (part(index + 1) << constant(64 - shift, 64)));
+            };
+            if (full) writeVector(rd, extract(position / 8), extract(position / 8 + 1));
+            else if (position < 8) writeVector(rd, extract(0), zero());
+            else return false;
+        } else if ((word & 0xbfe08c00) == 0x0e000000) { // TBL, TBX
+            const unsigned count = ((word >> 13) & 3) + 1;
+            const bool keep = word & (1u << 12);
+            const auto name = (keep ? "vqtbx" : "vqtbl") + std::to_string(count) + "_u8";
+            auto look = [&](unsigned half_) {
+                std::vector<TermExpression> arguments;
+                if (keep) arguments.push_back(half(rd, half_));
+                for (unsigned i = 0; i < count; ++i) {
+                    const unsigned index = (rn + i) & 31;
+                    arguments.push_back(combine("u8", half(index, 0), half(index, 1)));
+                }
+                arguments.push_back(half(rm, half_));
+                return helper(name, arguments);
+            };
+            writeVector(rd, look(0), full ? look(1) : zero());
+        } else if ((word & 0xffff0c00) == 0x4e280800) { // AES
+            const unsigned opcode = (word >> 12) & 15;
+            const auto n = combine("u8", half(rn, 0), half(rn, 1)), d = combine("u8", half(rd, 0), half(rd, 1));
+            switch (opcode) {
+                case 4: writeWhole(rd, "u8", helper("vaeseq_u8", {d, n}, 128)); break;
+                case 5: writeWhole(rd, "u8", helper("vaesdq_u8", {d, n}, 128)); break;
+                case 6: writeWhole(rd, "u8", helper("vaesmcq_u8", {n}, 128)); break;
+                case 7: writeWhole(rd, "u8", helper("vaesimcq_u8", {n}, 128)); break;
+                default: return false;
+            }
+        } else if ((word & 0xffe08c00) == 0x5e000000 || (word & 0xffff0c00) == 0x5e280800) { // SHA-1 and SHA-256
+            static const char *const three[] = {"vsha1cq_u32", "vsha1pq_u32", "vsha1mq_u32", "vsha1su0q_u32",
+                                                "vsha256hq_u32", "vsha256h2q_u32", "vsha256su1q_u32", nullptr};
+            const bool two = word & 0x800;
+            const unsigned opcode = two ? (word >> 12) & 15 : (word >> 12) & 7;
+            const auto n = combine("u32", half(rn, 0), half(rn, 1)), d = combine("u32", half(rd, 0), half(rd, 1));
+            const auto single = unary(core::ir::UnaryOperator::FLOAT_TO_BITS, fp(rn, 32));
+            if (!two) {
+                if (!three[opcode]) return false;
+                const auto m = combine("u32", half(rm, 0), half(rm, 1));
+                writeWhole(rd, "u32", helper(three[opcode], {d, opcode < 3 ? single : n, m}, 128));
+            } else if (opcode == 0) {
+                writeVector(rd, factory.value(zero_extend(helper("vsha1h_u32", {single}, 32), 64)), zero());
+            } else if (opcode < 3) {
+                writeWhole(rd, "u32", helper(opcode == 1 ? "vsha1su1q_u32" : "vsha256su0q_u32", {d, n}, 128));
+            } else {
+                return false;
+            }
+        } else if ((word & 0xff3f0c00) == 0x7e300800 || (word & 0xfffffc00) == 0x5ef1b800) { // Scalar, both elements
+            const unsigned opcode = (word >> 12) & 15;
+            if (!(word & (1u << 29))) {
+                writeVector(rd, factory.value(half(rn, 0) + half(rn, 1)), zero());
+                return true;
+            }
+            const unsigned bits = word & (1u << 22) ? 64 : 32;
+            const bool minimum = word & (1u << 23);
+            const char *name = opcode == 13 ? "vadd" : opcode == 12 ? (minimum ? "vminnm" : "vmaxnm") :
+                               opcode == 15 ? (minimum ? "vmin" : "vmax") : nullptr;
+            if (!name) return false;
+            writeFloat(append, rd, std::move(*numeric(name, {number(rn, 0, bits), number(rn, 1, bits)})));
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    /** CRC32 and CRC32C. */
+    bool checksum() const {
+        if ((word & 0x7fe0e000) != 0x1ac04000) return false;
+        const unsigned scale = (word >> 10) & 3;
+        if ((scale == 3) != (width == 64)) return false;
+        const char letter[] = {'b', 'h', 'w', 'd'};
+        const auto name = std::string(word & 0x1000 ? "__crc32c" : "__crc32") + letter[scale];
+        auto data = read(rm, width);
+        if (scale < 2) data = factory.value(truncate(std::move(data), 8u << scale));
+        write(rd, helper(name, {read(rn, 32), data}, 32));
+        return true;
+    }
+
     // Vector operations without lanes, and moves between lanes and general
-    // registers. Lane arithmetic has no counterpart in C++.
+    // registers.
     bool vector() const {
         const bool full = word & (1u << 30);
         const bool op = word & (1u << 29);
@@ -552,14 +947,8 @@ class Lifter {
         } else if (((word & 0xffe0fc00) == 0x4e001c00 || (word & 0xffe08400) == 0x6e000400) && imm5 & 15) { // INS
             auto value = op ? element(rn, ((word >> 11) & 15) >> log, size) :
                          size == 64 ? read(rn, 64) : factory.value(zero_extend(read(rn, 32), 64));
-            const unsigned offset = position * size;
-            if (size < 64) {
-                if (!op && size < 32) value = factory.value(value & constant(lowMask(size), 64));
-                if (offset % 64) value = factory.value(value << constant(offset % 64, 64));
-                value = factory.value((half(rd, offset / 64) & constant(~(lowMask(size) << (offset % 64)), 64)) | value);
-            }
-            if (offset >= 64) append[high(rd) ^= std::move(value)];
-            else append[fp(rd, 64) ^= unary(core::ir::UnaryOperator::BITS_TO_FLOAT, std::move(value))];
+            if (!op && size < 32) value = factory.value(value & constant(lowMask(size), 64));
+            insertElement(rd, position, size, std::move(value));
         } else if ((word & 0xbfe0fc00) == 0x0e003c00 && imm5 & 15 && full == (size == 64)) { // UMOV
             write(rd, element(rn, position, size));
         } else if ((word & 0xbfe0fc00) == 0x0e002c00 && imm5 & 7 && (size < 32 || full)) { // SMOV
@@ -570,7 +959,7 @@ class Lifter {
         return true;
     }
 
-    /** LD1 to LD4 and ST1 to ST4. Only LD1 and ST1 of whole registers equal plain copies. */
+    /** LD1 to LD4 and ST1 to ST4. */
     bool structures() const {
         const bool multiple = (word & 0xbf000000) == 0x0c000000;
         if (!multiple && (word & 0xbf000000) != 0x0d000000) return false;
@@ -615,15 +1004,66 @@ class Lifter {
                 }
             }
         } else {
-            append(std::make_unique<core::ir::InlineAssembly>(load ? core::ir::InlineAssembly::Role::Computation :
-                                                                     core::ir::InlineAssembly::Role::Opaque));
-            for (unsigned i = 0; load && i < count; ++i) forget((rd + i) & 31);
+            interleaved(base, count, multiple, bytes);
         }
         if (update) {
             if (rm == 31) write(rn, base + constant(count * bytes, 64), true);
             else write(rn, base + read(rm, 64), true);
         }
         return true;
+    }
+
+    /** Transfers of single elements, copies of an element, and structures with several members. */
+    void interleaved(const TermExpression &base, unsigned count, bool multiple, unsigned bytes) const {
+        using U = core::ir::UnaryOperator;
+        const bool full = word & (1u << 30), load = word & (1u << 22);
+        auto memory = [&](unsigned offset, unsigned size) { return dereference(base + constant(offset, 64), size); };
+        auto reg = [&](unsigned i) { return (rd + i) & 31; };
+        if (!multiple) {
+            const unsigned size = bytes * 8;
+            const unsigned scale = (word >> 14) & 3;
+            // Q, S and the size field select the element.
+            const unsigned index = ((full ? 8 : 0) | ((word >> 10) & 7)) / bytes;
+            for (unsigned i = 0; i < count; ++i) {
+                const auto place = memory(i * bytes, size);
+                auto extend = [&] { return size == 64 ? factory.value(place) : factory.value(zero_extend(place, 64)); };
+                if (scale == 3) { // LD1R to LD4R
+                    const MemoryLocationExpression saved(core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 64, 64));
+                    append[saved ^= replicate(extend(), size)];
+                    writeVector(reg(i), factory.value(saved), full ? factory.value(saved) : zero());
+                } else if (load) {
+                    insertElement(reg(i), index, size, extend());
+                } else {
+                    const auto value = element(reg(i), index, size);
+                    append[place ^= size == 64 ? value : factory.value(truncate(value, size))];
+                }
+            }
+            return;
+        }
+
+        const unsigned size = 8u << ((word >> 10) & 3);
+        const auto type = "_u" + std::to_string(size);
+        // Each half of the registers belongs to a separate block of memory.
+        for (unsigned part = 0; part < (full ? 2 : 1); ++part) {
+            std::vector<TermExpression> words;
+            for (unsigned i = 0; i < count; ++i) {
+                words.push_back(load ? factory.value(memory((part * count + i) * 8, 64)) : half(reg(i), part));
+            }
+            for (unsigned i = 0; i < count; ++i) {
+                auto value = words[i];
+                if (size < 64 && count == 2) {
+                    value = helper((load ? "vuzp" : "vzip") + std::to_string(i + 1) + type, words);
+                } else if (size < 64) {
+                    auto arguments = words;
+                    arguments.push_back(immediate(i));
+                    value = helper((load ? "__deinterleave" : "__interleave") + std::to_string(count) + type, arguments);
+                }
+                if (!load) append[memory((part * count + i) * 8, 64) ^= std::move(value)];
+                else if (part) append[high(reg(i)) ^= std::move(value)];
+                else append[fp(reg(i), 64) ^= unary(U::BITS_TO_FLOAT, std::move(value))];
+            }
+        }
+        for (unsigned i = 0; load && !full && i < count; ++i) append[high(reg(i)) ^= zero()];
     }
 
     /** The register gets a new, unknown value. */
@@ -812,15 +1252,34 @@ class Lifter {
             write(rd, unary(U::FLOAT_TO_BITS, fp(rn, size)));
         } else if ((word & 0xdfbffc00) == 0x5e21d800) { // Integer in S or D (scalar form).
             put(unary(word & (1u << 29) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, fp(rn, size)));
-        } else if (conversion == 0x1e380000 || conversion == 0x1e300000 ||
+        } else if ((word & 0x7fbe0000) == 0x1e020000 || (word & 0x7fbe0000) == 0x1e180000) {
+            // SCVTF, UCVTF, FCVTZS and FCVTZU with a fixed point. A
+            // multiplication by a power of two does not round the number.
+            const unsigned fraction = 64 - ((word >> 10) & 63);
+            if (fraction > width) return false;
+            const Bits scale = size == 32 ? Bits(127 + fraction) << 23 : Bits(1023 + fraction) << 52;
+            auto factor = unary(U::FLOAT_VALUE, factory.value(constant(scale, size)));
+            if (word & (1u << 19)) {
+                if (rd != 31) {
+                    truncateAndSaturate(factory, program, instruction, append, binary(B::FLOAT_MUL, fp(rn, size), std::move(factor)),
+                        width, word & (1u << 16), [&](const Block &out, TermExpression result) {
+                            writeTo(out, rd, std::move(result));
+                        });
+                }
+            } else {
+                auto input = unary(word & (1u << 16) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, read(rn, width), size);
+                put(binary(B::FLOAT_DIV, std::move(input), std::move(factor)));
+            }
+        } else if (conversion == 0x1e380000 || conversion == 0x1e300000 || conversion == 0x1e200000 ||
                    conversion == 0x1e280000 || conversion == 0x1e240000) {
-            // FCVT{Z,M,P,A}{S,U} to W/X. Apply directed rounding before
-            // checking saturation. Leave nearest-even and fixed-point distinct.
+            // FCVT{Z,M,N,P,A}{S,U} to W/X. Apply directed rounding before
+            // checking saturation.
             if (rd != 31) {
                 auto input = fp(rn, size);
                 if (conversion == 0x1e300000) input = unary(U::FLOAT_FLOOR, std::move(input));
                 if (conversion == 0x1e280000) input = unary(U::FLOAT_CEIL, std::move(input));
                 if (conversion == 0x1e240000) input = unary(U::FLOAT_ROUND, std::move(input));
+                if (conversion == 0x1e200000) input = *numeric("vrndn", {input});
                 truncateAndSaturate(factory, program, instruction, append, std::move(input), width,
                     word & (1u << 16), [&](const Block &out, TermExpression result) {
                         writeTo(out, rd, std::move(result));
@@ -834,6 +1293,11 @@ class Lifter {
             put(unary(U::FLOAT_TRUNC, fp(rn, size)));
         } else if (rounding == 0x1e264000) { // FRINTA
             put(unary(U::FLOAT_ROUND, fp(rn, size)));
+        } else if (rounding == 0x1e244000 || rounding == 0x1e274000 || rounding == 0x1e27c000) { // FRINTN, FRINTX, FRINTI
+            put(*numeric(rounding == 0x1e244000 ? "vrndn" : rounding == 0x1e274000 ? "vrndx" : "vrndi", {fp(rn, size)}));
+        } else if ((word & 0xffa0cc00) == 0x1e204800) {
+            static const char *const operations[] = {"vmax", "vmin", "vmaxnm", "vminnm"};
+            put(*numeric(operations[(word >> 12) & 3], {fp(rn, size), fp(rm, size)}));
         } else if (conversion == 0x1e220000) { // SCVTF, UCVTF
             put(unary(word & (1u << 16) ? U::FLOAT_FROM_UNSIGNED : U::FLOAT_FROM_SIGNED, read(rn, width), size));
         } else if ((word & 0xffa01fe0) == 0x1e201000) { // FMOV immediate, VFPExpandImm
@@ -898,8 +1362,8 @@ class Lifter {
         const bool load = pair || quad ? (operation & 1) : operation != 0;
         const bool update = mode == 1 || mode == 3;
         const bool signedPair = !scalar && pair && (word & (1u << 30));
-        // B and H transfers have no matching register type here.
-        if (scalar && !quad && (pair ? (word >> 31) != 0 : size < 32 || operation >= 2)) return false;
+        const bool narrow = scalar && !quad && !pair && size < 32; // B and H
+        if (scalar && !quad && (pair ? (word >> 31) != 0 : operation >= 2)) return false;
         if (signedPair && (!load || size != 32 || mode == 0)) return false;
         if (form == Addressing::Unscaled && mode == 2) return false; // unprivileged transfer
         if (indexed && !(word & (1u << 14))) return false; // reserved extension
@@ -945,6 +1409,11 @@ class Lifter {
                     append[low ^= half(reg, 0)];
                     append[upper ^= high(reg)];
                 }
+            } else if (narrow) {
+                using U = core::ir::UnaryOperator;
+                const auto mem = dereference(address, size);
+                if (load) writeVector(reg, factory.value(zero_extend(mem, 64)), zero());
+                else append[mem ^= factory.value(truncate(unary(U::FLOAT_TO_BITS, fp(reg, 64)), size))];
             } else if (scalar) {
                 using U = core::ir::UnaryOperator;
                 auto mem = dereference(address, size);
@@ -1019,6 +1488,7 @@ public:
         }
         if (scalarInteger() || vector() || structures() || synchronization()) return;
         if (((word & 0x7e000000) == 0x1e000000 || (word & 0xdfbffc00) == 0x5e21d800) && scalarFloat()) return;
+        if (lanes() || rearrangement() || checksum()) return;
         if ((word & 0xfffffc1f) == 0xd65f0000 || (word & 0xfffffc1f) == 0xd61f0000) {
             append[jump(read(rn, 64))]; // RET, BR
         } else if ((word & 0xfffffc1f) == 0xd63f0000) {
@@ -1120,7 +1590,9 @@ public:
             // EXTR takes the low word from Rm. Equal operands encode ROR.
             const unsigned shift = (word >> 10) & 63;
             auto low = read(rm, width);
-            if (shift) {
+            if (shift && rn == rm) {
+                write(rd, rotate(low, immediate(shift)));
+            } else if (shift) {
                 write(rd, (unsigned_(low) >> constant(shift, width)) |
                           (read(rn, width) << constant(width - shift, width)));
             } else {
@@ -1130,10 +1602,13 @@ public:
                    ((word >> 16) & 63) < width && ((word >> 10) & 63) < width) {
             bitfield();
         } else if ((word & 0xbf000000) == 0x1c000000) {
-            // Scalar S/D literal load. Q and reserved encodings remain opaque.
+            // Scalar S/D literal load.
             const auto address = constant(pc + signedField((word >> 5) & 0x7ffff, 19) * 4, 64);
             auto source = factory.value(dereference(address, word & (1u << 30) ? 64 : 32));
             writeFloat(append, rd, unary(core::ir::UnaryOperator::FLOAT_VALUE, std::move(source)));
+        } else if ((word & 0xff000000) == 0x9c000000) { // Q literal
+            const auto address = pc + signedField((word >> 5) & 0x7ffff, 19) * 4;
+            writeVector(rd, factory.value(dereference(constant(address, 64), 64)), factory.value(dereference(constant(address + 8, 64), 64)));
         } else if ((word & 0x3f000000) == 0x18000000 && (word >> 30) != 3 && rd != 31) {
             // Integer PC-relative LDR and LDRSW. Leave PRFM and SIMD opaque.
             const auto address = constant(pc + signedField((word >> 5) & 0x7ffff, 19) * 4, 64);

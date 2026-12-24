@@ -2,6 +2,7 @@
 /* See doc/licenses.asciidoc for the licensing information. */
 
 #include "Arm64Architecture.h"
+#include "Arm64VectorDecoder.h"
 
 #include <nc/common/make_unique.h>
 #include <nc/core/MasterAnalyzer.h>
@@ -44,6 +45,31 @@ bool Instruction::isAtomic() const {
            (word & 0x3f20fc00) == 0x38208000 ||                             // SWP
            (word & 0x3ffffc00) == 0x38bfc000 ||                             // LDAPR
            (word & 0x3fa07c00) == 0x08a07c00;                               // CAS
+}
+
+bool Instruction::isVectorExtension() const {
+    VectorOperation operation;
+    if (!decodeVectorOperation(encoding(), operation)) return false;
+    const std::string name = operation.name;
+    return name == "vdot" || name == "vqrdmlah" || name == "vqrdmlsh";
+}
+
+static QString vectorExtensionToString(std::uint32_t word) {
+    VectorOperation operation;
+    decodeVectorOperation(word, operation);
+    const std::string name = operation.name;
+    const bool dot = name == "vdot", full = word & (1u << 30);
+    const QString letter = operation.size == 16 ? "h" : "s";
+    auto reg = [&](unsigned index, bool source) -> QString {
+        const QString number = QString::number(index);
+        if (operation.scalar) return letter + number;
+        return "v" + number + "." + (source && dot ? QString(full ? "16b" : "8b") :
+            QString::number((full ? 128 : 64) / operation.size) + letter);
+    };
+    const QString last = operation.lane < 0 ? reg((word >> 16) & 31, true) :
+        QString("v%1.%2[%3]").arg(operation.laneRegister).arg(dot ? "4b" : letter).arg(operation.lane);
+    return QString(dot ? (word & (1u << 29) ? "udot" : "sdot") : name == "vqrdmlah" ? "sqrdmlah" : "sqrdmlsh") + " " +
+        reg(word & 31, false) + ", " + reg((word >> 5) & 31, true) + ", " + last;
 }
 
 // Assembler spelling for the additions the bundled disassembler lacks.
@@ -104,6 +130,8 @@ void Instruction::print(QTextStream &out) const {
         out << "ctz " << name(encoding() & 31) << ", " << name((encoding() >> 5) & 31);
     } else if (isAuthenticatedBranch() || isAtomic()) {
         out << extensionToString(encoding());
+    } else if (isVectorExtension()) {
+        out << vectorExtensionToString(encoding());
     } else {
         out << QString(".inst 0x%1").arg(encoding(), 8, 16, QChar('0'));
     }

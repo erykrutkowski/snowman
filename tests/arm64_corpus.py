@@ -27,7 +27,7 @@ def check(nocode, tools, cxx, out, level):
     # Compile only output derived from the fixed repository source. The target
     # ELF is never run. Both sides of the comparison run on the build host.
     flags = ["-fsanitize=undefined", "-fno-sanitize-recover=all"] if "--ubsan" in sys.argv else []
-    command(cxx, "-std=c++11", level, *flags, "-I", out, FIXTURES / "compare_arm64.cpp", "-o", out / "compare")
+    command(cxx, "-std=c++20", level, *flags, "-I", out, FIXTURES / "compare_arm64.cpp", "-o", out / "compare")
     command(out / "compare")
 
 
