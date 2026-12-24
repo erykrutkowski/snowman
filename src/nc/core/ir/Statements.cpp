@@ -89,6 +89,9 @@ void Touch::print(QTextStream &out) const {
         case Term::KILL:
             out << "kill";
             break;
+        case Term::MAY_WRITE:
+            out << "escape";
+            break;
         default:
             unreachable();
     }

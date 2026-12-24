@@ -76,6 +76,7 @@ public:
         READ,      ///< Term is read.
         WRITE,     ///< Term is written.
         KILL,      ///< Discard definitions without supplying a new value.
+        MAY_WRITE, ///< Term is passed to a call that can write to the memory it points to.
     };
 
 private:

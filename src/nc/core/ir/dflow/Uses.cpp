@@ -20,8 +20,14 @@ Uses::Uses(const Dataflow &dataflow) {
     foreach (auto &termAndDefinitions, dataflow.term2definitions()) {
         foreach (const auto &chunk, termAndDefinitions.second.chunks()) {
             foreach (const Term *definition, chunk.definitions()) {
+                if (!definition->isWrite()) continue;
                 term2uses_[definition].push_back(Use(chunk.location(), termAndDefinitions.first));
             }
+        }
+    }
+    foreach (const auto &termAndEscape, dataflow.escapes()) {
+        foreach (const auto &definition, termAndEscape.second.definitions) {
+            term2uses_[definition.second].push_back(Use(definition.first, termAndEscape.first));
         }
     }
     foreach (auto &termAndUses, term2uses_) {

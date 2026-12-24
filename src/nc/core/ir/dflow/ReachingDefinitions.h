@@ -33,6 +33,7 @@
 #include <nc/common/Printable.h>
 
 #include <nc/core/ir/MemoryLocation.h>
+#include <nc/core/ir/Term.h>
 
 namespace nc {
 namespace core {
@@ -207,6 +208,24 @@ public:
                 [](const Chunk &chunk) -> bool { return chunk.definitions().empty(); }),
             chunks_.end());
         selfTest();
+    }
+
+    /**
+     * Adds one more possible definition to some chunks.
+     *
+     * \param term Valid pointer to the defining term.
+     * \param pred Predicate functor accepting a chunk.
+     * \tparam T Predicate functor type.
+     */
+    template<class T>
+    void addPossibleDefinition(const Term *term, const T &pred) {
+        foreach (auto &chunk, chunks_) {
+            if (pred(chunk)) {
+                auto &definitions = chunk.definitions();
+                auto i = std::lower_bound(definitions.begin(), definitions.end(), term, TermLess());
+                if (i == definitions.end() || *i != term) definitions.insert(i, term);
+            }
+        }
     }
 
     void print(QTextStream &out) const;

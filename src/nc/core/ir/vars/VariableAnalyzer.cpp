@@ -25,6 +25,7 @@
 #include "VariableAnalyzer.h"
 
 #include <algorithm>
+#include <climits>
 #include <map>
 
 #include <boost/unordered_map.hpp>
@@ -90,10 +91,25 @@ void VariableAnalyzer::analyze() {
 
                 foreach (const auto &chunk, dataflow.getDefinitions(term).chunks()) {
                     foreach (const Term *def, chunk.definitions()) {
+                        if (!def->isWrite()) continue;
                         assert(dataflow.getMemoryLocation(term).overlaps(dataflow.getMemoryLocation(def)));
                         termSet->unionSet(term2set[def].get());
                     }
                 }
+            }
+        }
+
+        /*
+         * There is only one variable at an address that a pointer refers to.
+         */
+        std::map<BitAddr, TermSet *> sharedVariables;
+        foreach (auto &pair, term2set) {
+            const auto &location = dataflow.getMemoryLocation(pair.first);
+            if (location.domain() == MemoryDomain::STACK && location.addr() % CHAR_BIT == 0 &&
+                dataflow.sharedVariables().count(location.addr() / CHAR_BIT)) {
+                auto &termSet = sharedVariables[location.addr()];
+                if (termSet) termSet->unionSet(pair.second.get());
+                else termSet = pair.second.get();
             }
         }
 

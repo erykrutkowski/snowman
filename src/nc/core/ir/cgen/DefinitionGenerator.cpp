@@ -831,6 +831,12 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
     }
 #endif
 
+    if (dataflow_.isSharedVariableAddress(term)) {
+        if (auto address = makeSharedVariableAddress(term)) {
+            return address;
+        }
+    }
+
     if (term->isRead()) {
         if (const Term *substitute = getSubstitute(term)) {
             return makeExpression(substitute);
@@ -1469,6 +1475,39 @@ const Assignment *DefinitionGenerator::zeroExtendingWrite(const Assignment *assi
     return low;
 }
 
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeSharedVariableAddress(const Term *term) {
+    const BitAddr address = dataflow_.getValue(term)->stackOffset() * CHAR_BIT;
+
+    if (sharedVariables_.empty()) {
+        foreach (const auto &termAndLocation, dataflow_.term2location()) {
+            const auto &location = termAndLocation.second;
+            if (location && location.domain() == MemoryDomain::STACK && location.addr() % CHAR_BIT == 0 &&
+                dataflow_.sharedVariables().count(location.addr() / CHAR_BIT)) {
+                if (auto variable = parent().variables().getVariable(termAndLocation.first)) {
+                    sharedVariables_[location.addr()] = variable;
+                }
+            }
+        }
+    }
+
+    auto variable = nc::find(sharedVariables_, address);
+    assert(variable != nullptr && "A shared variable must have terms.");
+
+    std::unique_ptr<likec::Expression> result = std::make_unique<likec::UnaryOperator>(
+        likec::UnaryOperator::REFERENCE,
+        std::make_unique<likec::VariableIdentifier>(makeVariableDeclaration(variable)));
+    if (address != variable->memoryLocation().addr()) {
+        result = std::make_unique<likec::BinaryOperator>(
+            likec::BinaryOperator::ADD,
+            std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                tree().makeIntegerType(tree().pointerSize(), false), std::move(result)),
+            std::make_unique<likec::IntegerConstant>((address - variable->memoryLocation().addr()) / CHAR_BIT,
+                tree().makeIntegerType(tree().pointerSize(), false)));
+    }
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+        parent().makeType(parent().types().getType(term)), std::move(result));
+}
+
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const Term *term) {
     assert(term != nullptr);
 
@@ -1598,6 +1637,11 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
     foreach (const auto &use, uses_->getUses(write)) {
         auto read = use.term();
 
+        /* The variable itself must contain the value. */
+        if (!read->isRead()) {
+            return false;
+        }
+
         if (liveness_.isLive(read)) {
             if (dataflow_.getMemoryLocation(read) != memoryLocation) {
                 return false;
@@ -1652,6 +1696,11 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
     }
 #endif
 
+    /* The address of a variable does not change. */
+    if (dataflow_.isSharedVariableAddress(term)) {
+        return true;
+    }
+
     if (auto substitute = getSubstitute(term)) {
         return canBeMoved(substitute, destination);
     }
@@ -1682,6 +1731,14 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
                      allOfStatementsBetween(
                         term->statement(), destination, *cfg_,
                         [&](const Statement *statement) -> bool {
+                            if (auto touch = statement->asTouch()) {
+                                auto escape = dataflow_.escapes().find(touch->term());
+                                if (escape != dataflow_.escapes().end() &&
+                                    variable->memoryLocation().domain() == MemoryDomain::STACK &&
+                                    escape->second.offset * CHAR_BIT < variable->memoryLocation().endAddr()) {
+                                    return false;
+                                }
+                            }
                             auto term = getWrittenTerm(statement);
                             return !term || parent().variables().getVariable(term) != variable;
                         }) == true;
@@ -1691,6 +1748,8 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
             return allOfStatementsBetween(
                 term->statement(), destination, *cfg_,
                 [&](const Statement *statement) -> bool {
+                    // A callee can write to any memory.
+                    if (statement->kind() == Statement::CALL) return false;
                     auto term = getWrittenTerm(statement);
                     return !term || getDomain(term) != domain;
                 }) == true;

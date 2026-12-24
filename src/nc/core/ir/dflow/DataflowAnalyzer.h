@@ -215,6 +215,15 @@ private:
     void handleWrite(const Term *term, const MemoryLocation &memoryLocation, ReachingDefinitions &definitions);
 
     /**
+     * Handles a call that can change a local variable through a pointer.
+     *
+     * \param[in] term         Valid pointer to a term containing the pointer.
+     * \param memoryLocation    Memory location of the term.
+     * \param definitions       Reaching definitions.
+     */
+    void handleEscape(const Term *term, const MemoryLocation &memoryLocation, ReachingDefinitions &definitions);
+
+    /**
      * Removes all definitions of the given memory location from the
      * reaching definitions.
      *

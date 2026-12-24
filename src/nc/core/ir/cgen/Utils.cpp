@@ -179,7 +179,8 @@ const Term *getTheOnlyDefinition(const Term *term, const dflow::Dataflow &datafl
     const auto &definitions = dataflow.getDefinitions(term);
 
     if (definitions.chunks().size() == 1 &&
-        definitions.chunks().front().definitions().size() == 1)
+        definitions.chunks().front().definitions().size() == 1 &&
+        definitions.chunks().front().definitions().front()->isWrite())
     {
         return definitions.chunks().front().definitions().front();
     }

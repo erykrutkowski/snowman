@@ -54,7 +54,7 @@ Term::AccessType Term::accessType() const {
             return READ;
         }
     } else if (auto touch = statement()->asTouch()) {
-        return touch->accessType();
+        return touch->term() == this ? touch->accessType() : READ;
     } else {
         return READ;
     }

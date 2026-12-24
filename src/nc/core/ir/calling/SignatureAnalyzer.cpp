@@ -181,7 +181,11 @@ std::vector<MemoryLocation> SignatureAnalyzer::getSavedRegisters(const Function 
                 }
             }
             const auto &slot = dataflow.getMemoryLocation(assignment->left());
-            if (source == term && slot.domain() == MemoryDomain::STACK && uses.getUses(assignment->left()).empty()) {
+            // VA_START passes the address of the save area on.
+            const auto &saveUses = uses.getUses(assignment->left());
+            const bool reloaded = std::any_of(saveUses.begin(), saveUses.end(),
+                [](const dflow::Uses::Use &use) { return use.term()->isRead(); });
+            if (source == term && slot.domain() == MemoryDomain::STACK && !reloaded) {
                 if (reg == convention.argumentGroups().front().back()) saveEnds.push_back(slot.endAddr());
                 continue;
             }
@@ -609,7 +613,7 @@ bool SignatureAnalyzer::isPossibleArgument(const Call *call, const MemoryLocatio
         hooks_.getCallHook(call)->snapshotStatement()).projected(location);
     foreach (const auto &chunk, definitions.chunks()) {
         foreach (const Term *term, chunk.definitions()) {
-            if (intersect(term, chunk.location())) return true;
+            if (term->isWrite() && intersect(term, chunk.location())) return true;
         }
     }
     return false;
@@ -631,7 +635,7 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedDefines(const Call *call
         // Arguments of an earlier call are not arguments of this one.
         if (!entryValues.isAvailable(call, chunk.location())) continue;
         foreach (const Term *term, chunk.definitions()) {
-            if (intersect(term, chunk.location())) {
+            if (term->isWrite() && intersect(term, chunk.location())) {
                 bool used = false;
                 foreach (const auto &use, uses.getUses(term)) {
                     if (intersect(use.term(), use.location()) && !isDeadFlag(use.term(), uses)) {

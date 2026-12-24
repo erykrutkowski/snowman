@@ -24,6 +24,8 @@
 
 #include "CallHook.h"
 
+#include <climits>
+
 #include <nc/common/Foreach.h>
 #include <nc/common/make_unique.h>
 
@@ -57,6 +59,11 @@ CallHook::CallHook(const Convention *convention, const CallSignature *signature,
         ));
     }
 
+    // The callee can change local variables of the caller through pointers.
+    auto addEscape = [&](std::unique_ptr<Term> term) {
+        statements.push_back(std::make_unique<Touch>(std::move(term), Term::MAY_WRITE));
+    };
+
     auto addArgumentRead = [&](std::unique_ptr<Term> term) {
         statements.push_back(std::make_unique<Touch>(
             std::move(term),
@@ -72,6 +79,32 @@ CallHook::CallHook(const Convention *convention, const CallSignature *signature,
         ));
     };
 
+    if (!signature) {
+        auto snapshotStatement = std::make_unique<RememberReachingDefinitions>();
+        snapshotStatement_ = snapshotStatement.get();
+        statements.push_back(std::move(snapshotStatement));
+    }
+
+    const auto &groups = convention->argumentGroups();
+    if (!groups.empty()) {
+        foreach (const auto &memoryLocation, groups.front()) {
+            addEscape(std::make_unique<MemoryLocationAccess>(memoryLocation));
+        }
+    }
+    if (convention->stackPointer() && convention->argumentAlignment()) {
+        const auto &stackPointer = convention->stackPointer();
+        for (int i = 0; i < (groups.empty() ? 6 : 2); ++i) {
+            const auto offset = (convention->firstArgumentOffset() + i * convention->argumentAlignment()) / CHAR_BIT;
+            addEscape(std::make_unique<Dereference>(
+                std::make_unique<BinaryOperator>(
+                    BinaryOperator::ADD,
+                    std::make_unique<MemoryLocationAccess>(stackPointer),
+                    std::make_unique<Constant>(SizedValue(stackPointer.size<SmallBitSize>(), offset)),
+                    stackPointer.size<SmallBitSize>()),
+                MemoryDomain::MEMORY, stackPointer.size<SmallBitSize>()));
+        }
+    }
+
     if (signature) {
         foreach (const auto &term, signature->arguments()) {
             auto clone = term->clone();
@@ -85,10 +118,6 @@ CallHook::CallHook(const Convention *convention, const CallSignature *signature,
             addReturnValueWrite(std::move(clone));
         }
     } else {
-        auto snapshotStatement = std::make_unique<RememberReachingDefinitions>();
-        snapshotStatement_ = snapshotStatement.get();
-        statements.push_back(std::move(snapshotStatement));
-
         foreach (const auto &memoryLocation, convention->returnValueLocations()) {
             auto term = std::make_unique<MemoryLocationAccess>(memoryLocation);
             speculativeReturnValueTerms_.push_back(std::make_pair(memoryLocation, term.get()));
