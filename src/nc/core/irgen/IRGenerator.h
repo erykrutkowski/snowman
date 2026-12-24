@@ -46,6 +46,7 @@ namespace image {
 }
 
 namespace ir {
+    class Assignment;
     class BasicBlock;
     class Call;
     class Jump;
@@ -208,6 +209,19 @@ private:
      * callee never returns, and the code belongs to the next function.
      */
     void findEndlessCalls();
+
+    /**
+     * Gives each register that is the base of a store a position in the stack
+     * frame, so that the stored value is known when the code loads it again.
+     *
+     * \param[in]     path     Basic blocks in the order of their execution.
+     * \param[in]     dataflow Dataflow information of the path.
+     * \param[in,out] bases    Assignments of the positions.
+     *
+     * \return True if there are such registers.
+     */
+    bool addStackBases(const std::vector<ir::BasicBlock *> &path, const ir::dflow::Dataflow &dataflow,
+                       std::vector<std::unique_ptr<ir::Assignment>> &bases) const;
 
     /**
      * Finds functions that never return, because each path through them ends

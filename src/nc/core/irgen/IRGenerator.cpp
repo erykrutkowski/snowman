@@ -133,6 +133,7 @@ void IRGenerator::generate() {
     makeTailCalls();
     inlineOutlinedCode();
     addExceptionHandlers();
+    findEndlessCalls();
     propagateNoReturn();
     findDeadCode();
 
@@ -452,10 +453,48 @@ const ir::Term *IRGenerator::findConstantDefinition(const ir::MemoryLocation &lo
     return direct.front();
 }
 
+bool IRGenerator::addStackBases(const std::vector<ir::BasicBlock *> &path, const ir::dflow::Dataflow &dataflow,
+                                std::vector<std::unique_ptr<ir::Assignment>> &bases) const {
+    std::vector<ir::MemoryLocation> locations;
+    foreach (const auto *basicBlock, path) {
+        foreach (const auto *statement, basicBlock->statements()) {
+            const auto *assignment = statement->asAssignment();
+            const auto *dereference = assignment ? assignment->left()->asDereference() : nullptr;
+            if (!dereference) continue;
+            const auto *base = dereference->address();
+            const auto *sum = base->asBinaryOperator();
+            if (sum && sum->operatorKind() == ir::BinaryOperator::ADD && sum->right()->asConstant()) base = sum->left();
+
+            // The path can start with the allocation of the frame.
+            for (int i = 0; i < 4; ++i) {
+                base = ir::dflow::getFirstCopy(base, dataflow);
+                sum = base->asBinaryOperator();
+                if (!sum || !sum->right()->asConstant() || (sum->operatorKind() != ir::BinaryOperator::ADD &&
+                                                            sum->operatorKind() != ir::BinaryOperator::SUB)) break;
+                base = sum->left();
+            }
+            const auto *access = base->asMemoryLocationAccess();
+            if (access && access->isRead() && dataflow.getDefinitions(access).empty() &&
+                !nc::contains(locations, access->memoryLocation())) locations.push_back(access->memoryLocation());
+        }
+    }
+    foreach (const auto &location, locations) {
+        // Far enough from each other, because their distance is unknown.
+        const auto size = location.size<SmallBitSize>();
+        const ConstantValue offset = bases.size() << 24;
+        bases.push_back(std::make_unique<ir::Assignment>(std::make_unique<ir::MemoryLocationAccess>(location),
+            std::make_unique<ir::BinaryOperator>(ir::BinaryOperator::ADD,
+                std::make_unique<ir::Intrinsic>(ir::Intrinsic::ZERO_STACK_OFFSET, size),
+                std::make_unique<ir::Constant>(SizedValue(size, offset)), size)));
+    }
+    return !bases.empty();
+}
+
 std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path,
                                                                const Predecessors &predecessors, bool unchecked) {
     std::vector<ByteAddr> result;
 
+    std::vector<std::unique_ptr<ir::Assignment>> bases;
     ir::dflow::Dataflow dataflow;
     ir::dflow::DataflowAnalyzer analyzer(dataflow, image_->platform().architecture(), canceled_, log_, image_);
     ir::dflow::ReachingDefinitions knownDefinitions;
@@ -495,14 +534,27 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
     }
     if (!access || !access.relative) return result;
 
-    boost::optional<ConstantValue> maxValue;
-    for (std::size_t i = path.size() - 1; i > 0 && !maxValue; --i) {
-        if (auto jump = path[i - 1]->getJump()) {
-            auto check = ir::misc::recognizeBoundsCheck(jump, path[i], dataflow);
-            if (check && ir::misc::isSameIndex(check.index(), access.entry.index(), dataflow)) {
-                maxValue = check.maxValue();
+    auto getMaxValue = [&]() {
+        boost::optional<ConstantValue> maxValue;
+        for (std::size_t i = path.size() - 1; i > 0 && !maxValue; --i) {
+            if (auto jump = path[i - 1]->getJump()) {
+                auto check = ir::misc::recognizeBoundsCheck(jump, path[i], dataflow);
+                if (check && ir::misc::isSameIndex(check.index(), access.entry.index(), dataflow)) {
+                    maxValue = check.maxValue();
+                }
             }
         }
+        return maxValue;
+    };
+    auto maxValue = getMaxValue();
+    if (!maxValue && addStackBases(path, dataflow, bases)) {
+        // Without optimizations, the index is stored between the check and
+        // the jump.
+        foreach (const auto &assignment, bases) analyzer.execute(assignment.get(), knownDefinitions);
+        executePath();
+        access = ir::misc::recognizeJumpTableAccess(target, dataflow);
+        if (!access || !access.relative) return result;
+        maxValue = getMaxValue();
     }
     // The index can be a few bits of a value that need no check.
     const auto &indexValue = dataflow.getValue(access.entry.index())->abstractValue();
