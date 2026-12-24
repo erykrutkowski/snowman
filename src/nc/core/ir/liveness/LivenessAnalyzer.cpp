@@ -84,6 +84,8 @@ void LivenessAnalyzer::computeInvisibleJumps() {
             if (auto witch = region->as<cflow::Switch>()) {
                 if (witch->boundsCheckNode()) {
                     invisibleJumps_.push_back(witch->boundsCheckNode()->basicBlock()->getJump());
+                    // Without such code, nobody needs to print the check.
+                    if (changesOtherCode(witch->switchNode()->basicBlock())) makeLive(witch->boundsCheckTerm());
                 }
                 invisibleJumps_.push_back(witch->switchNode()->basicBlock()->getJump());
                 makeLive(witch->switchTerm());
@@ -92,6 +94,23 @@ void LivenessAnalyzer::computeInvisibleJumps() {
     }
 
     std::sort(invisibleJumps_.begin(), invisibleJumps_.end());
+}
+
+bool LivenessAnalyzer::changesOtherCode(const BasicBlock *basicBlock) {
+    if (!uses_) uses_.reset(new dflow::Uses(dataflow_));
+
+    foreach (const auto *statement, basicBlock->statements()) {
+        if (statement->asCall() || statement->kind() == Statement::INLINE_ASSEMBLY) return true;
+        const auto *assignment = statement->asAssignment();
+        if (!assignment) continue;
+        const auto &memoryLocation = dataflow_.getMemoryLocation(assignment->left());
+        if (!memoryLocation || architecture_->isGlobalMemory(memoryLocation) ||
+            dataflow_.isInFrameObject(memoryLocation)) return true;
+        foreach (const auto &use, uses_->getUses(assignment->left())) {
+            if (!use.term()->statement() || use.term()->statement()->basicBlock() != basicBlock) return true;
+        }
+    }
+    return false;
 }
 
 void LivenessAnalyzer::computeLiveness(const Statement *statement) {

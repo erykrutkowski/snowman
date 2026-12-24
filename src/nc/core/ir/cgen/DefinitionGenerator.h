@@ -68,6 +68,7 @@ class UnaryOperator;
 namespace cflow {
     class Graph;
     class Node;
+    class Switch;
 }
 
 namespace dflow {
@@ -112,6 +113,10 @@ class DefinitionGenerator: public DeclarationGenerator {
     };
     std::vector<StructObject> structObjects_; ///< Structures ordered by their offsets.
     bool hasStructObjects_; ///< Whether the previous vector is valid.
+    typedef std::pair<const Term *, likec::VariableDeclaration *> SavedIndex;
+    /** Variables for the indexes that change before the jump of their switch. */
+    boost::unordered_map<const Jump *, likec::VariableDeclaration *> indexes_;
+    boost::unordered_map<const Statement *, std::vector<SavedIndex>> savedIndexes_; ///< The same variables by the statement they are set before.
     boost::unordered_map<BitAddr, const vars::Variable *> sharedVariables_; ///< Local variables with a pointer to them, by their address.
     boost::unordered_map<const BasicBlock *, likec::LabelDeclaration *> labels_;
     boost::unordered_map<const BasicBlock *, bool> catchingHandlers_; ///< Exception handlers; false if they only destroy objects.
@@ -213,6 +218,51 @@ private:
     bool hasStatements(const BasicBlock *basicBlock);
 
     /**
+     * \param basicBlock Valid pointer to a basic block.
+     * \param other      Valid pointer to another basic block.
+     *
+     * \return True if the code of the first basic block matters when the program goes on with the other one.
+     */
+    bool hasEffect(const BasicBlock *basicBlock, const BasicBlock *other);
+
+    /**
+     * \param witch Valid pointer to a switch.
+     *
+     * \return True if the code between the bounds check and the jump must not run when the check fails.
+     */
+    bool hasEffectOutOfBounds(const cflow::Switch *witch);
+
+    /**
+     * Finds the switches whose index has another value when the program
+     * jumps, and creates variables for the original values.
+     */
+    void findUnstableIndexes();
+
+    /**
+     * \param index Index of a switch and the variable for it.
+     *
+     * \return Expression that sets the variable.
+     */
+    std::unique_ptr<likec::Expression> makeIndexAssignment(const SavedIndex &index);
+
+    /**
+     * Sets the variables for the indexes that a statement computes.
+     *
+     * \param statement Valid pointer to a statement whose code follows.
+     * \param block     Valid pointer to the block that gets the code.
+     */
+    void saveIndexes(const Statement *statement, likec::Block *block);
+
+    /**
+     * \param jump Valid pointer to a jump with a jump table.
+     * \param term Valid pointer to a term with the value of the index.
+     * \param type Valid pointer to the type of the index.
+     *
+     * \return Expression for the index.
+     */
+    std::unique_ptr<likec::Expression> makeIndex(const Jump *jump, const Term *term, const likec::Type *type);
+
+    /**
      * Creates an expression from a condition node.
      *
      * \param node Valid pointer to the node.
@@ -300,6 +350,7 @@ private:
      * Creates a switch statement consisting of jumps only for a jump via a
      * table that is not a part of a switch region.
      *
+     * \param[in] jump          Valid pointer to the jump.
      * \param[in] target        Target of the jump having a jump table.
      * \param[in] nextBB        Pointer to the basic block, whose code will textually
      *                          follow the basic block of the created statement. Can be nullptr.
@@ -307,7 +358,7 @@ private:
      *
      * \return Pointer to the created statement. Can be nullptr, if the index in the table is not known.
      */
-    std::unique_ptr<likec::Statement> makeSwitch(const JumpTarget &target, const BasicBlock *nextBB, const BasicBlock *continueBB);
+    std::unique_ptr<likec::Statement> makeSwitch(const Jump *jump, const JumpTarget &target, const BasicBlock *nextBB, const BasicBlock *continueBB);
 
     /**
      * Creates a LikeC expression for given term and sets the pointer to source IR term

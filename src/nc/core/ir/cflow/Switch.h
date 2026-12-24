@@ -54,6 +54,9 @@ class Switch: public Region {
     /** Bounds check node. */
     BasicNode *boundsCheckNode_;
 
+    /** The term that the bounds check compares. */
+    const Term *boundsCheckTerm_;
+
     /** Default basic block. */
     const BasicBlock *defaultBasicBlock_;
 
@@ -71,6 +74,7 @@ public:
         switchTerm_(switchTerm),
         jumpTableSize_(jumpTableSize),
         boundsCheckNode_(nullptr),
+        boundsCheckTerm_(nullptr),
         defaultBasicBlock_(nullptr)
     {
         assert(switchNode);
@@ -98,11 +102,23 @@ public:
     BasicNode *boundsCheckNode() const { return boundsCheckNode_; }
 
     /**
-     * Sets the pointer to the bounds check node.
-     *
-     * \param node Pointer to the node. Can be nullptr.
+     * \return Pointer to the term that the bounds check compares. It has the
+     *         value of the switch term. nullptr if there is no bounds check.
      */
-    void setBoundsCheckNode(BasicNode *node) { boundsCheckNode_ = node; }
+    const Term *boundsCheckTerm() const { return boundsCheckTerm_; }
+
+    /**
+     * Sets the bounds check.
+     *
+     * \param node Valid pointer to the node doing the bounds check.
+     * \param term Valid pointer to the term being compared.
+     */
+    void setBoundsCheck(BasicNode *node, const Term *term) {
+        assert(node);
+        assert(term);
+        boundsCheckNode_ = node;
+        boundsCheckTerm_ = term;
+    }
 
     /**
      * \return Pointer to the basic block to be marked by default label. Can be nullptr.

@@ -408,6 +408,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
      * }
      */
     BasicNode *boundsCheckNode = nullptr;
+    const Term *boundsCheckTerm = nullptr;
 
     if (Node *node = entry->uniquePredecessor()) {
         if (BasicNode *basicBlockNode = node->as<BasicNode>()) {
@@ -415,6 +416,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
                 if (auto boundsCheck = misc::recognizeBoundsCheck(jump, entry->getEntryBasicBlock(), dataflow_)) {
                     if (misc::isSameIndex(boundsCheck.index(), arrayAccess.index(), dataflow_)) {
                         boundsCheckNode = basicBlockNode;
+                        boundsCheckTerm = boundsCheck.index();
                         jumpTableSize = std::min(jumpTableSize, static_cast<std::size_t>(boundsCheck.maxValue() + 1));
                     }
                 }
@@ -541,7 +543,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
 
     if (boundsCheckNode) {
         subregion->nodes().push_back(boundsCheckNode);
-        subregion->setBoundsCheckNode(boundsCheckNode);
+        subregion->setBoundsCheck(boundsCheckNode, boundsCheckTerm);
         subregion->setEntry(boundsCheckNode);
     } else {
         subregion->setEntry(entry);

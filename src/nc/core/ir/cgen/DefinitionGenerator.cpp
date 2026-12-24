@@ -170,6 +170,8 @@ std::unique_ptr<likec::FunctionDefinition> DefinitionGenerator::createDefinition
         }
     }
 
+    findUnstableIndexes();
+
     SwitchContext switchContext;
     makeStatements(graph_.root(), definition()->block().get(), nullptr, nullptr, nullptr, switchContext);
 
@@ -266,6 +268,7 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
         addLabels(basicNode->basicBlock(), block, switchContext);
 
         foreach (const ir::Statement *statement, basicNode->basicBlock()->statements()) {
+            saveIndexes(statement, block);
             if (auto likecStatement = makeStatement(statement, nextBB, breakBB, continueBB)) {
                 block->addStatement(std::move(likecStatement));
             }
@@ -419,11 +422,10 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
             /*
              * Generates code for the basic block, except the code for its terminator.
              */
-            auto makeStatementsButLast = [&](const BasicBlock *basicBlock) {
-                addLabels(basicBlock, block, switchContext);
-
+            auto makeStatementsButLast = [&](const BasicBlock *basicBlock, likec::Block *block) {
                 auto iend = --basicBlock->statements().end();
                 for (auto i = basicBlock->statements().begin(); i != iend; ++i) {
+                    saveIndexes(*i, block);
                     /* We do not care about breakBB and others: we will not create gotos. */
                     if (auto likecStatement = makeStatement(*i, nullptr, nullptr, nullptr)) {
                         block->addStatement(std::move(likecStatement));
@@ -431,18 +433,36 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
                 }
             };
 
+            /* The jump via the jump table. */
+            const auto *switchBB = witch->switchNode()->basicBlock();
+            const Jump *jump = switchBB->getJump();
+            assert(jump != nullptr);
+            assert(jump->isUnconditional());
+
+            const auto *indexType = tree().makeIntegerType(witch->switchTerm()->size(), true);
+
             /* Generate code for the basic block doing the bounds check. */
             if (witch->boundsCheckNode()) {
-                makeStatementsButLast(witch->boundsCheckNode()->basicBlock());
+                const auto *checkBB = witch->boundsCheckNode()->basicBlock();
+                addLabels(checkBB, block, switchContext);
+                makeStatementsButLast(checkBB, block);
+                saveIndexes(checkBB->getJump(), block);
             }
 
             /* Generate code for the basic block with the table-based jump. */
-            makeStatementsButLast(witch->switchNode()->basicBlock());
-
-            /* The jump via the jump table. */
-            const Jump *jump = witch->switchNode()->basicBlock()->getJump();
-            assert(jump != nullptr);
-            assert(jump->isUnconditional());
+            addLabels(switchBB, block, switchContext);
+            if (hasEffectOutOfBounds(witch)) {
+                auto body = std::make_unique<likec::Block>();
+                makeStatementsButLast(switchBB, body.get());
+                block->addStatement(std::make_unique<likec::If>(
+                    std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::LT,
+                        makeIndex(jump, witch->boundsCheckTerm(), indexType),
+                        std::make_unique<likec::IntegerConstant>(witch->jumpTableSize(), indexType)),
+                    std::move(body)));
+            } else {
+                makeStatementsButLast(switchBB, block);
+            }
+            saveIndexes(jump, block);
 
             /* The jump table. */
             const JumpTable *jumpTable = jump->thenTarget().table();
@@ -453,7 +473,7 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
              */
             SwitchContext newSwitchContext;
 
-            newSwitchContext.setValueType(tree().makeIntegerType(witch->switchTerm()->size(), true));
+            newSwitchContext.setValueType(indexType);
 
             for (std::size_t i = 0, size = witch->jumpTableSize(); i < size; ++i) {
                 // The other values are impossible.
@@ -473,10 +493,7 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
             /*
              * Generate the switch expression.
              */
-            auto expression = std::make_unique<likec::Typecast>(
-                likec::Typecast::REINTERPRET_CAST,
-                newSwitchContext.valueType(),
-                makeExpression(witch->switchTerm()));
+            auto expression = makeIndex(jump, witch->switchTerm(), indexType);
 
             /*
              * Generate the body of the switch.
@@ -529,7 +546,6 @@ void DefinitionGenerator::makeStatements(const cflow::Node *node, likec::Block *
              */
             if (witch->boundsCheckNode() && !witch->defaultBasicBlock()) {
                 const Jump *check = witch->boundsCheckNode()->basicBlock()->getJump();
-                const auto *switchBB = witch->switchNode()->basicBlock();
                 const JumpTarget &target = check->thenTarget().basicBlock() == switchBB ? check->elseTarget()
                                                                                         : check->thenTarget();
 
@@ -582,6 +598,109 @@ bool DefinitionGenerator::hasStatements(const BasicBlock *basicBlock) {
     return false;
 }
 
+bool DefinitionGenerator::hasEffect(const BasicBlock *basicBlock, const BasicBlock *other) {
+    foreach (const auto *statement, basicBlock->statements()) {
+        if (statement->asCall() || statement->kind() == Statement::INLINE_ASSEMBLY) return true;
+        const auto *assignment = statement->asAssignment();
+        if (!assignment || nc::contains(hookStatements_, statement) || !liveness_.isLive(assignment->left()) ||
+            isSubstituted(assignment->left())) continue;
+
+        const auto *variable = parent().variables().getVariable(assignment->left());
+        if (!variable || !variable->isLocal() || variable->isFrameObject()) return true;
+
+        // Look for a use of the previous value of the variable.
+        boost::unordered_map<const Statement *, bool> accesses; // Whether the statement only writes the variable.
+        foreach (const auto &termAndLocation, variable->termsAndLocations()) {
+            const auto *term = termAndLocation.term;
+            if (!term->statement() || !liveness_.isLive(term)) continue;
+            const bool isWrite = term->isWrite() && termAndLocation.location.covers(variable->memoryLocation());
+            const auto i = accesses.insert(std::make_pair(term->statement(), isWrite)).first;
+            i->second = i->second && isWrite;
+        }
+        std::vector<const BasicBlock *> queue(1, other);
+        boost::unordered_set<const BasicBlock *> visited;
+        while (!queue.empty()) {
+            const auto *next = queue.back();
+            queue.pop_back();
+            if (!visited.insert(next).second) continue;
+            bool isWritten = false;
+            foreach (const auto *use, next->statements()) {
+                const auto i = accesses.find(use);
+                if (i == accesses.end()) continue;
+                if (!i->second) return true;
+                isWritten = true;
+                break;
+            }
+            if (isWritten) continue;
+            foreach (const auto *successor, cfg_->getSuccessors(next)) {
+                queue.push_back(successor);
+            }
+        }
+    }
+    return false;
+}
+
+bool DefinitionGenerator::hasEffectOutOfBounds(const cflow::Switch *witch) {
+    if (!witch->boundsCheckNode() || !liveness_.isLive(witch->boundsCheckTerm())) return false;
+    const auto *switchBB = witch->switchNode()->basicBlock();
+    const auto *check = witch->boundsCheckNode()->basicBlock()->getJump();
+    const auto *other = check->thenTarget().basicBlock() == switchBB ? check->elseTarget().basicBlock()
+                                                                     : check->thenTarget().basicBlock();
+    return other ? hasEffect(switchBB, other) : hasStatements(switchBB);
+}
+
+void DefinitionGenerator::findUnstableIndexes() {
+    boost::unordered_set<const Jump *> jumps;
+
+    auto addIndex = [&](const Jump *jump, const Term *index, SmallBitSize size) {
+        auto declaration = std::make_unique<likec::VariableDeclaration>(
+            indexes_.empty() ? QString(QLatin1String("index")) : QString(QLatin1String("index%1")).arg(indexes_.size() + 1),
+            tree().makeIntegerType(size, true));
+        indexes_[jump] = declaration.get();
+        savedIndexes_[index->statement()].push_back(std::make_pair(index, declaration.get()));
+        definition()->block()->addDeclaration(std::move(declaration));
+    };
+
+    foreach (const auto *node, graph_.nodes()) {
+        const auto *region = node->as<cflow::Region>();
+        const auto *witch = region ? region->as<cflow::Switch>() : nullptr;
+        if (!witch) continue;
+        const auto *jump = witch->switchNode()->basicBlock()->getJump();
+        jumps.insert(jump);
+        const bool isStable = canBeMoved(witch->switchTerm(), jump);
+        if (!witch->boundsCheckNode() || !liveness_.isLive(witch->boundsCheckTerm())) {
+            if (!isStable) addIndex(jump, witch->switchTerm(), witch->switchTerm()->size());
+        } else if (!isStable || (hasEffectOutOfBounds(witch) &&
+                                 !canBeMoved(witch->boundsCheckTerm(), witch->boundsCheckNode()->basicBlock()->getJump()))) {
+            addIndex(jump, witch->boundsCheckTerm(), witch->switchTerm()->size());
+        }
+    }
+    foreach (const auto *basicBlock, function_->basicBlocks()) {
+        const auto *jump = basicBlock->getJump();
+        if (!jump || !jump->thenTarget().table() || nc::contains(jumps, jump)) continue;
+        const auto access = misc::recognizeJumpTableAccess(jump->thenTarget().address(), dataflow_).entry;
+        if (!access || !access.index() || !liveness_.isLive(access.index())) continue;
+        if (!canBeMoved(access.index(), jump)) addIndex(jump, access.index(), access.index()->size());
+    }
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeIndexAssignment(const SavedIndex &index) {
+    return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ASSIGN,
+        std::make_unique<likec::VariableIdentifier>(index.second),
+        std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, index.second->type(), makeExpression(index.first)));
+}
+
+void DefinitionGenerator::saveIndexes(const Statement *statement, likec::Block *block) {
+    foreach (const auto &index, nc::find(savedIndexes_, statement)) {
+        block->addStatement(std::make_unique<likec::ExpressionStatement>(makeIndexAssignment(index)));
+    }
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeIndex(const Jump *jump, const Term *term, const likec::Type *type) {
+    if (auto *declaration = nc::find(indexes_, jump)) return std::make_unique<likec::VariableIdentifier>(declaration);
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type, makeExpression(term));
+}
+
 void DefinitionGenerator::makeStatements(const std::vector<cflow::Node *> &nodes, likec::Block *block, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB, SwitchContext &switchContext) {
     if (nodes.empty()) {
         return;
@@ -608,6 +727,26 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeExpression(const cfl
         foreach (const ir::Statement *statement, basicNode->basicBlock()->statements()) {
             std::unique_ptr<likec::Expression> expression;
 
+            auto addExpression = [&]() {
+                if (!expression) return;
+                if (!result) {
+                    result = std::move(expression);
+                } else {
+                    result = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::COMMA,
+                        std::move(result), std::move(expression));
+                }
+            };
+
+            if (block) {
+                saveIndexes(statement, block);
+            } else {
+                foreach (const auto &index, nc::find(savedIndexes_, statement)) {
+                    expression = makeIndexAssignment(index);
+                    addExpression();
+                    expression.reset();
+                }
+            }
+
             if (const Jump *jump = statement->asJump()) {
                 assert(jump == basicNode->basicBlock()->getJump());
 
@@ -628,14 +767,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeExpression(const cfl
                 }
             }
 
-            if (expression) {
-                if (!result) {
-                    result = std::move(expression);
-                } else {
-                    result = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::COMMA,
-                        std::move(result), std::move(expression));
-                }
-            }
+            addExpression();
         }
     } else if (const cflow::Region *region = node->as<cflow::Region>()) {
         assert(region->regionKind() == cflow::Region::COMPOUND_CONDITION);
@@ -884,7 +1016,7 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const Jump *jump
             return std::make_unique<likec::Return>();
         }
         if (target.table()) {
-            if (auto witch = makeSwitch(target, nextBB, continueBB)) return witch;
+            if (auto witch = makeSwitch(jump, target, nextBB, continueBB)) return witch;
         }
         const auto &address = dataflow_.getValue(target.address())->abstractValue();
         if (address.isConcrete()) {
@@ -986,8 +1118,8 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makePrototypeValue(const
     return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type, std::move(value));
 }
 
-std::unique_ptr<likec::Statement> DefinitionGenerator::makeSwitch(const JumpTarget &target, const BasicBlock *nextBB,
-                                                                  const BasicBlock *continueBB) {
+std::unique_ptr<likec::Statement> DefinitionGenerator::makeSwitch(const Jump *jump, const JumpTarget &target,
+                                                                  const BasicBlock *nextBB, const BasicBlock *continueBB) {
     assert(target.address() && target.table());
 
     const auto access = misc::recognizeJumpTableAccess(target.address(), dataflow_).entry;
@@ -1016,9 +1148,7 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeSwitch(const JumpTarg
         }
         body->addStatement(makeJump(pair.first, nullptr, nextBB, continueBB));
     }
-    return std::make_unique<likec::Switch>(
-        std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, valueType, makeExpression(access.index())),
-        std::move(body));
+    return std::make_unique<likec::Switch>(makeIndex(jump, access.index(), valueType), std::move(body));
 }
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeExpression(const Term *term) {
