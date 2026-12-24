@@ -253,6 +253,7 @@ set(SOURCES
     core/likec/If.cpp
     core/likec/If.h
     core/likec/InlineAssembly.h
+    core/likec/InitializerList.h
     core/likec/IntegerConstant.cpp
     core/likec/IntegerConstant.h
     core/likec/LabelDeclaration.h

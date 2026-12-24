@@ -16,6 +16,7 @@
 #include "FunctionPointerType.h"
 #include "Goto.h"
 #include "If.h"
+#include "InitializerList.h"
 #include "IntegerConstant.h"
 #include "LabelStatement.h"
 #include "MemberAccessOperator.h"
@@ -121,6 +122,11 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Expression> nod
         case Expression::VARIABLE_IDENTIFIER:
             return node;
         case Expression::UNDECLARED_IDENTIFIER:
+            return node;
+        case Expression::INITIALIZER_LIST:
+            foreach (auto &element, node->as<InitializerList>()->elements()) {
+                element = simplify(std::move(element));
+            }
             return node;
     }
     unreachable();

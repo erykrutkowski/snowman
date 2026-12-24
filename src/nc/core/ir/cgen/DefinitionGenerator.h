@@ -54,6 +54,7 @@ class BinaryOperator;
 class BasicBlock;
 class CFG;
 class Dominators;
+class Dereference;
 class Intrinsic;
 class Jump;
 class JumpTarget;
@@ -266,6 +267,14 @@ private:
      * \return Pointer to the created return, goto, break, or continue statement, or nullptr if the target is equal to nextBB.
      */
     std::unique_ptr<likec::Statement> makeJump(const Jump *jump, const JumpTarget &target, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB);
+
+    /**
+     * \param dereference Valid pointer to a dereference.
+     *
+     * \return Pointer to an expression reading an element of a constant table.
+     *         Can be nullptr, if the address does not belong to one.
+     */
+    std::unique_ptr<likec::Expression> makeTableElement(const Dereference *dereference);
 
     /**
      * \param term Valid pointer to a term representing an argument or a return value.

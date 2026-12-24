@@ -891,6 +891,87 @@ std::unique_ptr<likec::Statement> DefinitionGenerator::makeJump(const Jump *jump
     }
 }
 
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeTableElement(const Dereference *dereference) {
+    const auto *type = parent().makeType(parent().types().getType(dereference));
+    if (!dereference->isRead() || !type->isScalar() || type->size() % CHAR_BIT || type->size() > 64) return nullptr;
+    const ByteSize size = type->size() / CHAR_BIT;
+
+    // The address is a sum of the address of a table and an offset. A
+    // literal alone is more likely an offset of a member of a structure.
+    ByteAddr base = 0;
+    bool hasAddress = false;
+    const Term *offset = nullptr;
+    std::vector<const Term *> summands(1, dereference->address());
+    for (std::size_t i = 0; i < summands.size(); ++i) {
+        const auto *term = summands[i];
+        const auto &value = dataflow_.getValue(term)->abstractValue();
+        if (value.isConcrete()) {
+            hasAddress = hasAddress || !term->asConstant();
+            base += value.asConcrete().value();
+        } else if (dataflow_.isSharedVariableAddress(term)) {
+            return nullptr;
+        } else if (const auto *substitute = liveness_.isLive(term) ? getSubstitute(term) : nullptr) {
+            summands.push_back(substitute);
+        } else if (term->asBinaryOperator() && term->asBinaryOperator()->operatorKind() == BinaryOperator::ADD) {
+            summands.push_back(term->asBinaryOperator()->left());
+            summands.push_back(term->asBinaryOperator()->right());
+        } else if (offset) {
+            return nullptr;
+        } else {
+            offset = term;
+        }
+    }
+    if (!hasAddress || !offset) return nullptr;
+
+    // The bits that the offset can have limit the size of the table.
+    const auto maxOffset = dataflow_.getValue(offset)->abstractValue().oneBits();
+    const bool limited = !(maxOffset >> (offset->size() - 1) & 1);
+
+    // The sum of a pointer and a constant refers to a member of a structure.
+    const bool computed = offset->asUnaryOperator() || offset->asBinaryOperator();
+    if (!limited && !computed && parent().types().getType(offset)->isPointer()) return nullptr;
+
+    auto *table = parent().makeConstantTable(base, type, limited ? boost::make_optional<ByteSize>(maxOffset + size) : boost::none);
+    if (!table) return nullptr;
+    const auto *elementType = table->type()->as<likec::PointerType>()->as<likec::ArrayType>()->elementType();
+
+    // Find the index of the element.
+    std::unique_ptr<likec::Expression> index;
+    if (elementType->size() == type->size()) {
+        ConstantValue scale = 1;
+        const auto *factor = offset;
+        if (const auto *binary = offset->asBinaryOperator()) {
+            const auto &right = dataflow_.getValue(binary->right())->abstractValue();
+            if (right.isConcrete() && binary->operatorKind() == BinaryOperator::SHL && right.asConcrete().value() < 16) {
+                scale = ConstantValue(1) << right.asConcrete().value();
+                factor = binary->left();
+            } else if (right.isConcrete() && binary->operatorKind() == BinaryOperator::MUL) {
+                scale = right.asConcrete().value();
+                factor = binary->left();
+            }
+        }
+        if (scale && scale % size == 0) {
+            index = makeExpression(factor);
+            if (scale != static_cast<ConstantValue>(size)) {
+                index = std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::MUL, std::move(index),
+                    std::make_unique<likec::IntegerConstant>(scale / size, tree().makeIntegerType(tree().intSize(), false)));
+            }
+        }
+    }
+    if (index) {
+        std::unique_ptr<likec::Expression> element = std::make_unique<likec::BinaryOperator>(
+            likec::BinaryOperator::ARRAY_SUBSCRIPT, std::make_unique<likec::VariableIdentifier>(table), std::move(index));
+        if (type == elementType) return element;
+        return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, type, std::move(element));
+    }
+    return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::DEREFERENCE,
+        std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST, tree().makePointerType(type),
+            std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::ADD,
+                std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                    tree().makeIntegerType(tree().pointerSize(), false), std::make_unique<likec::VariableIdentifier>(table)),
+                makeExpression(offset))));
+}
+
 std::unique_ptr<likec::Expression> DefinitionGenerator::makePrototypeValue(const Term *term) {
     auto value = makeExpression(term);
     const auto *type = parent().makePrototypeType(term);
@@ -1003,6 +1084,8 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
             auto dereference = term->asDereference();
             auto type = parent().types().getType(dereference);
             auto addressType = parent().types().getType(dereference->address());
+
+            if (auto element = makeTableElement(dereference)) return element;
 
             return std::make_unique<likec::UnaryOperator>(likec::UnaryOperator::DEREFERENCE,
                 std::make_unique<likec::Typecast>(
@@ -1494,22 +1577,6 @@ std::unique_ptr<likec::CallOperator> DefinitionGenerator::makeIntrinsicCall(QLat
 
 namespace {
 
-/** Whether an address belongs to a table for the linker or unwinder. */
-bool isLinkerTable(const image::Image &image, ByteAddr address) {
-    const auto *section = image.getSectionContainingAddress(address);
-    if (!section) return false;
-    const auto &name = section->name();
-    static const char *const tables[] = {".dynsym", ".dynstr", ".hash", ".interp", ".ARM.exidx", ".ARM.extab"};
-    static const char *const prefixes[] = {".gnu.hash", ".gnu.version", ".rel.", ".rela.", ".relr.", ".note", ".eh_frame"};
-    for (const char *table : tables) {
-        if (name == QLatin1String(table)) return true;
-    }
-    for (const char *prefix : prefixes) {
-        if (name.startsWith(QLatin1String(prefix))) return true;
-    }
-    return false;
-}
-
 } // anonymous namespace
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term *term, const SizedValue &value) {
@@ -1524,47 +1591,7 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
         return std::make_unique<likec::IntegerConstant>(value, tree().makeIntegerType(value.size(), type->isUnsigned()));
     }
 
-#ifdef NC_PREFER_FUNCTIONS_TO_CONSTANTS
-    if (auto section = parent().image().getSectionContainingAddress(value.value())) {
-        if (section->isCode()) {
-            // Bit 0 of a pointer to an ARM function selects Thumb state.
-            auto address = static_cast<ByteAddr>(value.value());
-            auto end = section->endAddr();
-            if ((address & 1) && section->codeMode(address - 1, end) == image::CodeMode::Thumb) --address;
-            if (auto functionDeclaration = parent().makeFunctionDeclaration(address)) {
-                return std::make_unique<likec::FunctionIdentifier>(functionDeclaration);
-            }
-        }
-    }
-#endif
-
-#ifdef NC_PREFER_CSTRINGS_TO_CONSTANTS
-    // Shared libraries start at address zero, so any small number is also
-    // the address of a symbol name or a hash bucket. Code never refers to
-    // these tables. An address computed as an integer must also start a
-    // string, not point into the middle of one.
-    auto startsString = [&]() {
-        const auto previous = image::Reader(&parent().image()).readInt<uint8_t>(value.value() - 1, 1, ByteOrder::LittleEndian);
-        return !previous || *previous == 0;
-    };
-    if (!isLinkerTable(parent().image(), value.value()) &&
-        (type->isPointer() || !type->isInteger() || startsString())) {
-        auto isAscii = [](const QString &string) -> bool {
-            foreach (QChar c, string) {
-                if (c >= 0x80 || (c < 0x20 && c != '\r' && c != '\n' && c != '\t')) {
-                    return false;
-                }
-            }
-            return true;
-        };
-
-        QString string = image::Reader(&parent().image()).readAsciizString(value.value(), 1024);
-
-        if (!string.isEmpty() && isAscii(string)) {
-            return std::make_unique<likec::String>(string);
-        }
-    }
-#endif
+    if (auto address = parent().makeKnownAddress(value.value(), type->isPointer() || !type->isInteger())) return address;
 
 #ifdef NC_PREFER_GLOBAL_VARIABLES_TO_CONSTANTS
     if (type->pointee() && type->pointee()->size()) {

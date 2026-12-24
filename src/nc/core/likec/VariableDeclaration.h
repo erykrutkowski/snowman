@@ -44,6 +44,7 @@ class Type;
  */
 class VariableDeclaration: public Declaration, public Commentable {
     const Type *type_; ///< Type of this variable.
+    bool constant_; ///< Whether the variable never changes.
     std::unique_ptr<VariableIdentifier> variableIdentifier_; ///< Variable identifier node. Needed for refactoring.
     std::unique_ptr<Expression> initialValue_; ///< Initial value of this variable.
 
@@ -57,7 +58,7 @@ public:
      */
     VariableDeclaration(QString identifier, const Type *type, std::unique_ptr<Expression> initialValue = nullptr)
         : Declaration(VARIABLE_DECLARATION, std::move(identifier)), type_(type),
-          variableIdentifier_(new VariableIdentifier(this)), initialValue_(std::move(initialValue)) {
+          constant_(false), variableIdentifier_(new VariableIdentifier(this)), initialValue_(std::move(initialValue)) {
         assert(type != nullptr);
     }
 
@@ -65,6 +66,26 @@ public:
      * \return Valid pointer to the type of this variable.
      */
     const Type *type() const { return type_; }
+
+    /**
+     * Sets the type of this variable.
+     *
+     * \param[in] type Valid pointer to the type.
+     */
+    void setType(const Type *type) {
+        assert(type != nullptr);
+        type_ = type;
+    }
+
+    /**
+     * \return True if the variable never changes.
+     */
+    bool isConstant() const { return constant_; }
+
+    /**
+     * Sets whether the variable never changes.
+     */
+    void setConstant(bool constant) { constant_ = constant; }
 
     /**
      * \return Valid pointer to the variable identifier used in the declaration.

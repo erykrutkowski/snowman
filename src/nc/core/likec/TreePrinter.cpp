@@ -31,6 +31,7 @@
 #include "Goto.h"
 #include "If.h"
 #include "InlineAssembly.h"
+#include "InitializerList.h"
 #include "IntegerConstant.h"
 #include "LabelIdentifier.h"
 #include "LabelStatement.h"
@@ -93,6 +94,8 @@ int getPrecedence(const Expression *node) {
         case Expression::VARIABLE_IDENTIFIER:
             return 0;
         case Expression::UNDECLARED_IDENTIFIER:
+            return 0;
+        case Expression::INITIALIZER_LIST:
             return 0;
     }
     unreachable();
@@ -303,6 +306,7 @@ void TreePrinter::doPrint(const StructTypeDeclaration *node) {
 void TreePrinter::doPrint(const VariableDeclaration *node) {
     printComment(node);
 
+    if (node->isConstant()) out_ << "const ";
     printDeclarator(out_, node->type(), [&] { print(node->variableIdentifier()); });
     if (node->initialValue()) {
         out_ << " = ";
@@ -371,6 +375,9 @@ void TreePrinter::doPrint(const Expression *node) {
             break;
         case Expression::UNDECLARED_IDENTIFIER:
             doPrint(node->as<UndeclaredIdentifier>());
+            break;
+        case Expression::INITIALIZER_LIST:
+            doPrint(node->as<InitializerList>());
             break;
         default:
             unreachable();
@@ -580,6 +587,32 @@ void TreePrinter::doPrint(const MemberAccessOperator *node) {
     }
 
     out_ << node->member()->identifier();
+}
+
+void TreePrinter::doPrint(const InitializerList *node) {
+    // Strings are long, so put each one on its own line.
+    const auto &elements = node->elements();
+    const bool strings = std::any_of(elements.begin(), elements.end(),
+        [](const Expression *element) { return !element->is<IntegerConstant>() && !element->is<FloatingConstant>(); });
+    const std::size_t perLine = strings ? 1 : 8;
+    const bool multiline = elements.size() > perLine;
+
+    out_ << '{';
+    indentMore();
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+        if (i) out_ << (multiline && i % perLine == 0 ? "," : ", ");
+        if (multiline && i % perLine == 0) {
+            out_ << '\n';
+            printIndent();
+        }
+        print(elements[i]);
+    }
+    indentLess();
+    if (multiline) {
+        out_ << '\n';
+        printIndent();
+    }
+    out_ << '}';
 }
 
 void TreePrinter::doPrint(const String *node) {

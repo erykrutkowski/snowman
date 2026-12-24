@@ -33,17 +33,24 @@
 #include <nc/core/image/Image.h>
 #include <nc/core/image/Reader.h>
 #include <nc/core/image/Relocation.h>
+#include <nc/core/image/Section.h>
+#include <nc/core/image/Symbol.h>
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/Functions.h>
 #include <nc/core/ir/Terms.h>
 #include <nc/core/ir/calling/Hooks.h>
 #include <nc/core/ir/calling/Signatures.h>
+#include <nc/core/ir/dflow/Dataflows.h>
+#include <nc/core/ir/dflow/Value.h>
 #include <nc/core/ir/types/Type.h>
 #include <nc/core/ir/types/Types.h>
 #include <nc/core/ir/vars/Variable.h>
 #include <nc/core/likec/FunctionDefinition.h>
 #include <nc/core/likec/FloatingConstant.h>
+#include <nc/core/likec/FunctionIdentifier.h>
+#include <nc/core/likec/InitializerList.h>
 #include <nc/core/likec/IntegerConstant.h>
+#include <nc/core/likec/String.h>
 #include <nc/core/likec/StructType.h>
 #include <nc/core/likec/StructTypeDeclaration.h>
 #include <nc/core/likec/Tree.h>
@@ -67,6 +74,7 @@ void CodeGenerator::makeCompilationUnit() {
         cancellationToken().poll();
     }
 
+    fillConstantTables();
     tree().rewriteRoot();
 }
 
@@ -223,6 +231,182 @@ likec::VariableDeclaration *CodeGenerator::makeGlobalVariableDeclaration(const v
         variableDeclarations_[variable] = result;
 
         return result;
+    }
+}
+
+namespace {
+
+/** Whether an address belongs to a table for the linker or unwinder. */
+bool isLinkerTable(const image::Image &image, ByteAddr address) {
+    const auto *section = image.getSectionContainingAddress(address);
+    if (!section) return false;
+    const auto &name = section->name();
+    static const char *const tables[] = {".dynsym", ".dynstr", ".hash", ".interp", ".ARM.exidx", ".ARM.extab"};
+    static const char *const prefixes[] = {".gnu.hash", ".gnu.version", ".rel.", ".rela.", ".relr.", ".note", ".eh_frame"};
+    for (const char *table : tables) {
+        if (name == QLatin1String(table)) return true;
+    }
+    for (const char *prefix : prefixes) {
+        if (name.startsWith(QLatin1String(prefix))) return true;
+    }
+    return false;
+}
+
+} // anonymous namespace
+
+std::unique_ptr<likec::Expression> CodeGenerator::makeKnownAddress(ConstantValue value, bool isPointer) {
+#ifdef NC_PREFER_FUNCTIONS_TO_CONSTANTS
+    if (auto section = image().getSectionContainingAddress(value)) {
+        if (section->isCode()) {
+            // Bit 0 of a pointer to an ARM function selects Thumb state.
+            auto address = static_cast<ByteAddr>(value);
+            auto end = section->endAddr();
+            if ((address & 1) && section->codeMode(address - 1, end) == image::CodeMode::Thumb) --address;
+            if (auto functionDeclaration = makeFunctionDeclaration(address)) {
+                return std::make_unique<likec::FunctionIdentifier>(functionDeclaration);
+            }
+        }
+    }
+#endif
+
+#ifdef NC_PREFER_CSTRINGS_TO_CONSTANTS
+    // Shared libraries start at address zero, so any small number is also
+    // the address of a symbol name or a hash bucket. Code never refers to
+    // these tables. An address computed as an integer must also start a
+    // string, not point into the middle of one.
+    auto startsString = [&]() {
+        const auto previous = image::Reader(&image()).readInt<uint8_t>(value - 1, 1, ByteOrder::LittleEndian);
+        return !previous || *previous == 0;
+    };
+    if (!isLinkerTable(image(), value) && (isPointer || startsString())) {
+        auto isAscii = [](const QString &string) -> bool {
+            foreach (QChar c, string) {
+                if (c >= 0x80 || (c < 0x20 && c != '\r' && c != '\n' && c != '\t')) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        QString string = image::Reader(&image()).readAsciizString(value, 1024);
+
+        if (!string.isEmpty() && isAscii(string)) {
+            return std::make_unique<likec::String>(string);
+        }
+    }
+#endif
+
+    return nullptr;
+}
+
+const std::set<ByteAddr> &CodeGenerator::dataAddresses() {
+    if (dataAddresses_.empty()) {
+        // The address of a page is only a part of an address.
+        const ByteAddr pageMask = 0xfff;
+        foreach (const auto &functionAndDataflow, dataflows()) {
+            foreach (const auto &termAndValue, functionAndDataflow.second->term2value()) {
+                const auto &value = termAndValue.second->abstractValue();
+                if (value.size() != tree().pointerSize() || !value.isConcrete()) continue;
+                const auto address = static_cast<ByteAddr>(value.asConcrete().value());
+                if (address & pageMask) dataAddresses_.insert(address);
+            }
+        }
+        foreach (const auto *symbol, image().symbols()) {
+            if (symbol->value()) dataAddresses_.insert(static_cast<ByteAddr>(*symbol->value()));
+        }
+        dataAddresses_.insert(0);
+    }
+    return dataAddresses_;
+}
+
+likec::VariableDeclaration *CodeGenerator::makeConstantTable(ByteAddr address, const likec::Type *elementType,
+                                                             const boost::optional<ByteSize> &size) {
+    assert(elementType != nullptr);
+
+    /* Nobody reads a longer listing. */
+    const std::size_t maxLength = 1024;
+
+    const auto *section = image().getSectionContainingAddress(address);
+    if (!section || isLinkerTable(image(), address)) return nullptr;
+
+    // Another object starts at the next address that the program uses.
+    const auto next = dataAddresses().upper_bound(address);
+    ByteSize available = section->endAddr() - address;
+    if (next != dataAddresses().end()) available = std::min(available, *next - address);
+    if (size) available = std::min(available, *size);
+
+    auto i = constantTables_.find(address);
+    if (i == constantTables_.end()) {
+        const ByteSize elementSize = elementType->size() / CHAR_BIT;
+        if (available < elementSize || !image().readConstant(address, elementSize) ||
+            static_cast<std::size_t>(available / elementSize) > maxLength) return nullptr;
+
+        if (elementType->size() == tree().pointerSize() && !elementType->isFloat()) {
+            const auto first = makeKnownAddress(*image().readConstant(address, elementSize), true);
+            if (first && first->is<likec::String>()) {
+                elementType = tree().makePointerType(tree().makeIntegerType(CHAR_BIT, false));
+            }
+        }
+
+        auto nameAndComment = nameGenerator().getGlobalVariableName(address);
+        auto declaration = std::make_unique<likec::VariableDeclaration>(
+            std::move(nameAndComment.name()), tree().makeArrayType(elementType, 1));
+        declaration->setComment(std::move(nameAndComment.comment()));
+        i = constantTables_.insert(std::make_pair(address, declaration.get())).first;
+        tree().root()->addDeclaration(std::move(declaration));
+    }
+
+    // Different accesses can prove different sizes.
+    auto *declaration = i->second;
+    const auto *type = declaration->type()->as<likec::PointerType>()->as<likec::ArrayType>();
+    const ByteSize elementSize = type->elementType()->size() / CHAR_BIT;
+    auto length = type->length();
+    while (length < maxLength && static_cast<ByteSize>(length) * elementSize < available &&
+           image().readConstant(address + length * elementSize, elementSize)) ++length;
+    if (length != type->length()) declaration->setType(tree().makeArrayType(type->elementType(), length));
+    return declaration;
+}
+
+void CodeGenerator::fillConstantTables() {
+    foreach (const auto &addressAndDeclaration, constantTables_) {
+        auto *declaration = addressAndDeclaration.second;
+        const auto *type = declaration->type()->as<likec::PointerType>()->as<likec::ArrayType>();
+        const ByteSize elementSize = type->elementType()->size() / CHAR_BIT;
+
+        std::vector<ConstantValue> values;
+        for (std::size_t i = 0; i < type->length(); ++i) {
+            const auto value = image().readConstant(addressAndDeclaration.first + i * elementSize, elementSize);
+            assert(value);
+            values.push_back(*value);
+        }
+
+        // A table of pointers contains nothing else.
+        std::vector<std::unique_ptr<likec::Expression>> pointers;
+        if (type->elementType()->size() == tree().pointerSize() && !type->elementType()->isFloat()) {
+            foreach (ConstantValue value, values) {
+                auto pointer = value ? makeKnownAddress(value, true) : std::make_unique<likec::IntegerConstant>(
+                    SizedValue(tree().pointerSize(), 0), tree().makeIntegerType(tree().pointerSize(), true));
+                if (!pointer) break;
+                pointers.push_back(std::move(pointer));
+            }
+            const bool strings = std::any_of(pointers.begin(), pointers.end(),
+                [](const std::unique_ptr<likec::Expression> &pointer) { return !pointer->is<likec::IntegerConstant>(); });
+            if (pointers.size() != values.size() || !strings) pointers.clear();
+        }
+
+        auto list = std::make_unique<likec::InitializerList>(type);
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (!pointers.empty()) {
+                const bool isNull = pointers[i]->is<likec::IntegerConstant>();
+                list->addElement(isNull ? std::move(pointers[i]) : std::make_unique<likec::Typecast>(
+                    likec::Typecast::REINTERPRET_CAST, type->elementType(), std::move(pointers[i])));
+            } else {
+                list->addElement(makeInitialValue(MemoryLocation(MemoryDomain::MEMORY,
+                    (addressAndDeclaration.first + i * elementSize) * CHAR_BIT, type->elementType()->size()), type->elementType()));
+            }
+        }
+        declaration->initialValue() = std::move(list);
+        declaration->setConstant(!type->elementType()->isPointer());
     }
 }
 
