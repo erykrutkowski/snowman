@@ -5,6 +5,7 @@
 
 #include <nc/config.h>
 
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -47,8 +48,10 @@ public:
      * \param[in] function      Valid pointer to a function.
      * \param[in] convention    Calling convention of the function.
      * \param[in] dataflow      Dataflow information for the function.
+     * \param[in] preserves     Tells whether the callee certainly leaves a register alone.
      */
-    EntryValues(const Function *function, const Convention &convention, const dflow::Dataflow &dataflow);
+    EntryValues(const Function *function, const Convention &convention, const dflow::Dataflow &dataflow,
+                const std::function<bool(const Call *, const MemoryLocation &)> &preserves);
 
     /** Reads of argument registers that can yield a value from the function entry. */
     const std::vector<Read> &reads() const { return reads_; }

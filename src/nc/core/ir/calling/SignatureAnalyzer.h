@@ -227,6 +227,15 @@ private:
     std::vector<MemoryLocation> getSavedRegisters(const Function *function, const Convention &convention);
 
     /**
+     * \param[in] term Valid pointer to a term that reads memory.
+     * \param[in] uses Uses of the terms of the function.
+     *
+     * \return True if the term is loaded to a place that nobody reads. POP
+     *         with an arbitrary register is the shortest way to free stack space.
+     */
+    bool isUnusedLoad(const Term *term, const dflow::Uses &uses);
+
+    /**
      * \param[in] function Valid pointer to a function.
      *
      * \return Memory locations in the function that are read in the function,

@@ -208,11 +208,37 @@ void SignatureAnalyzer::computeOrder() {
 }
 
 void SignatureAnalyzer::computeUses() {
+    // Registers written by functions that call nothing else.
+    boost::unordered_map<CalleeId, std::vector<MemoryLocation>> leaves;
+    foreach (const auto &idAndReferrers, id2referrers_) {
+        const auto &functions = idAndReferrers.second.functions;
+        std::vector<MemoryLocation> written;
+        const bool isLeaf = !functions.empty() && std::all_of(functions.begin(), functions.end(), [&](const Function *function) {
+            if (!nc::find(function2calls_, function).empty() || nc::find(function2returns_, function).empty()) return false;
+            foreach (auto basicBlock, function->basicBlocks()) {
+                foreach (auto statement, basicBlock->statements()) {
+                    if (statement->kind() == Statement::INLINE_ASSEMBLY) return false;
+                    if (auto assignment = statement->asAssignment()) {
+                        written.push_back(dataflows_.at(function)->getMemoryLocation(assignment->left()));
+                    }
+                }
+            }
+            return true;
+        });
+        if (isLeaf) leaves[idAndReferrers.first] = std::move(written);
+    }
+
     foreach (const auto &functionAndDataflow, dataflows_) {
         const auto *function = functionAndDataflow.first;
         function2uses_[function] = std::make_unique<dflow::Uses>(*functionAndDataflow.second);
         if (auto convention = hooks_.conventions().getConvention(getCalleeId(function))) {
-            function2entryValues_[function] = EntryValues(function, *convention, *functionAndDataflow.second);
+            const auto &dataflow = *functionAndDataflow.second;
+            function2entryValues_[function] = EntryValues(function, *convention, dataflow,
+                [&](const Call *call, const MemoryLocation &reg) {
+                    auto leaf = leaves.find(getCalleeId(call, dataflow));
+                    return leaf != leaves.end() && std::none_of(leaf->second.begin(), leaf->second.end(),
+                        [&](const MemoryLocation &location) { return location && location.overlaps(reg); });
+                });
             auto saved = getSavedRegisters(function, *convention);
             if (!saved.empty()) {
                 variadic_.insert(getCalleeId(function));
@@ -232,6 +258,7 @@ std::vector<MemoryLocation> SignatureAnalyzer::getSavedRegisters(const Function 
     // Registers that are read, and those with a read other than a save.
     std::vector<MemoryLocation> read, used;
     std::vector<BitAddr> saveEnds;
+    std::vector<std::pair<MemoryLocation, MemoryLocation>> saves;
     foreach (const auto &entryRead, function2entryValues_[function].reads()) {
         const auto *term = entryRead.first;
         const auto *assignment = term->statement()->asAssignment();
@@ -248,9 +275,10 @@ std::vector<MemoryLocation> SignatureAnalyzer::getSavedRegisters(const Function 
             // VA_START passes the address of the save area on.
             const auto &saveUses = uses.getUses(assignment->left());
             const bool reloaded = std::any_of(saveUses.begin(), saveUses.end(),
-                [](const dflow::Uses::Use &use) { return use.term()->isRead(); });
+                [&](const dflow::Uses::Use &use) { return use.term()->isRead() && !isUnusedLoad(use.term(), uses); });
             if (source == term && slot.domain() == MemoryDomain::STACK && !reloaded) {
                 if (reg == convention.argumentGroups().front().back()) saveEnds.push_back(slot.endAddr());
+                if (slot.size() == reg.size()) saves.push_back(std::make_pair(reg, slot));
                 continue;
             }
         }
@@ -265,6 +293,16 @@ std::vector<MemoryLocation> SignatureAnalyzer::getSavedRegisters(const Function 
     };
     for (std::size_t i = general.size(); i-- > 0;) {
         if (!overlaps(read, general[i]) || overlaps(used, general[i])) break;
+        // Unoptimized code stores unused parameters as well, but in the
+        // opposite order, and only the part of the register that has a value.
+        const bool inArea = std::any_of(saves.begin(), saves.end(), [&](const std::pair<MemoryLocation, MemoryLocation> &save) {
+            return save.first == general[i] &&
+                   (result.empty() ||
+                    std::any_of(saves.begin(), saves.end(), [&](const std::pair<MemoryLocation, MemoryLocation> &next) {
+                        return next.first == result.back() && next.second.addr() == save.second.endAddr();
+                    }));
+        });
+        if (!inArea) break;
         result.push_back(general[i]);
     }
     // One va_arg pointer walks over both registers and stack arguments
@@ -276,6 +314,8 @@ std::vector<MemoryLocation> SignatureAnalyzer::getSavedRegisters(const Function 
                 if (overlaps(read, reg) && !overlaps(used, reg)) result.push_back(reg);
             }
         }
+        // A single register has no order. Expect the floating-point ones, too.
+        if (convention.argumentGroups().size() > 1 && result.size() == 1) result.clear();
     }
     return result;
 }
@@ -649,6 +689,14 @@ public:
 
 } // anonymous namespace
 
+bool SignatureAnalyzer::isUnusedLoad(const Term *term, const dflow::Uses &uses) {
+    const auto *load = term->statement()->asAssignment();
+    if (!load || load->right() != term) return false;
+    const auto &loadUses = uses.getUses(load->left());
+    return std::none_of(loadUses.begin(), loadUses.end(),
+                        [&](const dflow::Uses::Use &use) { return intersect(use.term(), use.location()); });
+}
+
 std::vector<std::pair<MemoryLocation, bool>> SignatureAnalyzer::getUndefinedUses(const Function *function) {
     assert(function != nullptr);
 
@@ -671,14 +719,7 @@ std::vector<std::pair<MemoryLocation, bool>> SignatureAnalyzer::getUndefinedUses
         if (!dflow::isRegisterSave(assignment->left(), convention->stackPointer(), dataflow)) return false;
         const auto &slotUses = uses.getUses(assignment->left());
         return std::none_of(slotUses.begin(), slotUses.end(),
-            [&](const dflow::Uses::Use &use) {
-                const auto *load = use.term()->statement()->asAssignment();
-                if (!load || load->right() != use.term()) return use.term()->isRead();
-                const auto &loadUses = uses.getUses(load->left());
-                return std::any_of(loadUses.begin(), loadUses.end(), [&](const dflow::Uses::Use &loadUse) {
-                    return intersect(loadUse.term(), loadUse.location());
-                });
-            });
+            [&](const dflow::Uses::Use &use) { return use.term()->isRead() && !isUnusedLoad(use.term(), uses); });
     };
     foreach (const auto &read, entryValues.reads()) {
         const auto isSaved = [&](const MemoryLocation &reg) { return reg.covers(read.second); };

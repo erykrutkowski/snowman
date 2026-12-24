@@ -49,6 +49,7 @@ struct State {
         CLOBBERED, ///< Overwritten by a call on all paths.
         WRITTEN,   ///< Written on all paths, or overwritten by a call on some of them.
         GUARDED,   ///< Written if the fact holds.
+        SURVIVING, ///< Like ENTRY, but after a call that happens to leave the register alone.
         ENTRY      ///< Can contain the value from the function entry.
     } kind;
     Fact fact;
@@ -65,6 +66,8 @@ State merge(const State &a, const State &b) {
     if (isWritten(a) && isWritten(b)) return State::WRITTEN;
     if (isWritten(a) && b.kind == State::GUARDED) return b;
     if (isWritten(b) && a.kind == State::GUARDED) return a;
+    if (a.kind != State::ENTRY && b.kind != State::ENTRY &&
+        (a.kind == State::SURVIVING || b.kind == State::SURVIVING)) return State::SURVIVING;
     return State::ENTRY;
 }
 
@@ -82,7 +85,8 @@ Fact normalize(const Term *condition, bool value, const dflow::Dataflow &dataflo
 
 } // anonymous namespace
 
-EntryValues::EntryValues(const Function *function, const Convention &convention, const dflow::Dataflow &dataflow) {
+EntryValues::EntryValues(const Function *function, const Convention &convention, const dflow::Dataflow &dataflow,
+                         const std::function<bool(const Call *, const MemoryLocation &)> &preserves) {
     assert(function != nullptr);
     if (!function->entry()) return;
 
@@ -120,9 +124,13 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
 
     typedef std::vector<State> States;
     auto execute = [&](const Statement *statement, States &states) {
-        if (statement->asCall()) {
-            // Nothing survives in an argument register.
-            states.assign(states.size(), State::CLOBBERED);
+        if (auto call = statement->asCall()) {
+            // Nothing survives in an argument register, unless the compiler
+            // knew the callee. GCC makes use of this for local functions.
+            for (std::size_t i = 0; i < registers.size(); ++i) {
+                const bool intact = states[i].kind == State::ENTRY || states[i].kind == State::SURVIVING;
+                states[i] = intact && preserves(call, registers[i]) ? State::SURVIVING : State::CLOBBERED;
+            }
         } else if (statement->kind() == Statement::INLINE_ASSEMBLY) {
             // Most opaque instructions are vector operations with an
             // unknown destination.
@@ -132,7 +140,11 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
         } else if (auto assignment = statement->asAssignment()) {
             const auto &location = dataflow.getMemoryLocation(assignment->left());
             if (!location) return;
+            // A hook writes unknown values to all registers that can hold a result.
+            const auto *intrinsic = assignment->right()->asIntrinsic();
+            const bool unknown = intrinsic && intrinsic->intrinsicKind() == Intrinsic::UNDEFINED;
             for (std::size_t i = 0; i < registers.size(); ++i) {
+                if (unknown && states[i].kind == State::SURVIVING) continue;
                 if (registers[i].overlaps(location)) states[i] = State::WRITTEN;
             }
         }
@@ -214,14 +226,18 @@ EntryValues::EntryValues(const Function *function, const Convention &convention,
                 // A pair must contain an argument in both of its registers.
                 bool intact = true;
                 for (std::size_t i = read.first; i < registers.size() && registers[i].overlaps(read.second.second); ++i) {
-                    intact = intact && (states[i].kind == State::ENTRY || states[i].kind == State::GUARDED);
+                    intact = intact && (states[i].kind == State::ENTRY || states[i].kind == State::GUARDED ||
+                                        states[i].kind == State::SURVIVING);
                 }
                 if (intact) reads_.push_back(read.second);
             }
             if (auto call = statement->asCall()) {
                 for (std::size_t i = 0; i < registers.size(); ++i) {
                     if (states[i].kind == State::ENTRY) intact_[call].push_back(registers[i]);
-                    if (states[i].kind == State::CLOBBERED) clobbered_[call].push_back(registers[i]);
+                    // Only an instruction that reads a surviving register shows that it matters.
+                    if (states[i].kind == State::CLOBBERED || states[i].kind == State::SURVIVING) {
+                        clobbered_[call].push_back(registers[i]);
+                    }
                 }
             }
             execute(statement, states);
