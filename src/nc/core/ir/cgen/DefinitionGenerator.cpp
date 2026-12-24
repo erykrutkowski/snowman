@@ -1732,18 +1732,17 @@ const likec::ArrayType *DefinitionGenerator::makeFrameObjectType(const vars::Var
     const ByteSize begin = variable->memoryLocation().addr() / CHAR_BIT;
     const ByteSize size = variable->memoryLocation().size() / CHAR_BIT;
 
-    const likec::Type *elementType = nullptr;
+    const types::Type *element = nullptr;
     const Term *elementTerm = nullptr;
 
     // Consider the type of an element, preferring small ones and those
-    // found first.
+    // found first. The order of the calls does not matter.
     auto consider = [&](const Term *term, const types::Type *type) {
         if (!type || !type->size() || type->size() % CHAR_BIT || size % (type->size() / CHAR_BIT)) return;
-        if (elementTerm && (elementType->size() < type->size() ||
-                            (elementType->size() == type->size() && TermLess()(elementTerm, term)))) return;
+        if (elementTerm && (element->size() < type->size() ||
+                            (element->size() == type->size() && TermLess()(elementTerm, term)))) return;
         elementTerm = term;
-        elementType = parent().makeType(type);
-        if (!elementType->isScalar()) elementType = tree().makeIntegerType(type->size(), true);
+        element = type;
     };
 
     foreach (const auto &termAndValue, dataflow_.term2value()) {
@@ -1753,12 +1752,13 @@ const likec::ArrayType *DefinitionGenerator::makeFrameObjectType(const vars::Var
         const auto *type = object && *object == begin ? parent().types().getType(term) : nullptr;
         if (type && type->isPointer()) consider(term, type->pointee());
     }
-    if (!elementType) {
+    if (!element) {
         foreach (const auto &termAndLocation, variable->termsAndLocations()) {
             consider(termAndLocation.term, parent().types().getType(termAndLocation.term));
         }
     }
-    if (!elementType) elementType = tree().makeIntegerType(CHAR_BIT, true);
+    const likec::Type *elementType = element ? parent().makeType(element) : tree().makeIntegerType(CHAR_BIT, true);
+    if (!elementType->isScalar()) elementType = tree().makeIntegerType(element->size(), true);
 
     return tree().makeArrayType(elementType, size / (elementType->size() / CHAR_BIT));
 }
