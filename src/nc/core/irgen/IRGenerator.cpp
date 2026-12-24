@@ -164,6 +164,7 @@ void IRGenerator::computeJumpTargets(ir::BasicBlock *basicBlock) {
     ir::dflow::DataflowAnalyzer analyzer(dataflow, image_->platform().architecture(), canceled_, log_, image_);
     ir::dflow::ReachingDefinitions definitions;
 
+    const ir::Call *lastCall = nullptr;
     foreach (auto statement, basicBlock->statements()) {
         analyzer.execute(statement, definitions);
 
@@ -181,6 +182,7 @@ void IRGenerator::computeJumpTargets(ir::BasicBlock *basicBlock) {
             case ir::Statement::CALL: {
                 auto call = statement->as<ir::Call>();
                 auto addressValue = dataflow.getValue(call->target());
+                lastCall = call;
 
                 /* Record information about the function entry. */
                 if (addressValue->abstractValue().isConcrete()) {
@@ -206,6 +208,14 @@ void IRGenerator::computeJumpTargets(ir::BasicBlock *basicBlock) {
             }
             case ir::Statement::JUMP: {
                 auto jump = statement->as<ir::Jump>();
+
+                // This is a return in the next function; see findEndlessCalls().
+                const auto *address = jump->thenTarget().address();
+                if (lastCall && lastCall->instruction() && address && address->asMemoryLocationAccess()) {
+                    const auto &value = dataflow.getValue(address)->abstractValue();
+                    if (value.isConcrete() &&
+                        static_cast<ByteAddr>(value.asConcrete().value()) == lastCall->instruction()->endAddr()) break;
+                }
 
                 /* If the target basic block is unknown, try to guess it. */
                 computeJumpTarget(jump->thenTarget(), dataflow);
@@ -605,7 +615,8 @@ namespace {
 bool isNoReturn(const image::Symbol *symbol) {
     static const char *const names[] = {
         "abort", "exit", "_exit", "_Exit", "quick_exit", "pthread_exit", "longjmp", "siglongjmp", "_longjmp",
-        "__assert", "__assert2", "__assert_fail", "__stack_chk_fail", "__fortify_fatal",
+        "__assert", "__assert2", "__assert_fail", "__assert_rtn", "__stack_chk_fail", "__fortify_fatal",
+        "__fortify_chk_fail",
         "__android_log_assert", "__cxa_throw", "__cxa_rethrow", "__cxa_bad_cast", "__cxa_bad_typeid",
         "__cxa_throw_bad_array_new_length", "__cxa_pure_virtual", "__cxa_deleted_virtual", "__cxa_call_unexpected",
         "_ZSt9terminatev", "_ZSt10unexpectedv", "_Unwind_Resume", "__cxa_end_cleanup", "__clang_call_terminate",
@@ -615,7 +626,10 @@ bool isNoReturn(const image::Symbol *symbol) {
     for (const char *name : names) {
         if (symbol->name() == QLatin1String(name)) return true;
     }
-    return false;
+    // Both C++ libraries throw their own exceptions in such functions.
+    return symbol->name().startsWith(QLatin1String("_Z")) &&
+           ((symbol->name().contains(QLatin1String("__throw_")) && !symbol->name().contains(QLatin1String("__throw_if"))) ||
+            symbol->name().contains(QLatin1String("__libcpp_verbose_abort")));
 }
 
 /** Whether a symbol marks a piece of another function, with the same frame. */
@@ -758,6 +772,88 @@ void IRGenerator::addExceptionHandlers() {
         }
         call->setHandler(handler);
     }
+}
+
+void IRGenerator::findEndlessCalls() {
+    // Finds the register that gets the return address with the given call.
+    auto getLinkRegister = [](const ir::BasicBlock::Statements &statements, const ir::Statement *call) {
+        auto i = statements.get_iterator(call);
+        for (++i; i != statements.end() && (*i)->instruction() == call->instruction(); ++i) {
+            const auto *assignment = (*i)->asAssignment();
+            const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+            const auto *constant = assignment ? assignment->right()->asConstant() : nullptr;
+            if (access && constant && static_cast<ByteAddr>(constant->value().value()) == call->instruction()->endAddr()) {
+                return access->memoryLocation();
+            }
+        }
+        return ir::MemoryLocation();
+    };
+
+    ir::MemoryLocation link;
+    foreach (const auto &pair, directCalls_) {
+        if (!pair.first->instruction()) continue;
+        link = getLinkRegister(pair.first->basicBlock()->statements(), pair.first);
+        if (link) break;
+    }
+    if (!link) return;
+
+    Predecessors predecessors;
+    std::vector<ir::BasicBlock *> queue;
+    foreach (auto basicBlock, program_->basicBlocks()) {
+        if (const auto *jump = basicBlock->getJump()) {
+            auto addTarget = [&](const ir::JumpTarget &target) {
+                if (target.basicBlock()) predecessors[target.basicBlock()].push_back(basicBlock);
+                const auto *address = target.address() ? target.address()->asMemoryLocationAccess() : nullptr;
+                if (address && !target.basicBlock() && address->memoryLocation() == link) queue.push_back(basicBlock);
+            };
+            addTarget(jump->thenTarget());
+            addTarget(jump->elseTarget());
+        } else if (!basicBlock->getTerminator() && basicBlock->successorAddress()) {
+            if (auto *next = program_->getBasicBlockStartingAt(*basicBlock->successorAddress())) {
+                predecessors[next].push_back(basicBlock);
+            }
+        }
+    }
+
+    // Follow the paths back from the returns to the last write.
+    boost::unordered_set<const ir::BasicBlock *> visited(queue.begin(), queue.end());
+    std::vector<ir::Call *> calls;
+    while (!queue.empty()) {
+        auto *basicBlock = queue.back();
+        queue.pop_back();
+
+        const ir::Statement *lastWrite = nullptr;
+        ir::Call *lastCall = nullptr;
+        foreach (auto *statement, basicBlock->statements()) {
+            const auto *assembly = statement->as<ir::InlineAssembly>();
+            const auto *assignment = statement->asAssignment();
+            const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+            if (assembly && !assembly->preservesRegisters()) {
+                lastWrite = statement;
+                lastCall = nullptr;
+            } else if (auto *call = statement->as<ir::Call>()) {
+                lastWrite = statement;
+                lastCall = call;
+            } else if (access && access->memoryLocation().overlaps(link) &&
+                       !(lastCall && statement->instruction() == lastCall->instruction())) {
+                lastWrite = statement;
+                lastCall = nullptr;
+            }
+        }
+        if (!lastWrite) {
+            foreach (auto *predecessor, nc::find(predecessors, basicBlock)) {
+                if (visited.insert(predecessor).second) queue.push_back(predecessor);
+            }
+        } else if (lastCall && lastCall->instruction() && getLinkRegister(basicBlock->statements(), lastCall) == link) {
+            // A function in this program can restore the register for its
+            // caller. Compilers share the end of functions in this way.
+            const auto callee = instruction2callee_.find(lastCall->instruction());
+            if (callee == instruction2callee_.end() || !instructions_->get(callee->second) || image_->isStub(callee->second)) {
+                calls.push_back(lastCall);
+            }
+        }
+    }
+    foreach (auto *call, calls) endPath(call);
 }
 
 void IRGenerator::propagateNoReturn() {

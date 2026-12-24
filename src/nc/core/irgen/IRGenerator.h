@@ -203,6 +203,13 @@ private:
     void addExceptionHandlers();
 
     /**
+     * Ends the path after each call whose return address is still in the link
+     * register at a return. The function would return into itself, so the
+     * callee never returns, and the code belongs to the next function.
+     */
+    void findEndlessCalls();
+
+    /**
      * Finds functions that never return, because each path through them ends
      * with a call of another such function, and ends the paths after their
      * calls. The following instructions often belong to something else.
