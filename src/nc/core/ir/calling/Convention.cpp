@@ -40,7 +40,8 @@ Convention::Convention(QString name):
     name_(std::move(name)),
     firstArgumentOffset_(0),
     argumentAlignment_(0),
-    calleeCleanup_(false)
+    calleeCleanup_(false),
+    pushedArguments_(true)
 {}
 
 Convention::~Convention() {}
@@ -144,7 +145,9 @@ MemoryLocation Convention::getArgumentLocationCovering(const MemoryLocation &mem
     return MemoryLocation();
 }
 
-std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation> arguments) const {
+std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation> arguments,
+                                                      const std::vector<MemoryLocation> &proven,
+                                                      std::size_t maxHole) const {
     assert(!nc::contains(arguments, MemoryLocation()));
 
     std::vector<MemoryLocation> result;
@@ -155,6 +158,7 @@ std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation
 
     foreach (const auto &argumentLocations, argumentGroups()) {
         bool groupIsFilled = true;
+        std::vector<MemoryLocation> hole;
 
         for (std::size_t i = 0; i < argumentLocations.size(); ++i) {
             const auto &argumentLocation = argumentLocations[i];
@@ -162,7 +166,10 @@ std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation
 
             if (!argumentPairs_.empty() && i + 1 < argumentLocations.size()) {
                 const auto pair = argumentLocation.resized(2 * argumentLocation.size());
-                if (isArgumentPair(pair) && pair.covers(argumentLocations[i + 1]) && nc::contains(arguments, pair)) {
+                if (isArgumentPair(pair) && pair.covers(argumentLocations[i + 1]) && nc::contains(arguments, pair) &&
+                    (hole.empty() || nc::contains(proven, pair))) {
+                    result.insert(result.end(), hole.begin(), hole.end());
+                    hole.clear();
                     result.push_back(pair);
                     ++i;
                     continue;
@@ -170,7 +177,9 @@ std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation
             }
 
             foreach (MemoryLocation &memoryLocation, arguments) {
-                if (argumentLocation.covers(memoryLocation)) {
+                if (argumentLocation.covers(memoryLocation) && (hole.empty() || nc::contains(proven, memoryLocation))) {
+                    result.insert(result.end(), hole.begin(), hole.end());
+                    hole.clear();
                     result.push_back(memoryLocation);
                     memoryLocation = MemoryLocation();
                     argumentFound = true;
@@ -178,10 +187,11 @@ std::vector<MemoryLocation> Convention::sortArguments(std::vector<MemoryLocation
             }
 
             if (!argumentFound) {
-                groupIsFilled = false;
-                break;
+                hole.push_back(argumentLocation);
+                if (hole.size() > maxHole) break;
             }
         }
+        if (!hole.empty()) groupIsFilled = false;
 
         someGroupIsFilled = someGroupIsFilled || groupIsFilled;
     }
@@ -222,8 +232,8 @@ void Convention::addArgumentGroup(std::vector<MemoryLocation> memoryLocations) {
 
 MemoryLocation Convention::getReturnValueLocationCovering(const MemoryLocation &memoryLocation) const {
     foreach (const auto &returnValueLocation, returnValueLocations_) {
-        if (isArgumentPair(memoryLocation) && memoryLocation.addr() == returnValueLocation.addr() &&
-            memoryLocation.covers(returnValueLocation)) return memoryLocation;
+        if (memoryLocation.addr() == returnValueLocation.addr() && memoryLocation.covers(returnValueLocation) &&
+            (isArgumentPair(memoryLocation) || !returnValueExtensions_.empty())) return returnValueLocation;
         if (returnValueLocation.covers(memoryLocation)) {
             return returnValueLocation;
         }
@@ -234,6 +244,13 @@ MemoryLocation Convention::getReturnValueLocationCovering(const MemoryLocation &
 void Convention::addReturnValueLocation(const MemoryLocation &memoryLocation) {
     assert(memoryLocation);
     returnValueLocations_.push_back(memoryLocation);
+}
+
+void Convention::addReturnValueExtension(const MemoryLocation &memoryLocation) {
+    assert(!returnValueLocations_.empty());
+    assert(memoryLocation.addr() == (returnValueExtensions_.empty() ? returnValueLocations_.front()
+                                                                    : returnValueExtensions_.back()).endAddr());
+    returnValueExtensions_.push_back(memoryLocation);
 }
 
 void Convention::addEnterStatement(std::unique_ptr<Statement> statement) {

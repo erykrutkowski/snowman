@@ -96,6 +96,7 @@ class DefinitionGenerator: public DeclarationGenerator {
     likec::FunctionDefinition *definition_;
 
     boost::unordered_map<const ir::vars::Variable *, likec::VariableDeclaration *> variableDeclarations_;
+    boost::unordered_map<BitAddr, const vars::Variable *> sharedVariables_; ///< Local variables with a pointer to them, by their address.
     boost::unordered_map<const BasicBlock *, likec::LabelDeclaration *> labels_;
     boost::unordered_map<const Term *, boost::optional<bool>> isSubstituted_;
 
@@ -318,6 +319,15 @@ private:
      * \param[in] value Value of the constant.
      */
     std::unique_ptr<likec::Expression> makeConstant(const Term *term, const SizedValue &value);
+
+    /**
+     * Creates the address of a local variable that a pointer refers to.
+     *
+     * \param[in] term Valid pointer to a term having this address as its value.
+     *
+     * \return Valid pointer to the expression.
+     */
+    std::unique_ptr<likec::Expression> makeSharedVariableAddress(const Term *term);
 
     /**
      * Creates an access to a variable associated with a term.

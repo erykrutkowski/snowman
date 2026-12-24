@@ -30,7 +30,12 @@ public:
     // The bundled Capstone predates FEAT_CSSC. Match only CTZ W/X.
     bool isCtz() const { return (encoding() & 0x7ffffc00) == 0x5ac01800; }
     const char *entryMarker() const;
-    bool decoded() const { return decoded_ || isCtz(); }
+    // Branches with pointer authentication, atomic memory operations and
+    // LDAPR also came later. NDK libraries select them at run time.
+    bool isAuthenticatedBranch() const;
+    bool isAtomic() const;
+    bool decoded() const { return decoded_ || isCtz() || isAuthenticatedBranch() || isAtomic(); }
+    bool isUnknown() const override;
     uint32_t encoding() const;
     void print(QTextStream &out) const override;
 };

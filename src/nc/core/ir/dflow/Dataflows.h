@@ -5,7 +5,7 @@
 
 #include <nc/config.h>
 
-#include <boost/unordered_map.hpp>
+#include <nc/core/ir/FunctionMap.h>
 
 #include "Dataflow.h"
 
@@ -13,14 +13,12 @@ namespace nc {
 namespace core {
 namespace ir {
 
-class Function;
-
 namespace dflow {
 
 /**
  * Mapping from a function to its dataflow information.
  */
-class Dataflows: public boost::unordered_map<const Function *, std::unique_ptr<const Dataflow>> {};
+class Dataflows: public FunctionMap<Dataflow> {};
 
 } // namespace dflow
 } // namespace ir

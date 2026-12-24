@@ -79,9 +79,10 @@ ctest --test-dir "$work/build" --output-on-failure | tee "$work/release.log"
 "$work/build/nocode/nocode" --help
 ```
 
-Review compiler diagnostics. The full development configuration has fifteen
+Review compiler diagnostics. The full development configuration has seventeen
 suites, including `historical`, `targets`, `architectures`, `arm64-corpus`,
-`android-arm`, `arm-jni`, `arm-numeric` and `gui`. Check the listed names as well as the exit code.
+`android-arm`, `android-imports`, `arm-jni`, `arm-numeric`, `arm-semantics` and `gui`.
+Check the listed names as well as the exit code of `ctest` itself.
 A missing tool can silently omit an optional suite. Keep Python assertions
 enabled. Use a separate Debug build for the instrumented CLI.
 
@@ -93,8 +94,8 @@ env -u LD_PRELOAD ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt
   ctest --test-dir "$work/san" --output-on-failure | tee "$work/san.log"
 ```
 
-The instrumented CLI has fourteen suites. The historical test checks 44
-usable inputs and one expected rejection. All four ARM comparison suites
+The instrumented CLI has sixteen suites. The historical test checks 44
+usable inputs and one expected rejection. The ARM comparison suites
 recompile controlled examples with UBSan. Confirm all nine entries in
 each of the [Android and JNI matrices](android-arm.md) and all eighteen
 in the [numeric matrix](arm-numerics.md) pass. For ARM changes, run both
@@ -107,7 +108,14 @@ python3 tests/arm_jni.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command -v c
   "$work/extended-jni" --extended --ubsan | tee "$work/extended-jni.log"
 python3 tests/arm_numeric.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command -v c++)" \
   "$work/extended-numeric" --extended --ubsan | tee "$work/extended-numeric.log"
+python3 tests/android_arm.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command -v c++)" \
+  "$work/extended-android" --ubsan | tee "$work/extended-android.log"
+python3 tests/semantics.py "$work/build/nocode/nocode" "$LLVM_BIN" "$(command -v c++)" \
+  "$work/semantics" --ubsan --qemu=/usr/bin | tee "$work/semantics.log"
 ```
+
+The last command also checks the stored results of `arm-semantics` with QEMU.
+Leave out `--qemu` on a machine without `qemu-arm` and `qemu-aarch64`.
 
 When using the Android NDK toolchain, add `--ndk` to the extended JNI
 command. Check for eight reports of 28 slots in both symbol variants,
@@ -130,7 +138,7 @@ ctest --test-dir "$work/export" --output-on-failure | tee "$work/export.log"
 ```
 
 The source archive has no Git history, so omit only the historical suite
-and expect fourteen suites.
+and expect sixteen suites.
 Check that the exported version matches the tag.
 Use a separate distribution directory containing only the two archives
 and `SHA256SUMS`. The verifier compares the source archive with Git,

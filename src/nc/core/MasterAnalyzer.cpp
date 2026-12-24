@@ -127,7 +127,7 @@ void MasterAnalyzer::dataflowAnalysis(Context &context, ir::Function *function) 
     context.hooks()->instrument(function, dataflow.get());
 
     ir::dflow::DataflowAnalyzer(*dataflow, context.image()->platform().architecture(), context.cancellationToken(),
-                                context.logToken()).analyze(ir::CFG(function->basicBlocks()));
+                                context.logToken(), context.image().get()).analyze(ir::CFG(function->basicBlocks()));
 
     context.dataflows()->emplace(function, std::move(dataflow));
 }
@@ -143,8 +143,11 @@ void MasterAnalyzer::reconstructSignatures(Context &context) const {
         foreach (auto symbol, context.image()->symbols()) {
             analyzer.addArmJniSymbol(symbol);
         }
+        foreach (const auto &addressAndMethod, context.image()->nativeMethods()) {
+            analyzer.addArmJniMethod(addressAndMethod.first, addressAndMethod.second.descriptor);
+        }
     }
-    analyzer.analyze();
+    analyzer.analyze(context.image().get());
 }
 
 void MasterAnalyzer::reconstructVariables(Context &context) const {

@@ -24,6 +24,8 @@
 
 #include <nc/config.h>
 
+#include <clocale>
+
 #include <QApplication>
 
 #include <nc/common/Branding.h>
@@ -31,6 +33,8 @@
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    // Keep decimal points in the listing regardless of the desktop locale.
+    std::setlocale(LC_NUMERIC, "C");
 
     auto branding = nc::branding();
     branding.setApplicationName("Snowman");

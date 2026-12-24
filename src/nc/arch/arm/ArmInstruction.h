@@ -26,7 +26,8 @@ public:
         it_(insn.id == ARM_INS_IT)
     {
         if ((mode & CS_MODE_THUMB) && condition_ != ARM_CC_AL) {
-            conditionalText_ = QString::fromLatin1(insn.mnemonic) + QLatin1Char(' ') + QString::fromLatin1(insn.op_str);
+            conditionalText_ = QString::fromLatin1(insn.mnemonic);
+            if (*insn.op_str) conditionalText_ += QLatin1Char(' ') + QString::fromLatin1(insn.op_str);
         }
     }
 

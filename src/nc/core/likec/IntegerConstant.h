@@ -41,6 +41,7 @@ namespace likec {
 class IntegerConstant: public Expression {
     SizedValue value_; ///< Value of the constant.
     const IntegerType *type_; ///< Type of the constant.
+    bool signSpelled_; ///< Whether a negative value is always printed with a minus sign.
 
 public:
     /**
@@ -75,6 +76,19 @@ public:
      * \return Type of the constant.
      */
     const IntegerType *type() const { return type_; }
+
+    /**
+     * Prints a negative value of a signed type with a minus sign, even when
+     * a hexadecimal bit pattern is easier to read. The literal 0xffffff38 is
+     * unsigned in C++, so it cannot be an operand of a signed comparison.
+     */
+    void spellSign() { signSpelled_ = true; }
+
+    /**
+     * \return True if the printed literal has a negative value. All other
+     *         literals with the top bit set are unsigned in C++.
+     */
+    bool isPrintedNegative() const;
 };
 
 } // namespace likec

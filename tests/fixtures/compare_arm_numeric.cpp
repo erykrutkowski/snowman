@@ -61,6 +61,9 @@ static void integers(uint64_t a, uint64_t b) {
     WORD(add_s8(x, y));
     WORD(add_s16(x, y));
     WORD(tenth(x));
+    WORD(below(x, y));
+    WORD(below_byte(x, y));
+    WORD(between(x, y));
 #undef WORD
     // Neither undefined operation may be evaluated by the reference C.
     uint32_t result = !y ? 0 : (x == 0x80000000 && y == UINT32_MAX) ? x :
@@ -71,6 +74,9 @@ static void integers(uint64_t a, uint64_t b) {
 #ifdef TEST_A64
 #define WIDE(expr) check(#expr, original::expr, recovered::expr)
     WIDE(swap_wide(a));
+    WIDE(widen_product(x));
+    WIDE(widen_signed(int32_t(x)));
+    WIDE(below_wide(int64_t(a)));
     WIDE(sign_bits(int32_t(x)));
     WIDE(wide_sign_bits(int64_t(a)));
     WIDE(trailing_wide(a));
@@ -172,6 +178,7 @@ static void scalars(double a, double b, double c) {
     FP(offset_f(x));
     FP(affine_f(x, y, z));
     FP(add_d(a, b));
+    FP(pass_d(a));
     FP(diff_d(a, b, c));
     FP(widen(x));
     FP(narrow(a));

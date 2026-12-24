@@ -71,7 +71,18 @@ const Type *TypeCalculator::getType(const FunctionIdentifier *node) {
 }
 
 const Type *TypeCalculator::getType(const IntegerConstant *node) {
-    return node->type();
+    // The printed literal selects its own type in C++. For example, 10 is
+    // an int even as an operand of a 64-bit or an unsigned operation, and a
+    // hexadecimal literal with its top bit set is unsigned.
+    if (node->value().size() <= 1) return node->type();
+    const bool negative = node->isPrintedNegative();
+    const ConstantValue magnitude = negative ? node->value().absoluteValue() : node->value().value();
+    SmallBitSize size = tree_.intSize();
+    while (size < 64 && magnitude >> size) size *= 2;
+    const bool top = (magnitude >> (size - 1)) & 1;
+    // The printer casts the few negative values that no literal can spell.
+    if (negative && top) return tree_.makeIntegerType(node->type()->size(), false);
+    return tree_.makeIntegerType(size, top);
 }
 
 const Type *TypeCalculator::getType(const LabelIdentifier *) {

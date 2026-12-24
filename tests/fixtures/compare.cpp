@@ -38,6 +38,8 @@ unsigned long ref_masked(unsigned long);
 unsigned long ref_bounded(unsigned long);
 unsigned long ref_rotate_fields(unsigned long);
 unsigned long ref_combine(unsigned long, unsigned long);
+unsigned long ref_below(long);
+unsigned long ref_widen(unsigned);
 unsigned long ref_read_high();
 unsigned long ref_extract_byte(unsigned long);
 unsigned long ref_extract_bit(unsigned long);
@@ -116,7 +118,9 @@ static bool compare(uint64_t a, uint64_t b) {
         uint64_t(both_unsigned(a, b)) != ref_both_unsigned(a, b) ||
         uint64_t(reverse_wide(a)) != ref_reverse_wide(a) ||
         uint64_t(reverse_word(a)) != ref_reverse_word(a) ||
-        uint64_t(combine(a, b)) != ref_combine(a, b)) {
+        uint64_t(combine(a, b)) != ref_combine(a, b) ||
+        uint64_t(evaluate(below, a)) != ref_below(a) ||
+        uint64_t(evaluate(widen, a)) != ref_widen(a)) {
         std::fprintf(stderr, "mismatch for %#lx and %#lx\n", (unsigned long)a, (unsigned long)b);
         return false;
     }

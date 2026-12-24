@@ -24,7 +24,10 @@
 
 #include "PatternRecognition.h"
 
+#include <climits>
+
 #include <nc/core/ir/Jump.h>
+#include <nc/core/ir/Statements.h>
 #include <nc/core/ir/Terms.h>
 #include <nc/core/ir/dflow/Dataflow.h>
 #include <nc/core/ir/dflow/Utils.h>
@@ -94,6 +97,138 @@ ArrayAccess recognizeArrayAccess(const Term *term, const dflow::Dataflow &datafl
     }
 
     return ArrayAccess();
+}
+
+namespace {
+
+/**
+ * Follows copies like getFirstCopy(). In addition, reads through a register
+ * whose low part was written together with a zero high part. AArch64 defines
+ * every X register this way when an instruction writes the W register.
+ * Likewise, a read of W sees the operand of the extension to X.
+ */
+const Term *getOrigin(const Term *term, const dflow::Dataflow &dataflow) {
+    for (std::size_t niterations = 0; niterations < 10; ++niterations) {
+        term = dflow::getFirstCopy(term, dataflow);
+        if (!term->isRead() || !term->asMemoryLocationAccess()) break;
+
+        const auto &location = dataflow.getMemoryLocation(term);
+        const auto &chunks = dataflow.getDefinitions(term).chunks();
+        if (chunks.size() == 1 && chunks[0].location() == location && chunks[0].definitions().size() == 1) {
+            const auto *definition = chunks[0].definitions().front();
+            const auto *assignment = definition->statement() ? definition->statement()->asAssignment() : nullptr;
+            if (!assignment || assignment->left() != definition ||
+                dataflow.getMemoryLocation(definition).addr() != location.addr()) break;
+            const auto *extension = assignment->right()->asUnaryOperator();
+            if (!extension || (extension->operatorKind() != UnaryOperator::ZERO_EXTEND &&
+                               extension->operatorKind() != UnaryOperator::SIGN_EXTEND) ||
+                extension->operand()->size() != term->size()) break;
+            term = extension->operand();
+            continue;
+        }
+        if (chunks.size() != 2 || chunks[0].location().addr() != location.addr() ||
+            chunks[0].definitions().size() != 1 || chunks[1].definitions().size() != 1 ||
+            chunks[0].location().size() + chunks[1].location().size() != location.size()) break;
+        const auto &high = dataflow.getValue(chunks[1].definitions().front())->abstractValue();
+        if (!high.isConcrete() || high.asConcrete().value() != 0) break;
+        const auto *low = chunks[0].definitions().front();
+        if (dataflow.getMemoryLocation(low) != chunks[0].location()) break;
+        term = low;
+    }
+    return term;
+}
+
+const Term *peelZeroExtension(const Term *term, const dflow::Dataflow &dataflow) {
+    term = getOrigin(term, dataflow);
+    for (std::size_t niterations = 0; niterations < 10; ++niterations) {
+        auto unary = term->asUnaryOperator();
+        if (!unary || unary->operatorKind() != UnaryOperator::ZERO_EXTEND) break;
+        term = getOrigin(unary->operand(), dataflow);
+    }
+    return term;
+}
+
+/** Splits an address into a constant and a scaled index. A byte needs no scale. */
+ArrayAccess recognizeTableEntry(const Term *address, const dflow::Dataflow &dataflow) {
+    auto addition = getOrigin(address, dataflow)->asBinaryOperator();
+    if (!addition || addition->operatorKind() != BinaryOperator::ADD) return ArrayAccess();
+    for (int order = 0; order < 2; ++order) {
+        const auto *base = order ? addition->right() : addition->left();
+        const auto *offset = order ? addition->left() : addition->right();
+        const auto &baseValue = dataflow.getValue(base)->abstractValue();
+        if (!baseValue.isConcrete()) continue;
+        if (auto result = recognizeArrayAccess(base, getOrigin(offset, dataflow), dataflow)) return result;
+        return ArrayAccess(baseValue.asConcrete().value(), 1, offset);
+    }
+    return ArrayAccess();
+}
+
+} // anonymous namespace
+
+JumpTableAccess recognizeJumpTableAccess(const Term *target, const dflow::Dataflow &dataflow) {
+    assert(target != nullptr);
+
+    JumpTableAccess result;
+    if ((result.entry = recognizeArrayAccess(target, dataflow))) {
+        result.entrySize = target->size();
+        return result;
+    }
+
+    auto addition = getOrigin(target, dataflow)->asBinaryOperator();
+    if (!addition || addition->operatorKind() != BinaryOperator::ADD) return result;
+    for (int order = 0; order < 2; ++order) {
+        const auto &baseValue = dataflow.getValue(order ? addition->right() : addition->left())->abstractValue();
+        if (!baseValue.isConcrete()) continue;
+
+        const Term *offset = getOrigin(order ? addition->left() : addition->right(), dataflow);
+        SmallBitSize shift = 0;
+        if (auto binary = offset->asBinaryOperator()) {
+            const auto &amount = dataflow.getValue(binary->right())->abstractValue();
+            if (binary->operatorKind() != BinaryOperator::SHL || !amount.isConcrete() ||
+                amount.asConcrete().value() > 3) continue;
+            shift = static_cast<SmallBitSize>(amount.asConcrete().value());
+            offset = getOrigin(binary->left(), dataflow);
+        }
+        // The innermost extension determines the value of a narrow entry. A
+        // sign extension to a word followed by a zero extension is not used
+        // for offsets and would lose the sign.
+        bool isSigned = false, extended = false;
+        while (auto unary = offset->asUnaryOperator()) {
+            const bool sign = unary->operatorKind() == UnaryOperator::SIGN_EXTEND;
+            if (!sign && unary->operatorKind() != UnaryOperator::ZERO_EXTEND) break;
+            if (extended && sign != isSigned) return result;
+            isSigned = sign;
+            extended = true;
+            offset = getOrigin(unary->operand(), dataflow);
+        }
+        auto dereference = offset->asDereference();
+        if (!dereference || (dereference->size() != 8 && dereference->size() != 16 && dereference->size() != 32) ||
+            (!extended && dereference->size() != target->size())) continue;
+        auto entry = recognizeTableEntry(dereference->address(), dataflow);
+        // Every entry must directly follow the previous one.
+        if (!entry || entry.stride() * CHAR_BIT != static_cast<ConstantValue>(dereference->size())) continue;
+        result.entry = entry;
+        result.base = baseValue.asConcrete().value();
+        result.entrySize = dereference->size();
+        result.shift = shift;
+        result.isSigned = isSigned;
+        result.relative = true;
+        return result;
+    }
+    return result;
+}
+
+bool isSameIndex(const Term *first, const Term *second, const dflow::Dataflow &dataflow) {
+    first = peelZeroExtension(first, dataflow);
+    second = peelZeroExtension(second, dataflow);
+    if (first == second) return true;
+    // Neither value is defined in the analyzed code. They are still equal
+    // if both reads see the same register with the same definitions.
+    if (!first->isRead() || !second->isRead() || !first->asMemoryLocationAccess() ||
+        !second->asMemoryLocationAccess()) return false;
+    const auto &a = dataflow.getMemoryLocation(first);
+    const auto &b = dataflow.getMemoryLocation(second);
+    return a && a == b && dataflow.getDefinitions(first) == dataflow.getDefinitions(second);
 }
 
 BoundsCheck recognizeBoundsCheck(const Jump *jump, const BasicBlock *ifPassed, const dflow::Dataflow &dataflow) {

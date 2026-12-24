@@ -13,6 +13,8 @@ using uint1_t = bool;
 #include "android.cpp"
 }
 
+template<class R, class T, class U> T argument(R (*)(T, U));
+
 static void compare(const char *what, uint64_t expected, uint64_t actual, uint64_t a, uint64_t b) {
     if (expected != actual) {
         std::fprintf(stderr, "%s(%llx, %llx) expected %llx, got %llx\n", what,
@@ -37,7 +39,13 @@ static void check(uint64_t a, uint64_t b) {
     CHECK32(right_by(x, y));
     CHECK32(signed_right(int32_t(x), y));
     CHECK32(rotate_by(x, y));
+    CHECK32(escaped(x, y));
+    CHECK32(initialized(x));
 #undef CHECK32
+    uint32_t expected = x, actual = x;
+    compare("reload", original::reload(&expected, y),
+            uint32_t(recovered::reload(reinterpret_cast<decltype(argument(recovered::reload))>(&actual), y)), a, b);
+    compare("reloaded", expected, actual, a, b);
 #ifdef TEST_A64
 #define CHECK64(expr) compare(#expr, original::expr, recovered::expr, a, b)
     CHECK64(product(x, y));

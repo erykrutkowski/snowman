@@ -66,9 +66,11 @@ void Type::makePointer(Type *pointee) {
         if (!pointee_) {
             pointee_ = pointee;
             changed_ = true;
-        } else {
+        } else if (!pointee_->size() || !pointee->size() || pointee_->size() == pointee->size()) {
             pointee_->unionSet(pointee);
         }
+        // Otherwise, the program accesses the same memory with different
+        // sizes. A common type would change the size of one of the accesses.
     }
 }
 

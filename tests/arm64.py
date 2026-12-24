@@ -60,7 +60,7 @@ def check(nocode, path):
         ((0xd2800001, 0xf100003f, 0xda9f13e0, RET), "-1"),  # CSETM EQ
         ((0xd2800001, 0xda82e020, RET), "0"),  # CSINV AL always selects X1
         ((MOV7, 0xd2800801, 0x9ac12c00, RET), "7"),  # rotate by 64
-        ((MOV42, 0xd2800801, 0x93c00020, RET), "42"),  # EXTR by 0 uses Rm
+        ((MOV42, 0xd2800802, 0x93c00040, RET), "42"),  # EXTR by 0 uses Rm
         ((MOV7, 0xd2800421, 0x1ac12000, RET), "14"),  # W shift by 33
         ((MOV42, 0x937c0c00, RET), "-96"),  # SBFIZ X0, X0, 4, 4
         ((MOV42, 0x131d0c00, RET), "0xffffffd0"),  # SBFIZ W0 clears upper X0
@@ -123,18 +123,18 @@ def check(nocode, path):
         write(0x9e670000, op, 0x9e660000, RET)
         output = run(nocode, path)
         assert result in output and "__asm__" not in output and ">> 64" not in output, output
-    # Packed ADD and SSHR operate on multiple lanes. Keep them explicit.
+    # Packed ADD of 64-bit lanes works on the two halves. Keep SSHR explicit.
     write(0x4ee08400, 0x4f400400, 0x0f3f0400, RET)
-    assert run(nocode, path).count("__asm__") == 3
+    assert run(nocode, path).count("__asm__") == 2
     write(0xdac01800, RET)
     assert "ctz x0, x0" in run(nocode, "--print-instructions", path)
     assert "std::countr_zero(x0)" in run(nocode, path)
     write(0xfc627800, RET)  # LDR D0, [X0, X2, LSL #3]
     output = run(nocode, path)
     assert "double " in output and "__asm__" not in output, output
-    write(0xf8a16800, 0x3dc00020, 0x4e21d400, RET)  # PRFM, LDR Q and packed FADD stay opaque.
+    write(0xf8a16800, 0x3dc00020, 0x4e21d400, RET)  # PRFM, and packed FADD stay opaque. LDR Q copies two halves.
     output = run(nocode, path)
-    assert "prfm " in output and "ldr q0," in output and "fadd v0.4s," in output, output
+    assert "prfm " in output and "ldr q0," not in output and "fadd v0.4s," in output, output
     # Fixed-point, packed and different rounding modes cannot reuse FCVTZS.
     write(0x1e18e000, 0x0ea1b800, 0x1e200000, 0x9e610000, 0x1e244000, 0x1e67c000, RET)
     output = run(nocode, path)

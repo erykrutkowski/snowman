@@ -69,8 +69,24 @@ void FunctionsGenerator::makeFunctions(const Program &program, Functions &functi
 
     CFG cfg(program.basicBlocks());
 
+    foreach (const BasicBlock *basicBlock, program.basicBlocks()) {
+        if (basicBlock->address() && program.isThunk(*basicBlock->address())) processed.insert(basicBlock);
+    }
+
     auto addFunction = [&](const std::vector<const BasicBlock *> &basicBlocks, const BasicBlock *entry) {
         auto function = makeFunction(basicBlocks, entry);
+        /*
+         * Nothing leads to this address. Leading bytes that are not an
+         * instruction are constants between functions.
+         */
+        if (function->entry() && !program.isFunctionEntry(*entry->address()) &&
+            cfg.getPredecessors(entry).empty()) {
+            auto &statements = function->entry()->statements();
+            while (!statements.empty() && statements.front()->instruction() &&
+                   statements.front()->instruction()->isUnknown()) {
+                statements.pop_front();
+            }
+        }
         if (function->isEmpty()) {
             return;
         }
@@ -96,7 +112,8 @@ void FunctionsGenerator::makeFunctions(const Program &program, Functions &functi
 
     /* Generate functions with known entry points first. */
     foreach (const BasicBlock *basicBlock, program.basicBlocks()) {
-        if (basicBlock->address() && program.isFunctionEntry(*basicBlock->address())) {
+        if (basicBlock->address() && program.isFunctionEntry(*basicBlock->address()) &&
+            !program.isThunk(*basicBlock->address())) {
             boost::unordered_set<const BasicBlock *> visited;
             std::vector<const BasicBlock *> trace;
 

@@ -39,11 +39,19 @@ namespace ir {
 
 class InlineAssembly: public Statement {
 public:
-    /** Entry markers preserve incoming arguments, but may affect other state. */
-    enum class Role { Opaque, EntryMarker };
+    /**
+     * Entry markers preserve incoming arguments, but may affect other state.
+     * Barriers and hints write neither registers nor ordinary memory.
+     * A computation has an unknown result, but the assignments after it
+     * mark every register that it changes.
+     */
+    enum class Role { Opaque, EntryMarker, Barrier, Computation };
     explicit InlineAssembly(Role role = Role::Opaque): Statement(INLINE_ASSEMBLY), role_(role) {}
 
     Role role() const { return role_; }
+
+    /** Whether all other registers keep their values. */
+    bool preservesRegisters() const { return role_ == Role::Barrier || role_ == Role::Computation; }
 
     void print(QTextStream &out) const override;
 
@@ -148,6 +156,11 @@ public:
      * \return Call target (function address).
      */
     const Term *target() const { return target_.get(); }
+
+    /**
+     * \param[in] target    New call target (function address).
+     */
+    void setTarget(std::unique_ptr<Term> target);
 
     void print(QTextStream &out) const override;
 

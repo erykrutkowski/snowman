@@ -140,9 +140,13 @@ set(SOURCES
     core/ir/calling/Convention.h
     core/ir/calling/EntryHook.cpp
     core/ir/calling/EntryHook.h
+    core/ir/calling/EntryValues.cpp
+    core/ir/calling/EntryValues.h
     core/ir/calling/FunctionSignature.h
     core/ir/calling/Hooks.cpp
     core/ir/calling/Hooks.h
+    core/ir/calling/JniCalls.cpp
+    core/ir/calling/JniCalls.h
     core/ir/calling/Patch.cpp
     core/ir/calling/Patch.h
     core/ir/calling/ReturnHook.cpp

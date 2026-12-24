@@ -24,6 +24,8 @@
 
 #include "DataflowAnalyzer.h"
 
+#include <climits>
+
 #include <boost/unordered_map.hpp>
 
 #include <nc/common/CancellationToken.h>
@@ -32,6 +34,9 @@
 
 #include <nc/core/arch/Architecture.h>
 #include <nc/core/arch/Instruction.h>
+#include <nc/core/arch/Register.h>
+#include <nc/core/arch/Registers.h>
+#include <nc/core/image/Image.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/CFG.h>
 #include <nc/core/ir/Jump.h>
@@ -39,6 +44,7 @@
 #include <nc/core/ir/Terms.h>
 
 #include "Dataflow.h"
+#include "Utils.h"
 #include "Value.h"
 
 namespace nc {
@@ -69,7 +75,7 @@ void DataflowAnalyzer::analyze(const CFG &cfg) {
      * Returns true if the given term does not cover given memory location.
      */
     auto notCovered = [this](const MemoryLocation &mloc, const Term *term) -> bool {
-        return !dataflow().getMemoryLocation(term).covers(mloc);
+        return term->accessType() != Term::MAY_WRITE && !dataflow().getMemoryLocation(term).covers(mloc);
     };
 
     /* Mapping of a basic block to the definitions reaching its end. */
@@ -141,6 +147,26 @@ void DataflowAnalyzer::analyze(const CFG &cfg) {
     remove_if(dataflow().term2value(), disappeared);
     remove_if(dataflow().term2location(), disappeared);
     remove_if(dataflow().term2definitions(), disappeared);
+    remove_if(dataflow().escapes(), disappeared);
+
+    /*
+     * Find local variables that are used directly as well.
+     */
+    dataflow().sharedVariables().clear();
+    if (!dataflow().escapes().empty()) {
+        std::set<ByteSize> offsets;
+        foreach (const auto &termAndEscape, dataflow().escapes()) {
+            offsets.insert(termAndEscape.second.offset);
+        }
+        foreach (const auto &termAndLocation, dataflow().term2location()) {
+            const auto &location = termAndLocation.second;
+            if (location && location.domain() == MemoryDomain::STACK && location.addr() % CHAR_BIT == 0 &&
+                (termAndLocation.first->isRead() || termAndLocation.first->isWrite()) &&
+                offsets.count(location.addr() / CHAR_BIT)) {
+                dataflow().sharedVariables().insert(location.addr() / CHAR_BIT);
+            }
+        }
+    }
 }
 
 void DataflowAnalyzer::execute(const Statement *statement, ReachingDefinitions &definitions) {
@@ -188,6 +214,9 @@ void DataflowAnalyzer::execute(const Statement *statement, ReachingDefinitions &
                 case Term::WRITE:
                     handleWrite(touch->term(), computeMemoryLocation(touch->term(), definitions), definitions);
                     break;
+                case Term::MAY_WRITE:
+                    handleEscape(touch->term(), computeMemoryLocation(touch->term(), definitions), definitions);
+                    break;
                 case Term::KILL:
                     handleKill(computeMemoryLocation(touch->term(), definitions), definitions);
                     break;
@@ -230,6 +259,14 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const ReachingDefinition
                 case Intrinsic::UNKNOWN: /* FALLTHROUGH */
                 case Intrinsic::UNDEFINED: {
                     value->setAbstractValue(AbstractValue(term->size(), -1, -1));
+                    value->makeNotStackOffset();
+                    value->makeNotProduct();
+                    value->makeNotReturnAddress();
+                    break;
+                }
+                case Intrinsic::ARM_EXCLUSIVE_FAILED: {
+                    // The status is always zero or one.
+                    value->setAbstractValue(AbstractValue(term->size(), -1, 1));
                     value->makeNotStackOffset();
                     value->makeNotProduct();
                     value->makeNotReturnAddress();
@@ -337,6 +374,24 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
     auto value = dataflow().getValue(term);
 
     if (definitions.empty()) {
+        if (image_ && term->asDereference() && memoryLocation.domain() != MemoryDomain::STACK) {
+            // Literal pools, the global offset table and other data that the
+            // program cannot change. The address can differ on the next
+            // iteration, therefore forget the previous result.
+            boost::optional<ConstantValue> constant;
+            if (memoryLocation && memoryLocation.domain() == MemoryDomain::MEMORY && memoryLocation.addr() % CHAR_BIT == 0 &&
+                memoryLocation.size() % CHAR_BIT == 0 && memoryLocation.size() <= 64) {
+                constant = image_->readConstant(memoryLocation.addr() / CHAR_BIT, memoryLocation.size() / CHAR_BIT);
+            }
+            if (constant) {
+                value->setAbstractValue(AbstractValue(SizedValue(term->size(), *constant)));
+                value->makeNotStackOffset();
+                value->makeNotProduct();
+                value->makeNotReturnAddress();
+            } else {
+                value->setAbstractValue(AbstractValue(term->size(), -1, -1));
+            }
+        }
         return value;
     }
 
@@ -361,6 +416,10 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
         }
 
         foreach (auto definition, chunk.definitions()) {
+            if (definition->accessType() == Term::MAY_WRITE) {
+                abstractValue = AbstractValue(abstractValue.size(), abstractValue.zeroBits() | mask, abstractValue.oneBits() | mask);
+                continue;
+            }
             auto definitionLocation = dataflow().getMemoryLocation(definition);
             assert(definitionLocation.covers(chunk.location()));
 
@@ -407,6 +466,7 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
 
     if (lowerBitsDefinitions) {
         foreach (auto definition, *lowerBitsDefinitions) {
+            if (definition->accessType() == Term::MAY_WRITE) continue;
             auto definitionValue = dataflow().getValue(definition);
 
             if (definitionValue->isNotStackOffset()) {
@@ -428,6 +488,7 @@ Value *DataflowAnalyzer::computeValue(const Term *term, const MemoryLocation &me
      */
     if (definitions.chunks().front().location() == memoryLocation) {
         foreach (auto definition, definitions.chunks().front().definitions()) {
+            if (definition->accessType() == Term::MAY_WRITE) continue;
             auto definitionValue = dataflow().getValue(definition);
             if (definitionValue->isNotReturnAddress()) {
                 value->makeNotReturnAddress();
@@ -672,6 +733,68 @@ void DataflowAnalyzer::handleWrite(const Term *term, const MemoryLocation &memor
 
     if (isTracked(memoryLocation)) {
         definitions.addDefinition(memoryLocation, term);
+    }
+}
+
+void DataflowAnalyzer::handleEscape(const Term *term, const MemoryLocation &memoryLocation, ReachingDefinitions &definitions) {
+    dataflow().escapes().erase(term);
+    if (!isTracked(memoryLocation)) return;
+
+    const auto pointer = definitions.projected(memoryLocation);
+    if (pointer.chunks().size() != 1 || pointer.chunks().front().location() != memoryLocation) return;
+
+    boost::optional<ByteSize> offset;
+    foreach (const Term *definition, pointer.chunks().front().definitions()) {
+        if (definition->accessType() == Term::MAY_WRITE) continue;
+        const auto *value = dataflow().getValue(definition);
+        if (value->isStackOffset()) offset = value->stackOffset();
+    }
+    if (!offset || *offset >= 0) return;
+
+    // The size of the variable is unknown. Like other decompilers, assume
+    // that everything up to the saved registers can be a part of it.
+    auto isSaved = [&](const ReachingDefinitions::Chunk &chunk) {
+        return std::all_of(chunk.definitions().begin(), chunk.definitions().end(), [&](const Term *definition) {
+            if (definition->accessType() == Term::MAY_WRITE) return true;
+            if (dataflow().getValue(definition)->isReturnAddress()) return true;
+            const auto *source = definition->source();
+            return source && source->asMemoryLocationAccess() && dataflow().getDefinitions(source).empty();
+        });
+    };
+    const BitAddr begin = *offset * CHAR_BIT;
+    BitAddr end = 0;
+    foreach (const auto &chunk, definitions.chunks()) {
+        if (chunk.location().domain() == MemoryDomain::STACK && chunk.location().addr() > begin &&
+            chunk.location().addr() < end && isSaved(chunk)) end = chunk.location().addr();
+    }
+
+    auto &escape = dataflow().escapes()[term];
+    escape.offset = *offset;
+    definitions.addPossibleDefinition(term, [&](const ReachingDefinitions::Chunk &chunk) {
+        if (chunk.location().domain() != MemoryDomain::STACK || chunk.location().addr() < begin ||
+            chunk.location().addr() >= end) return false;
+        foreach (const Term *definition, chunk.definitions()) {
+            if (definition->isWrite()) escape.definitions.push_back(std::make_pair(chunk.location(), definition));
+        }
+        return true;
+    });
+
+    // A register pushed only in order to allocate the variable does not
+    // initialize it.
+    const auto &name = architecture()->name();
+    if (name.startsWith(QLatin1String("arm")) || name == QLatin1String("aarch64")) {
+        const auto &registers = architecture()->registers()->registers();
+        const auto stackPointer = std::find_if(registers.begin(), registers.end(),
+            [](const arch::Register *reg) { return reg->lowercaseName() == QLatin1String("sp"); });
+        assert(stackPointer != registers.end());
+        auto isAllocation = [&](const MemoryLocation &location, const Term *definition) {
+            return location.domain() == MemoryDomain::STACK && location.addr() == begin && definition->isWrite() &&
+                   isRegisterSave(definition, (*stackPointer)->memoryLocation(), dataflow());
+        };
+        definitions.filterOut(isAllocation);
+        escape.definitions.erase(std::remove_if(escape.definitions.begin(), escape.definitions.end(),
+            [&](const std::pair<MemoryLocation, const Term *> &pair) { return isAllocation(pair.first, pair.second); }),
+            escape.definitions.end());
     }
 }
 

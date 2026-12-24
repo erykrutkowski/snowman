@@ -53,6 +53,12 @@ const Value *Dataflow::getValue(const Term *term) const {
     return const_cast<Dataflow *>(this)->getValue(term);
 }
 
+bool Dataflow::isSharedVariableAddress(const Term *term) const {
+    if (sharedVariables_.empty() || !term->isRead()) return false;
+    const auto *value = getValue(term);
+    return value->isStackOffset() && sharedVariables_.count(value->stackOffset());
+}
+
 } // namespace dflow
 } // namespace ir
 } // namespace core

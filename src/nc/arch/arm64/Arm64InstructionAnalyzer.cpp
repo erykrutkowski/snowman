@@ -4,6 +4,7 @@
 #include "Arm64Architecture.h"
 
 #include <cstdint>
+#include <functional>
 
 #include <nc/common/CheckedCast.h>
 #include <nc/common/make_unique.h>
@@ -423,6 +424,324 @@ class Lifter {
             const auto loc = Registers::getRegister(Registers::D0 + index)->memoryLocation();
             out[kill(MemoryLocationExpression(core::ir::MemoryLocation(loc.domain(), 32, 32)))];
         }
+        out[high(index) ^= constant(0, 64)];
+    }
+
+    /** The upper half of a V register. */
+    MemoryLocationExpression high(unsigned index) const {
+        return regizter(Registers::getRegister(Registers::V0H + index));
+    }
+
+    /** Bits of the lower or upper half of a V register. */
+    TermExpression half(unsigned index, unsigned part) const {
+        return part ? factory.value(high(index)) : unary(core::ir::UnaryOperator::FLOAT_TO_BITS, fp(index, 64));
+    }
+
+    /**
+     * Writes a V register as two halves. Vector code mostly copies or clears
+     * memory. Two 64-bit halves express this without a vector type in C++.
+     */
+    void writeVector(unsigned index, TermExpression low, TermExpression upper) const {
+        const auto dest = fp(index, 64);
+        // Either value can depend on the register itself.
+        const MemoryLocationExpression saved(core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 0, 64));
+        append[saved ^= std::move(low)];
+        append[high(index) ^= std::move(upper)];
+        append[dest ^= unary(core::ir::UnaryOperator::BITS_TO_FLOAT, factory.value(saved))];
+    }
+
+    TermExpression zero() const { return factory.value(constant(0, 64)); }
+
+    TermExpression unknown(unsigned size) const {
+        return term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::UNKNOWN, size));
+    }
+
+    /** Reads an element of a V register, zero-extended to 64 bits. */
+    TermExpression element(unsigned index, unsigned position, unsigned size) const {
+        const unsigned offset = position * size;
+        auto value = half(index, offset / 64);
+        if (offset % 64) value = factory.value(unsigned_(value) >> constant(offset % 64, 64));
+        return size == 64 ? value : factory.value(value & constant(lowMask(size), 64));
+    }
+
+    /** Copies a zero-extended element to all the elements of 64 bits. */
+    TermExpression replicate(const TermExpression &value, unsigned size) const {
+        if (size == 64) return value;
+        if (size == 32) return factory.value((value << constant(32, 64)) | value);
+        return factory.value(value * constant(size == 8 ? 0x0101010101010101ULL : 0x0001000100010001ULL, 64));
+    }
+
+    // Vector operations without lanes, and moves between lanes and general
+    // registers. Lane arithmetic has no counterpart in C++.
+    bool vector() const {
+        const bool full = word & (1u << 30);
+        const bool op = word & (1u << 29);
+        const unsigned imm5 = (word >> 16) & 31;
+        const unsigned log = imm5 & 1 ? 0 : imm5 & 2 ? 1 : imm5 & 4 ? 2 : 3;
+        const unsigned size = 8u << log, position = imm5 >> (log + 1);
+        auto both = [&](const std::function<TermExpression(unsigned)> &compute) {
+            writeVector(rd, compute(0), full ? compute(1) : zero());
+        };
+
+        if ((word & 0x9ff80c00) == 0x0f000400) { // MOVI, MVNI, ORR, BIC and FMOV, immediate
+            const Bits imm8 = ((word >> 11) & 0xe0) | ((word >> 5) & 31);
+            const unsigned mode = (word >> 12) & 15;
+            Bits value = 0;
+            if (mode < 8) value = (imm8 << ((mode >> 1) * 8)) * 0x0000000100000001ULL;
+            else if (mode < 12) value = (imm8 << (((mode >> 1) & 1) * 8)) * 0x0001000100010001ULL;
+            else if (mode == 12) value = ((imm8 << 8) | 0xff) * 0x0000000100000001ULL;
+            else if (mode == 13) value = ((imm8 << 16) | 0xffff) * 0x0000000100000001ULL;
+            else if (mode == 14 && !op) value = imm8 * 0x0101010101010101ULL;
+            else if (mode == 14) {
+                for (unsigned byte = 0; byte < 8; ++byte) if (imm8 & (1u << byte)) value |= Bits(0xff) << (byte * 8);
+            } else if (!op) {
+                value = (((imm8 & 0x80) << 24) | (imm8 & 0x40 ? 0x3e000000 : 0x40000000) | ((imm8 & 0x3f) << 19)) *
+                        0x0000000100000001ULL;
+            } else if (full) {
+                value = ((imm8 & 0x80) << 56) | (imm8 & 0x40 ? 0x3fc0000000000000ULL : 0x4000000000000000ULL) |
+                        ((imm8 & 0x3f) << 48);
+            } else {
+                return false;
+            }
+            const auto imm = constant(op && mode < 14 ? ~value : value, 64);
+            if (mode < 12 && (mode & 1)) {
+                both([&](unsigned part) {
+                    return op ? factory.value(half(rd, part) & imm) : factory.value(half(rd, part) | imm);
+                });
+            } else {
+                both([&](unsigned) { return factory.value(imm); });
+            }
+        } else if ((word & 0x9f20fc00) == 0x0e201c00) { // Bitwise, three registers
+            const unsigned kind = ((word >> 22) & 3) | (op ? 4 : 0);
+            both([&](unsigned part) -> TermExpression {
+                if (rn == rm && kind == 2) return half(rn, part);  // MOV
+                if (rn == rm && kind == 4) return zero();
+                const auto n = half(rn, part), m = half(rm, part), d = half(rd, part);
+                switch (kind) {
+                    case 0: return factory.value(n & m);
+                    case 1: return factory.value(n & ~m);
+                    case 2: return factory.value(n | m);
+                    case 3: return factory.value(n | ~m);
+                    case 4: return factory.value(n ^ m);
+                    case 5: return factory.value((n & d) | (m & ~d)); // BSL
+                    case 6: return factory.value((n & m) | (d & ~m)); // BIT
+                    default: return factory.value((d & m) | (n & ~m)); // BIF
+                }
+            });
+        } else if ((word & 0xbffffc00) == 0x2e205800) { // NOT
+            both([&](unsigned part) { return factory.value(~half(rn, part)); });
+        } else if ((word & 0xdfe0fc00) == 0x4ee08400) { // ADD, SUB .2D
+            both([&](unsigned part) {
+                return op ? factory.value(half(rn, part) - half(rm, part)) : factory.value(half(rn, part) + half(rm, part));
+            });
+        } else if ((word & 0xbfe0fc00) == 0x0e000c00 && imm5 & 15 && (size < 64 || full)) { // DUP, general
+            auto value = size == 64 ? read(rn, 64) : factory.value(zero_extend(read(rn, 32), 64));
+            if (size < 32) value = factory.value(value & constant(lowMask(size), 64));
+            value = replicate(value, size);
+            both([&](unsigned) { return value; });
+        } else if ((word & 0xbfe0fc00) == 0x0e000400 && imm5 & 15 && (size < 64 || full)) { // DUP, element
+            const auto value = replicate(element(rn, position, size), size);
+            both([&](unsigned) { return value; });
+        } else if ((word & 0xffe0fc00) == 0x5e000400 && imm5 & 15) { // DUP, scalar
+            writeVector(rd, element(rn, position, size), zero());
+        } else if (((word & 0xffe0fc00) == 0x4e001c00 || (word & 0xffe08400) == 0x6e000400) && imm5 & 15) { // INS
+            auto value = op ? element(rn, ((word >> 11) & 15) >> log, size) :
+                         size == 64 ? read(rn, 64) : factory.value(zero_extend(read(rn, 32), 64));
+            const unsigned offset = position * size;
+            if (size < 64) {
+                if (!op && size < 32) value = factory.value(value & constant(lowMask(size), 64));
+                if (offset % 64) value = factory.value(value << constant(offset % 64, 64));
+                value = factory.value((half(rd, offset / 64) & constant(~(lowMask(size) << (offset % 64)), 64)) | value);
+            }
+            if (offset >= 64) append[high(rd) ^= std::move(value)];
+            else append[fp(rd, 64) ^= unary(core::ir::UnaryOperator::BITS_TO_FLOAT, std::move(value))];
+        } else if ((word & 0xbfe0fc00) == 0x0e003c00 && imm5 & 15 && full == (size == 64)) { // UMOV
+            write(rd, element(rn, position, size));
+        } else if ((word & 0xbfe0fc00) == 0x0e002c00 && imm5 & 7 && (size < 32 || full)) { // SMOV
+            write(rd, sign_extend(truncate(element(rn, position, size), size), full ? 64 : 32));
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    /** LD1 to LD4 and ST1 to ST4. Only LD1 and ST1 of whole registers equal plain copies. */
+    bool structures() const {
+        const bool multiple = (word & 0xbf000000) == 0x0c000000;
+        if (!multiple && (word & 0xbf000000) != 0x0d000000) return false;
+        const bool full = word & (1u << 30);
+        const bool load = word & (1u << 22);
+        const bool update = word & (1u << 23);
+        const unsigned opcode = (word >> 12) & 15;
+        unsigned count = 1, bytes = full ? 16 : 8;
+        bool plain = false;
+        if (multiple) {
+            switch (opcode) {
+                case 0: count = 4; break;                    // LD4
+                case 2: count = 4; plain = true; break;      // LD1, four registers
+                case 4: count = 3; break;                    // LD3
+                case 6: count = 3; plain = true; break;
+                case 7: plain = true; break;
+                case 8: count = 2; break;                    // LD2
+                case 10: count = 2; plain = true; break;
+                default: return false;
+            }
+        } else {
+            const unsigned scale = opcode >> 2;
+            count = ((opcode & 2) | ((word >> 21) & 1)) + 1;
+            bytes = scale == 0 ? 1 : scale == 1 ? 2 : scale == 2 ? ((word >> 10) & 1 ? 8 : 4) : 1u << ((word >> 10) & 3);
+        }
+        if (!update && (rm || (multiple && (word & 0x200000)))) return false;
+
+        const auto base = read(rn, 64, true);
+        if (plain) {
+            using U = core::ir::UnaryOperator;
+            for (unsigned i = 0; i < count; ++i) {
+                const unsigned reg = (rd + i) & 31;
+                const auto low = dereference(base + constant(i * bytes, 64), 64);
+                const auto upper = dereference(base + constant(i * bytes + 8, 64), 64);
+                if (load) {
+                    append[fp(reg, 64) ^= unary(U::BITS_TO_FLOAT, factory.value(low))];
+                    if (full) append[high(reg) ^= upper];
+                    else append[high(reg) ^= zero()];
+                } else {
+                    append[low ^= half(reg, 0)];
+                    if (full) append[upper ^= high(reg)];
+                }
+            }
+        } else {
+            append(std::make_unique<core::ir::InlineAssembly>(load ? core::ir::InlineAssembly::Role::Computation :
+                                                                     core::ir::InlineAssembly::Role::Opaque));
+            for (unsigned i = 0; load && i < count; ++i) forget((rd + i) & 31);
+        }
+        if (update) {
+            if (rm == 31) write(rn, base + constant(count * bytes, 64), true);
+            else write(rn, base + read(rm, 64), true);
+        }
+        return true;
+    }
+
+    /** The register gets a new, unknown value. */
+    void forget(unsigned index) const {
+        append[fp(index, 64) ^= unknown(64)];
+        append[high(index) ^= unknown(64)];
+    }
+
+    // Keep an instruction as assembly text. Its destination must not keep
+    // the previous value, or the code after it silently uses a stale result.
+    void opaque() const {
+        using Assembly = core::ir::InlineAssembly;
+        const bool simd = ((word >> 25) & 7) == 7;
+        const bool data = ((word >> 25) & 7) == 5;
+        const bool systemRead = (word & 0xfff00000) == 0xd5300000 || (word & 0xfff80000) == 0xd5280000; // MRS, SYSL
+        append(std::make_unique<Assembly>(simd || data || systemRead ? Assembly::Role::Computation : Assembly::Role::Opaque));
+        if (systemRead || data) {
+            write(rd, unknown(64));
+        } else if (simd) {
+            const bool scalar = (word & 0x5f000000) == 0x1e000000;
+            if (scalar && !(word & 0x200000)) {
+                // Conversions between fixed-point and floating-point values.
+                if (((word >> 16) & 7) < 2) write(rd, unknown(64));
+                else forget(rd);
+            } else if (scalar && !(word & 0xfc00)) {
+                // FCVT* and FMOV. Only SCVTF, UCVTF and FMOV (3 and 7) write a V register.
+                const unsigned kind = (word >> 16) & 7;
+                if (kind == 2 || kind == 3 || kind == 7) forget(rd);
+                else write(rd, unknown(64));
+            } else if (scalar && ((word & 0x3c00) == 0x2000 || (word & 0xc00) == 0x400)) {
+                // Comparisons write the flags.
+                append[regizter(Registers::nf()) ^= unknown(1)];
+                append[regizter(Registers::zf()) ^= unknown(1)];
+                append[regizter(Registers::cf()) ^= unknown(1)];
+                append[regizter(Registers::vf()) ^= unknown(1)];
+                comparisonsFromFlags(append);
+            } else {
+                forget(rd);
+            }
+        }
+    }
+
+    /**
+     * Exclusive, ordered and atomic accesses. The memory order itself is not
+     * a part of a plain C++ access, as in the output of other decompilers.
+     */
+    bool synchronization() {
+        const unsigned size = 8u << (word >> 30);
+        const unsigned status = rm;
+        const auto address = read(rn, 64, true);
+        auto value = [&](unsigned reg) {
+            auto result = read(reg, size == 64 ? 64 : 32);
+            return size < 32 ? factory.value(truncate(result, size)) : result;
+        };
+        if ((word & 0x3fff7c00) == 0x08df7c00 || (word & 0x3ffffc00) == 0x38bfc000 || // LDAR, LDLAR, LDAPR
+            (word & 0x3fff7c00) == 0x085f7c00) {                                     // LDXR, LDAXR
+            write(rd, dereference(address, size));
+        } else if ((word & 0x3fff7c00) == 0x089f7c00) { // STLR, STLLR
+            append[dereference(address, size) ^= value(rd)];
+        } else if ((word & 0xbfff0000) == 0x887f0000 && rd != ((word >> 10) & 31)) { // LDXP, LDAXP
+            const unsigned pair = word & (1u << 30) ? 64 : 32;
+            const MemoryLocationExpression saved(core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 0, 64));
+            append[saved ^= address];
+            const auto base = factory.value(saved);
+            write(rd, dereference(base, pair));
+            write((word >> 10) & 31, dereference(base + constant(pair / 8, 64), pair));
+        } else if ((word & 0x3fe07c00) == 0x08007c00 || (word & 0xbfe00000) == 0x88200000) { // STXR, STXP
+            const bool paired = word & 0x00200000;
+            auto *next = program->createBasicBlock(pc + 4);
+            Block commit(factory, program->createBasicBlock(), instruction);
+            const MemoryLocationExpression failed(core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 0, 32));
+            append[failed ^= term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::ARM_EXCLUSIVE_FAILED, 32))];
+            write(status, factory.value(failed));
+            append[jump(factory.value(failed) == constant(0, 32), commit.basicBlock(), next)];
+            if (paired) {
+                const unsigned pair = word & (1u << 30) ? 64 : 32;
+                commit[dereference(address, pair) ^= read(rd, pair)];
+                commit[dereference(address + constant(pair / 8, 64), pair) ^= read((word >> 10) & 31, pair)];
+            } else {
+                commit[dereference(address, size) ^= value(rd)];
+            }
+            commit[jump(next)];
+        } else if ((word & 0x3f200c00) == 0x38200000 && instruction->isAtomic()) { // LDADD, LDCLR, LDEOR, LDSET, SWP
+            const MemoryLocationExpression old(core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 0, size));
+            const auto operand = value(rm), previous = factory.value(old);
+            append[old ^= dereference(address, size)];
+            const auto memory = dereference(address, size);
+            switch (word & 0x8000 ? 4 : (word >> 12) & 3) {
+                case 0: append[memory ^= previous + operand]; break;
+                case 1: append[memory ^= previous & ~operand]; break;
+                case 2: append[memory ^= previous ^ operand]; break;
+                case 3: append[memory ^= previous | operand]; break;
+                default: append[memory ^= operand]; break;
+            }
+            write(rd, previous);
+        } else if ((word & 0x3fa07c00) == 0x08a07c00) { // CAS
+            const MemoryLocationExpression old(core::ir::MemoryLocation(core::ir::MemoryDomain::LAST_REGISTER, 0, size));
+            auto *next = program->createBasicBlock(pc + 4);
+            Block equal(factory, program->createBasicBlock(), instruction);
+            Block done(factory, program->createBasicBlock(), instruction);
+            append[old ^= dereference(address, size)];
+            append[jump(factory.value(old) == value(rm), equal.basicBlock(), done.basicBlock())];
+            equal[dereference(address, size) ^= value(rd)];
+            equal[jump(done.basicBlock())];
+            writeTo(done, rm, factory.value(old));
+            done[jump(next)];
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    /** Barriers, hints and prefetches. They change no register. */
+    bool isHint() const {
+        if ((word & 0xfffff01f) == 0xd503301f) return true; // DMB, DSB, ISB, SB, CLREX
+        if ((word & 0xfffff01f) == 0xd503201f) {
+            // PAC instructions in this space write X17 or X30. Removing the
+            // signature from a return address keeps its value.
+            const unsigned hint = (word >> 5) & 127;
+            return hint < 7 || hint == 29 || hint == 31 || hint >= 32 || hint == 16 || hint == 17 || hint == 20;
+        }
+        return (word & 0xffc00000) == 0xf9800000 || (word & 0xffe00c00) == 0xf8800000 || // PRFM
+               (word & 0xffe00c00) == 0xf8a00800 || (word & 0xff000000) == 0xd8000000;
     }
 
     // Scalar Advanced SIMD integer instructions use the same D registers
@@ -569,16 +888,17 @@ class Lifter {
         const unsigned mode = pair ? (word >> 23) & 3 : scaled ? 2 : (word >> 10) & 3;
         const unsigned second = (word >> 10) & 31;
         const bool scalar = word & (1u << 26);
-        const unsigned size = pair ? ((word & (scalar ? 0x40000000u : 0x80000000u)) ? 64 : 32) : 8u << (word >> 30);
-        const bool load = pair ? (operation & 1) : operation != 0;
+        const bool quad = scalar && (pair ? word >> 30 == 2 : word >> 30 == 0 && operation >= 2);
+        const unsigned size = quad ? 128 : pair ? ((word & (scalar ? 0x40000000u : 0x80000000u)) ? 64 : 32) : 8u << (word >> 30);
+        const bool load = pair || quad ? (operation & 1) : operation != 0;
         const bool update = mode == 1 || mode == 3;
         const bool signedPair = !scalar && pair && (word & (1u << 30));
-        // Limit this path to single/double transfers. Q, B and H are distinct.
-        if (scalar && (pair ? (word >> 31) != 0 : size < 32 || operation >= 2)) return false;
+        // B and H transfers have no matching register type here.
+        if (scalar && !quad && (pair ? (word >> 31) != 0 : size < 32 || operation >= 2)) return false;
         if (signedPair && (!load || size != 32 || mode == 0)) return false;
         if (form == Addressing::Unscaled && mode == 2) return false; // unprivileged transfer
         if (indexed && !(word & (1u << 14))) return false; // reserved extension
-        if (!pair && operation >= 2 && size == 64) return false; // prefetch
+        if (!pair && !quad && operation >= 2 && size == 64) return false; // prefetch
         if (load && pair && second == rd) return false;
         if (!scalar && load && (rd == 31 || (pair && second == 31))) return false;
         if (!scalar && rn != 31 && update && (rn == rd || (pair && rn == second))) return false;
@@ -603,13 +923,24 @@ class Lifter {
                                           : factory.value(zero_extend(index, 64));
             }
             if ((word & (1u << 12)) && size > 8) {
-                index = factory.value(index << constant(word >> 30, 64));
+                index = factory.value(index << constant(quad ? 4 : word >> 30, 64));
             }
             base = factory.value(base + index);
         }
         auto transfer = [&](unsigned reg, std::int64_t delta) {
-            auto address = base + constant(delta, 64);
-            if (scalar) {
+            const auto address = delta ? factory.value(base + constant(delta, 64)) : base;
+            if (quad) {
+                using U = core::ir::UnaryOperator;
+                const auto low = dereference(address, 64);
+                const auto upper = dereference(base + constant(delta + 8, 64), 64);
+                if (load) {
+                    append[fp(reg, 64) ^= unary(U::BITS_TO_FLOAT, factory.value(low))];
+                    append[high(reg) ^= upper];
+                } else {
+                    append[low ^= half(reg, 0)];
+                    append[upper ^= high(reg)];
+                }
+            } else if (scalar) {
                 using U = core::ir::UnaryOperator;
                 auto mem = dereference(address, size);
                 // An unoptimized bit_cast can spill a W/X argument and
@@ -656,11 +987,34 @@ public:
             append(std::make_unique<Assembly>(Assembly::Role::EntryMarker));
             return;
         }
+        if (isHint()) {
+            append(std::make_unique<core::ir::InlineAssembly>(core::ir::InlineAssembly::Role::Barrier));
+            return;
+        }
+        if ((word & 0xffe0001f) == 0xd4200000 || (word & 0xffe0001f) == 0xd4400000) {
+            // BRK and HLT. Compilers end impossible paths with a trap.
+            // Falling through would continue into an unrelated function.
+            append(std::make_unique<core::ir::InlineAssembly>());
+            append[halt()];
+            return;
+        }
+        if (instruction->isAuthenticatedBranch()) {
+            // RETAA uses X30. The other forms differ from BR and BLR in the
+            // signature check only.
+            const auto target = read(word & 0x400000 ? 30 : rn, 64);
+            if ((word & 0x600000) == 0x200000) {
+                append[call(target)];
+                write(30, constant(pc + 4, 64));
+            } else {
+                append[jump(target)];
+            }
+            return;
+        }
         if ((word & 0xffffffe0) == 0xd53bd040 && rd != 31) { // MRS Xt, TPIDR_EL0
             write(rd, term(std::make_unique<core::ir::Intrinsic>(core::ir::Intrinsic::ARM_THREAD_ID, 64)));
             return;
         }
-        if (scalarInteger()) return;
+        if (scalarInteger() || vector() || structures() || synchronization()) return;
         if (((word & 0x7e000000) == 0x1e000000 || (word & 0xdfbffc00) == 0x5e21d800) && scalarFloat()) return;
         if ((word & 0xfffffc1f) == 0xd65f0000 || (word & 0xfffffc1f) == 0xd61f0000) {
             append[jump(read(rn, 64))]; // RET, BR
@@ -791,7 +1145,7 @@ public:
         } else if ((word & 0x3b200000) == 0x38000000 && memory(Addressing::Unscaled)) {
             return;
         } else {
-            append(std::make_unique<core::ir::InlineAssembly>());
+            opaque();
         }
     }
 };

@@ -3,7 +3,8 @@
 
 #include "SignatureAnalyzer.h"
 
-#include <cstdint> /* uintptr_t */
+#include <algorithm>
+#include <map>
 
 #include <boost/range/adaptor/map.hpp>
 
@@ -45,17 +46,82 @@ SignatureAnalyzer::SignatureAnalyzer(Signatures &signatures, const dflow::Datafl
 
 SignatureAnalyzer::~SignatureAnalyzer() {}
 
+namespace {
+
+/**
+ * \return Parameters in the mangled name of a function that is neither a
+ *         member of a class nor a template, or an empty string.
+ */
+QString getMangledParameters(const QString &name) {
+    if (!name.startsWith(QLatin1String("_Z"))) return QString();
+    int i = name.startsWith(QLatin1String("_ZL")) ? 3 : 2;
+    int length = 0;
+    while (i < name.size() && name.at(i) >= '0' && name.at(i) <= '9' && length < name.size()) {
+        length = length * 10 + name.at(i++).digitValue();
+    }
+    return length ? name.mid(i + length) : QString();
+}
+
+} // anonymous namespace
+
 void SignatureAnalyzer::addArmJniSymbol(const image::Symbol *symbol) {
     if (auto method = ArmJni::parse(symbol)) {
-        auto slot = jniMethods_.emplace(*symbol->value(), method);
-        auto &existing = slot.first->second;
-        if (!slot.second && existing && !existing->sameLayout(*method)) existing = boost::none;
+        addArmJniMethod(*symbol->value(), *method);
+    } else if (symbol->type() == image::SymbolType::FUNCTION && symbol->value() && symbol->section()) {
+        const auto &name = symbol->name();
+        const auto parameters = getMangledParameters(name);
+        if (name == QLatin1String("JNI_OnLoad") || name == QLatin1String("JNI_OnUnload") ||
+            name.startsWith(QLatin1String("_ZN7_JavaVM")) || parameters.startsWith(QLatin1String("P7_JavaVM"))) {
+            jniMachineUsers_.push_back(*symbol->value());
+        } else if (name.startsWith(QLatin1String("_ZN7_JNIEnv")) || parameters.startsWith(QLatin1String("P7_JNIEnv"))) {
+            // The former are inline functions of <jni.h> that the compiler has not inlined.
+            jniEnvironmentUsers_.push_back(*symbol->value());
+        }
     }
 }
 
-void SignatureAnalyzer::analyze() {
+void SignatureAnalyzer::addArmJniMethod(ByteAddr address, const QString &descriptor) {
+    if (auto method = ArmJni::fromDescriptor(descriptor)) addArmJniMethod(address, *method);
+}
+
+void SignatureAnalyzer::addArmJniMethod(ByteAddr address, const ArmJni &method) {
+    auto slot = jniMethods_.emplace(address, method);
+    auto &existing = slot.first->second;
+    if (!slot.second && existing && !existing->sameLayout(method)) existing = boost::none;
+}
+
+void SignatureAnalyzer::computeJniCalls(const image::Image *image) {
+    JniCalls calls(image, dataflows_, hooks_, function2entryValues_);
+    foreach (const auto &addressAndMethod, jniMethods_) {
+        if (addressAndMethod.second) calls.addEnvironment(addressAndMethod.first);
+    }
+    foreach (auto address, jniEnvironmentUsers_) {
+        calls.addEnvironment(address);
+    }
+    foreach (auto address, jniMachineUsers_) {
+        calls.addMachine(address);
+    }
+    jniCalls_ = calls.analyze(canceled_);
+}
+
+const JniCalls::TableCall *SignatureAnalyzer::getJniCall(const CalleeId &calleeId) const {
+    if (jniCalls_.empty() || !calleeId.callAddress()) return nullptr;
+
+    // Code shared by several functions gives several calls with one address.
+    const JniCalls::TableCall *result = nullptr;
+    foreach (const auto *call, nc::find(id2referrers_, calleeId).calls) {
+        auto i = jniCalls_.find(call);
+        if (i == jniCalls_.end() || (result && !(*result == i->second))) return nullptr;
+        result = &i->second;
+    }
+    return result;
+}
+
+void SignatureAnalyzer::analyze(const image::Image *image) {
     computeMappings();
+    computeOrder();
     computeUses();
+    computeJniCalls(image);
     computeArgumentsAndReturnValues();
     computeSignatures();
 }
@@ -67,27 +133,22 @@ void SignatureAnalyzer::computeMappings() {
 
         const auto functionId = getCalleeId(function);
         id2referrers_[functionId].functions.push_back(function);
-        const bool jni = functionId.entryAddress() && nc::find(jniMethods_, *functionId.entryAddress());
 
         foreach (auto basicBlock, function->basicBlocks()) {
             foreach (auto statement, basicBlock->statements()) {
                 if (auto call = statement->asCall()) {
                     auto id = getCalleeId(call, dataflow);
 
-                    if (jni && id.callAddress() && basicBlock == function->entry()) {
-                        if (auto convention = hooks_.conventions().getConvention(id)) {
-                            auto snapshot = hooks_.getCallHook(call)->snapshotStatement();
-                            if (auto target = ArmJni::tableCall(call, snapshot, *convention, dataflow)) {
-                                jniCalls_.emplace(call, std::move(*target));
-                            }
-                        }
-                    }
-
                     id2referrers_[id].calls.push_back(call);
                     function2calls_[function].push_back(call);
 
                     foreach (const auto &locationAndTerm, hooks_.getCallHook(call)->speculativeReturnValueTerms()) {
                         speculativeReturnValueTerm2calleeId_[locationAndTerm.second] = id;
+                    }
+                    foreach (const auto &locationAndTerm, hooks_.getCallHook(call)->speculativeExtensionTerms()) {
+                        speculativeReturnValueTerm2calleeId_[locationAndTerm.second] = id;
+                        extensionTerm2returnValueTerm_[locationAndTerm.second] =
+                            hooks_.getCallHook(call)->speculativeReturnValueTerms().front().second;
                     }
                 } else if (auto jump = statement->asJump()) {
                     if (dflow::isReturn(jump, dataflow)) {
@@ -99,6 +160,11 @@ void SignatureAnalyzer::computeMappings() {
                         foreach (const auto &locationAndTerm, hooks_.getReturnHook(jump)->speculativeReturnValueTerms()) {
                             speculativeReturnValueTerm2calleeId_[locationAndTerm.second] = id;
                         }
+                        foreach (const auto &locationAndTerm, hooks_.getReturnHook(jump)->speculativeExtensionTerms()) {
+                            speculativeReturnValueTerm2calleeId_[locationAndTerm.second] = id;
+                            extensionTerm2returnValueTerm_[locationAndTerm.second] =
+                                hooks_.getReturnHook(jump)->speculativeReturnValueTerms().front().second;
+                        }
                     }
                 }
             }
@@ -106,10 +172,152 @@ void SignatureAnalyzer::computeMappings() {
     }
 }
 
-void SignatureAnalyzer::computeUses() {
+void SignatureAnalyzer::computeOrder() {
+    // Signatures of callees are a source of information about callers.
+    boost::unordered_set<CalleeId> visited;
+    std::vector<std::pair<CalleeId, std::vector<CalleeId>>> stack;
+
+    auto enter = [&](const CalleeId &calleeId) {
+        if (!visited.insert(calleeId).second) return;
+        std::vector<CalleeId> callees;
+        foreach (const auto *function, nc::find(id2referrers_, calleeId).functions) {
+            const auto &dataflow = *dataflows_.at(function);
+            foreach (const auto *call, nc::find(function2calls_, function)) {
+                callees.push_back(getCalleeId(call, dataflow));
+            }
+        }
+        std::reverse(callees.begin(), callees.end());
+        stack.push_back(std::make_pair(calleeId, std::move(callees)));
+    };
+
     foreach (const auto &functionAndDataflow, dataflows_) {
-        function2uses_[functionAndDataflow.first] = std::make_unique<dflow::Uses>(*functionAndDataflow.second);
+        enter(getCalleeId(functionAndDataflow.first));
+        while (!stack.empty()) {
+            auto &callees = stack.back().second;
+            if (callees.empty()) {
+                calleeIds_.push_back(stack.back().first);
+                stack.pop_back();
+            } else {
+                const auto callee = callees.back();
+                callees.pop_back();
+                enter(callee);
+            }
+        }
     }
+    assert(calleeIds_.size() == id2referrers_.size());
+}
+
+void SignatureAnalyzer::computeUses() {
+    // Registers written by functions that call nothing else.
+    boost::unordered_map<CalleeId, std::vector<MemoryLocation>> leaves;
+    foreach (const auto &idAndReferrers, id2referrers_) {
+        const auto &functions = idAndReferrers.second.functions;
+        std::vector<MemoryLocation> written;
+        const bool isLeaf = !functions.empty() && std::all_of(functions.begin(), functions.end(), [&](const Function *function) {
+            if (!nc::find(function2calls_, function).empty() || nc::find(function2returns_, function).empty()) return false;
+            foreach (auto basicBlock, function->basicBlocks()) {
+                foreach (auto statement, basicBlock->statements()) {
+                    if (statement->kind() == Statement::INLINE_ASSEMBLY) return false;
+                    if (auto assignment = statement->asAssignment()) {
+                        written.push_back(dataflows_.at(function)->getMemoryLocation(assignment->left()));
+                    }
+                }
+            }
+            return true;
+        });
+        if (isLeaf) leaves[idAndReferrers.first] = std::move(written);
+    }
+
+    foreach (const auto &functionAndDataflow, dataflows_) {
+        const auto *function = functionAndDataflow.first;
+        function2uses_[function] = std::make_unique<dflow::Uses>(*functionAndDataflow.second);
+        if (auto convention = hooks_.conventions().getConvention(getCalleeId(function))) {
+            const auto &dataflow = *functionAndDataflow.second;
+            function2entryValues_[function] = EntryValues(function, *convention, dataflow,
+                [&](const Call *call, const MemoryLocation &reg) {
+                    auto leaf = leaves.find(getCalleeId(call, dataflow));
+                    return leaf != leaves.end() && std::none_of(leaf->second.begin(), leaf->second.end(),
+                        [&](const MemoryLocation &location) { return location && location.overlaps(reg); });
+                });
+            auto saved = getSavedRegisters(function, *convention);
+            if (!saved.empty()) {
+                variadic_.insert(getCalleeId(function));
+                function2savedRegisters_[function] = std::move(saved);
+            }
+        }
+    }
+}
+
+std::vector<MemoryLocation> SignatureAnalyzer::getSavedRegisters(const Function *function, const Convention &convention) {
+    std::vector<MemoryLocation> result;
+    if (convention.argumentGroups().empty() || convention.argumentGroups().front().empty()) return result;
+
+    const auto &dataflow = *dataflows_.at(function);
+    const auto &uses = *function2uses_.at(function);
+
+    // Registers that are read, and those with a read other than a save.
+    std::vector<MemoryLocation> read, used;
+    std::vector<BitAddr> saveEnds;
+    std::vector<std::pair<MemoryLocation, MemoryLocation>> saves;
+    foreach (const auto &entryRead, function2entryValues_[function].reads()) {
+        const auto *term = entryRead.first;
+        const auto *assignment = term->statement()->asAssignment();
+        const auto reg = convention.getArgumentLocationCovering(entryRead.second);
+        read.push_back(reg);
+        if (assignment) {
+            const auto *source = assignment->right();
+            if (auto unary = source->asUnaryOperator()) {
+                if (unary->operatorKind() == UnaryOperator::FLOAT_TO_BITS || unary->operatorKind() == UnaryOperator::FLOAT_VALUE) {
+                    source = unary->operand();
+                }
+            }
+            const auto &slot = dataflow.getMemoryLocation(assignment->left());
+            // VA_START passes the address of the save area on.
+            const auto &saveUses = uses.getUses(assignment->left());
+            const bool reloaded = std::any_of(saveUses.begin(), saveUses.end(),
+                [&](const dflow::Uses::Use &use) { return use.term()->isRead() && !isUnusedLoad(use.term(), uses); });
+            if (source == term && slot.domain() == MemoryDomain::STACK && !reloaded) {
+                if (reg == convention.argumentGroups().front().back()) saveEnds.push_back(slot.endAddr());
+                if (slot.size() == reg.size()) saves.push_back(std::make_pair(reg, slot));
+                continue;
+            }
+        }
+        used.push_back(reg);
+    }
+
+    // The save area always extends to the last general-purpose register.
+    const auto &general = convention.argumentGroups().front();
+    const auto overlaps = [](const std::vector<MemoryLocation> &locations, const MemoryLocation &reg) {
+        return std::any_of(locations.begin(), locations.end(),
+                           [&](const MemoryLocation &location) { return location.overlaps(reg); });
+    };
+    for (std::size_t i = general.size(); i-- > 0;) {
+        if (!overlaps(read, general[i]) || overlaps(used, general[i])) break;
+        // Unoptimized code stores unused parameters as well, but in the
+        // opposite order, and only the part of the register that has a value.
+        const bool inArea = std::any_of(saves.begin(), saves.end(), [&](const std::pair<MemoryLocation, MemoryLocation> &save) {
+            return save.first == general[i] &&
+                   (result.empty() ||
+                    std::any_of(saves.begin(), saves.end(), [&](const std::pair<MemoryLocation, MemoryLocation> &next) {
+                        return next.first == result.back() && next.second.addr() == save.second.endAddr();
+                    }));
+        });
+        if (!inArea) break;
+        result.push_back(general[i]);
+    }
+    // One va_arg pointer walks over both registers and stack arguments
+    // if the convention does not have separate floating-point registers.
+    if (convention.argumentGroups().size() == 1 && !nc::contains(saveEnds, convention.firstArgumentOffset())) result.clear();
+    if (!result.empty()) {
+        for (std::size_t group = 1; group < convention.argumentGroups().size(); ++group) {
+            foreach (const auto &reg, convention.argumentGroups()[group]) {
+                if (overlaps(read, reg) && !overlaps(used, reg)) result.push_back(reg);
+            }
+        }
+        // A single register has no order. Expect the floating-point ones, too.
+        if (convention.argumentGroups().size() > 1 && result.size() == 1) result.clear();
+    }
+    return result;
 }
 
 void SignatureAnalyzer::computeArgumentsAndReturnValues() {
@@ -119,7 +327,7 @@ void SignatureAnalyzer::computeArgumentsAndReturnValues() {
     do {
         changed = false;
 
-        foreach (const CalleeId &calleeId, id2referrers_ | boost::adaptors::map_keys) {
+        foreach (const CalleeId &calleeId, calleeIds_) {
             if (computeArguments(calleeId)) {
                 changed = true;
             }
@@ -169,27 +377,39 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
 
     // Give the ordinary dataflow and liveness passes the exact register
     // reads. In particular, env can pass through without a local write.
-    if (calleeId.callAddress() && referrers.calls.size() == 1) {
-        auto it = jniCalls_.find(referrers.calls.front());
-        if (it != jniCalls_.end()) {
-            auto &args = id2arguments_[calleeId];
-            if (args == it->second.arguments) return false;
-            args = it->second.arguments;
-            return true;
-        }
+    const auto *jniCall = getJniCall(calleeId);
+    if (jniCall && jniCall->complete) {
+        auto &args = id2arguments_[calleeId];
+        if (args == jniCall->arguments) return false;
+        args = jniCall->arguments;
+        return true;
     }
+
+    // An import stub only jumps to an unknown address. It says nothing about
+    // the arguments of the function it stands for.
+    const bool unknownBody = std::all_of(referrers.functions.begin(), referrers.functions.end(),
+        [&](const Function *function) {
+            return nc::find(function2returns_, function).empty() && nc::find(function2calls_, function).empty() &&
+                   function2entryValues_[function].reads().empty();
+        });
 
     struct Placement {
         MemoryLocation inFunctions;
+        bool proven;
+        std::size_t undecided; ///< Number of other calls that do not contradict the argument.
         boost::unordered_map<const Call *, MemoryLocation> inCalls;
+
+        Placement(): proven(false), undecided(0) {}
     };
 
-    boost::unordered_map<MemoryLocation, Placement> placements;
+    std::map<MemoryLocation, Placement> placements;
 
     foreach (auto function, referrers.functions) {
-        foreach (const auto &memoryLocation, getUndefinedUses(function)) {
-            if (auto argumentLocation = convention->getArgumentLocationCovering(memoryLocation)) {
-                placements[argumentLocation].inFunctions.merge(memoryLocation);
+        foreach (const auto &use, getUndefinedUses(function)) {
+            if (auto argumentLocation = convention->getArgumentLocationCovering(use.first)) {
+                auto &placement = placements[argumentLocation];
+                placement.inFunctions.merge(use.first);
+                placement.proven = placement.proven || use.second;
             }
         }
     }
@@ -202,23 +422,41 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
         }
     }
 
-    auto getArgumentLocation = [](const Placement &placement) -> MemoryLocation {
+    if (unknownBody) {
+        foreach (auto &locationAndPlacement, placements) {
+            foreach (auto call, referrers.calls) {
+                if (!nc::contains(locationAndPlacement.second.inCalls, call) &&
+                    isPossibleArgument(call, locationAndPlacement.first)) {
+                    ++locationAndPlacement.second.undecided;
+                }
+            }
+        }
+    }
+
+    const bool variadic = variadic_.find(calleeId) != variadic_.end();
+    auto getArgumentLocation = [&](const Placement &placement) -> MemoryLocation {
         if (placement.inFunctions) {
             return placement.inFunctions;
-        } else if (!placement.inCalls.empty() && isHomogeneous(placement.inCalls | boost::adaptors::map_values)) {
+        } else if (!variadic && !placement.inCalls.empty() &&
+                   placement.inCalls.size() * 2 + placement.undecided >= referrers.calls.size() &&
+                   isHomogeneous(placement.inCalls | boost::adaptors::map_values)) {
             return placement.inCalls.begin()->second;
         } else {
             return MemoryLocation();
         }
     };
 
-    std::vector<MemoryLocation> arguments;
+    std::vector<MemoryLocation> arguments, proven;
     boost::unordered_map<const Call *, std::vector<MemoryLocation>> extraArguments;
 
     foreach (auto &locationAndPlacement, placements) {
         if (auto location = getArgumentLocation(locationAndPlacement.second)) {
             if (location.addr() == locationAndPlacement.first.addr()) {
                 arguments.push_back(location);
+                // Without the function itself, trust all its callers.
+                if (locationAndPlacement.second.proven || (unknownBody &&
+                    locationAndPlacement.second.inCalls.size() + locationAndPlacement.second.undecided ==
+                        referrers.calls.size())) proven.push_back(location);
             }
         } else {
             foreach (const auto &callAndLocation, locationAndPlacement.second.inCalls) {
@@ -226,6 +464,15 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
                     extraArguments[callAndLocation.first].push_back(callAndLocation.second);
                 }
             }
+        }
+    }
+
+    if (jniCall) {
+        // Add what the function certainly reads to the variable arguments.
+        foreach (const auto &location, jniCall->arguments) {
+            arguments.erase(std::remove_if(arguments.begin(), arguments.end(),
+                [&](const MemoryLocation &argument) { return argument.overlaps(location); }), arguments.end());
+            arguments.push_back(location);
         }
     }
 
@@ -240,7 +487,9 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
             ordered = it->second->recover(*convention, reads, arguments);
         }
     }
-    if (!ordered) arguments = convention->sortArguments(std::move(arguments));
+    if (!ordered) {
+        arguments = convention->sortArguments(std::move(arguments), proven, unknownBody ? 2 : -1);
+    }
 
     foreach (auto &callAndLocations, extraArguments) {
         auto &callArguments = callAndLocations.second;
@@ -249,12 +498,18 @@ bool SignatureAnalyzer::computeArguments(const CalleeId &calleeId) {
         callArguments.erase(
             std::remove_if(callArguments.begin(), callArguments.end(),
                 [&](const MemoryLocation &location) {
-                    return !nc::contains(arguments, location);
+                    return nc::contains(arguments, location);
                 }),
             callArguments.end());
     }
 
     bool changed = false;
+
+    auto &oldProvenArguments = id2provenArguments_[calleeId];
+    if (oldProvenArguments != proven) {
+        oldProvenArguments = std::move(proven);
+        changed = true;
+    }
 
     auto &oldArguments = id2arguments_[calleeId];
     if (oldArguments != arguments) {
@@ -281,6 +536,26 @@ bool SignatureAnalyzer::computeReturnValue(const CalleeId &calleeId) {
         return false;
     }
 
+    // The declaration is better evidence than the use of the registers.
+    if (const auto *jniCall = getJniCall(calleeId)) {
+        if (!jniCall->returnsValue || jniCall->returnValue) {
+            const bool changed = id2returnValue_[calleeId] != jniCall->returnValue;
+            id2returnValue_[calleeId] = jniCall->returnValue;
+            return changed;
+        }
+    }
+    if (calleeId.entryAddress() && !jniMethods_.empty()) {
+        const auto method = nc::find(jniMethods_, *calleeId.entryAddress());
+        if (method && !method->returnKind().isNull()) {
+            const auto location = ArmJni::getReturnValueLocation(*convention, method->returnKind());
+            if (location || method->returnKind() == 'V') {
+                const bool changed = id2returnValue_[calleeId] != location;
+                id2returnValue_[calleeId] = location;
+                return changed;
+            }
+        }
+    }
+
     const auto &referrers = nc::find(id2referrers_, calleeId);
 
     struct Placement {
@@ -290,7 +565,7 @@ bool SignatureAnalyzer::computeReturnValue(const CalleeId &calleeId) {
         Placement(): votes(0) {}
     };
 
-    boost::unordered_map<MemoryLocation, Placement> placements;
+    std::map<MemoryLocation, Placement> placements;
 
     foreach (auto call, referrers.calls) {
         foreach (const auto &memoryLocation, getUsedReturnValueLocations(call)) {
@@ -321,6 +596,46 @@ bool SignatureAnalyzer::computeReturnValue(const CalleeId &calleeId) {
         });
 
         returnValueLocation = it->second.location;
+    }
+
+    // A function leaves the upper part of a large result in its registers.
+    if (returnValueLocation && !convention->returnValueExtensions().empty() &&
+        returnValueLocation.covers(convention->returnValueLocations().front())) {
+        const auto lower = convention->returnValueLocations().front();
+        while (returnValueLocation.size() > lower.size()) {
+            const std::size_t last = returnValueLocation.size() / lower.size() == 2 ? 0 : 1;
+            bool hasReturns = false, plausible = false;
+            foreach (auto function, referrers.functions) {
+                foreach (auto ret, nc::find(function2returns_, function)) {
+                    hasReturns = true;
+                    const auto *term = hooks_.getReturnHook(ret)->speculativeExtensionTerms()[last].second;
+                    foreach (const auto &chunk, dataflows_.at(function)->getDefinitions(term).chunks()) {
+                        foreach (const Term *definition, chunk.definitions()) {
+                            plausible = plausible || intersect(definition, chunk.location());
+                        }
+                    }
+                }
+            }
+            // Import stubs jump to an unknown address.
+            const bool unknownBody = std::all_of(referrers.functions.begin(), referrers.functions.end(),
+                [&](const Function *function) {
+                    return nc::find(function2returns_, function).empty() && nc::find(function2calls_, function).empty();
+                });
+            if (plausible || (!hasReturns && unknownBody)) break;
+            returnValueLocation = lower.resized(returnValueLocation.size() / 2);
+        }
+    }
+
+    // The callers of a function can ignore the upper half of its result.
+    if (returnValueLocation && !convention->returnValueExtensions().empty() &&
+        nc::contains(convention->returnValueLocations(), returnValueLocation) && !referrers.calls.empty()) {
+        foreach (auto function, referrers.functions) {
+            foreach (auto ret, nc::find(function2returns_, function)) {
+                foreach (const auto &memoryLocation, getUnusedReturnValueLocations(ret)) {
+                    if (memoryLocation.covers(returnValueLocation)) returnValueLocation = memoryLocation;
+                }
+            }
+        }
     }
 
     auto &oldReturnValueLocation = id2returnValue_[calleeId];
@@ -374,15 +689,47 @@ public:
 
 } // anonymous namespace
 
-std::vector<MemoryLocation> SignatureAnalyzer::getUndefinedUses(const Function *function) {
+bool SignatureAnalyzer::isUnusedLoad(const Term *term, const dflow::Uses &uses) {
+    const auto *load = term->statement()->asAssignment();
+    if (!load || load->right() != term) return false;
+    const auto &loadUses = uses.getUses(load->left());
+    return std::none_of(loadUses.begin(), loadUses.end(),
+                        [&](const dflow::Uses::Use &use) { return intersect(use.term(), use.location()); });
+}
+
+std::vector<std::pair<MemoryLocation, bool>> SignatureAnalyzer::getUndefinedUses(const Function *function) {
     assert(function != nullptr);
 
     auto &dataflow = *dataflows_.at(function);
 
-    std::vector<MemoryLocation> result;
+    std::vector<std::pair<MemoryLocation, bool>> result;
+    const auto &entryValues = function2entryValues_[function];
+    const auto &saved = nc::find(function2savedRegisters_, function);
 
     /*
-     * If a term reads a memory location through which an argument
+     * An argument register read before any write contains an argument.
+     */
+    const auto *convention = hooks_.conventions().getConvention(getCalleeId(function));
+    const auto &uses = *function2uses_.at(function);
+    auto isAllocation = [&](const Term *read) {
+        // PUSH with an arbitrary register is the shortest way to allocate
+        // stack space, and POP to free it. A parameter would be used again.
+        const auto *assignment = read->statement()->asAssignment();
+        if (!assignment || convention->pushedArguments()) return false;
+        if (!dflow::isRegisterSave(assignment->left(), convention->stackPointer(), dataflow)) return false;
+        const auto &slotUses = uses.getUses(assignment->left());
+        return std::none_of(slotUses.begin(), slotUses.end(),
+            [&](const dflow::Uses::Use &use) { return use.term()->isRead() && !isUnusedLoad(use.term(), uses); });
+    };
+    foreach (const auto &read, entryValues.reads()) {
+        const auto isSaved = [&](const MemoryLocation &reg) { return reg.covers(read.second); };
+        if (std::none_of(saved.begin(), saved.end(), isSaved) && !isAllocation(read.first)) {
+            if (auto location = intersect(read.first, read.second)) result.push_back(std::make_pair(location, true));
+        }
+    }
+
+    /*
+     * If a term reads a stack location through which an argument
      * can be passed, and nobody defines this memory location, this
      * location is likely to be actually used for passing an argument.
      */
@@ -390,8 +737,9 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUndefinedUses(const Function *
         auto term = termAndLocation.first;
         const auto &memoryLocation = termAndLocation.second;
 
-        if (memoryLocation && term->isRead() && dataflow.getDefinitions(term).empty() && intersect(term, memoryLocation)) {
-            result.push_back(memoryLocation);
+        if (memoryLocation && memoryLocation.domain() == MemoryDomain::STACK && term->isRead() &&
+            dataflow.getDefinitions(term).empty() && intersect(term, memoryLocation)) {
+            result.push_back(std::make_pair(memoryLocation, true));
         }
     }
 
@@ -412,16 +760,54 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUndefinedUses(const Function *
         auto fixer = StackOffsetFixer(callHook->stackPointer(), dataflow);
         auto &reachingDefinitions = dataflow.getDefinitions(callHook->snapshotStatement());
 
+        const auto &provenArguments = nc::find(id2provenArguments_, calleeId);
         foreach (auto memoryLocation, callArguments) {
+            const bool proven = nc::contains(provenArguments, memoryLocation);
             memoryLocation = fixer.addStackOffset(memoryLocation);
 
-            if (memoryLocation && reachingDefinitions.projected(memoryLocation).empty()) {
-                result.push_back(memoryLocation);
+            if (memoryLocation && reachingDefinitions.projected(memoryLocation).empty() &&
+                (memoryLocation.domain() == MemoryDomain::STACK || entryValues.isIntact(call, memoryLocation))) {
+                result.push_back(std::make_pair(memoryLocation, proven));
             }
         }
     }
 
     return result;
+}
+
+namespace {
+
+/**
+ * Whether a term is read only to compute a flag that nobody reads. T32 code
+ * prefers short instructions, such as MOVS, that always update the flags.
+ */
+bool isDeadFlag(const Term *read, const dflow::Uses &uses, int depth = 0) {
+    const auto *assignment = read->statement() ? read->statement()->asAssignment() : nullptr;
+    if (!assignment || assignment->left()->size() != 1 || !assignment->left()->asMemoryLocationAccess() || depth > 3) {
+        return false;
+    }
+    foreach (const auto &use, uses.getUses(assignment->left())) {
+        if (!isDeadFlag(use.term(), uses, depth + 1)) return false;
+    }
+    return true;
+}
+
+} // anonymous namespace
+
+bool SignatureAnalyzer::isPossibleArgument(const Call *call, const MemoryLocation &location) {
+    const auto *function = call->basicBlock()->function();
+    const auto &entryValues = function2entryValues_[function];
+    if (entryValues.isIntact(call, location)) return true;
+    if (!entryValues.isAvailable(call, location)) return false;
+
+    const auto definitions = dataflows_.at(function)->getDefinitions(
+        hooks_.getCallHook(call)->snapshotStatement()).projected(location);
+    foreach (const auto &chunk, definitions.chunks()) {
+        foreach (const Term *term, chunk.definitions()) {
+            if (term->isWrite() && intersect(term, chunk.location())) return true;
+        }
+    }
+    return false;
 }
 
 std::vector<MemoryLocation> SignatureAnalyzer::getUnusedDefines(const Call *call) {
@@ -434,13 +820,20 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedDefines(const Call *call
     auto &dataflow = *dataflows_.at(function);
     auto &uses = *function2uses_.at(function);
     auto fixer = StackOffsetFixer(callHook->stackPointer(), dataflow);
+    const auto &entryValues = function2entryValues_[function];
+
+    const auto *convention = hooks_.conventions().getConvention(getCalleeId(call, dataflow));
 
     foreach (const auto &chunk, dataflow.getDefinitions(callHook->snapshotStatement()).chunks()) {
+        // Arguments of an earlier call are not arguments of this one.
+        if (!entryValues.isAvailable(call, chunk.location())) continue;
         foreach (const Term *term, chunk.definitions()) {
-            if (intersect(term, chunk.location())) {
+            if (term->isWrite() && intersect(term, chunk.location())) {
+                if (convention && !convention->pushedArguments() &&
+                    dflow::isRegisterSave(term, convention->stackPointer(), dataflow)) continue;
                 bool used = false;
                 foreach (const auto &use, uses.getUses(term)) {
-                    if (intersect(use.term(), use.location())) {
+                    if (intersect(use.term(), use.location()) && !isDeadFlag(use.term(), uses)) {
                         used = true;
                         break;
                     }
@@ -478,7 +871,85 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUsedReturnValueLocations(const
         }
     }
 
+    // A read of the next register after the call can only be a read of the
+    // rest of a larger value. The callee does not preserve these registers.
+    const auto &dataflow = *dataflows_.at(function);
+    const auto &extensions = callHook->speculativeExtensionTerms();
+    auto isExtensionUse = [&](const dflow::Uses::Use &use) {
+        if (!intersect(use.term(), use.location())) return false;
+        if (const auto *returned = nc::find(extensionTerm2returnValueTerm_, use.term())) {
+            // The function returns the entire result of the call.
+            foreach (const auto &chunk, dataflow.getDefinitions(returned).chunks()) {
+                if (nc::contains(chunk.definitions(), callHook->speculativeReturnValueTerms().front().second)) return true;
+            }
+            return false;
+        }
+        // A predicated write and a read with the same predicate look as if
+        // the read could see the older value.
+        foreach (const auto &chunk, dataflow.getDefinitions(use.term()).chunks()) {
+            if (!chunk.location().overlaps(use.location())) continue;
+            foreach (const Term *definition, chunk.definitions()) {
+                if (!nc::contains(extensionTerm2returnValueTerm_, definition)) return false;
+            }
+        }
+        return true;
+    };
+    for (std::size_t i = extensions.size(); i-- > 0;) {
+        const auto &extensionUses = uses.getUses(extensions[i].second);
+        if (std::any_of(extensionUses.begin(), extensionUses.end(), isExtensionUse)) {
+            const auto first = callHook->speculativeReturnValueTerms().front().first;
+            const auto wide = first.resized(first.size() * (i == 0 ? 2 : 4));
+            result.erase(std::remove_if(result.begin(), result.end(),
+                [&](const MemoryLocation &location) { return location.overlaps(first); }), result.end());
+            result.push_back(wide);
+            break;
+        }
+    }
+
     return result;
+}
+
+/**
+ * Functions seldom leave an unused value in the second result register. If
+ * they do, it is the upper half of the result, unless the instruction has
+ * another purpose.
+ */
+bool SignatureAnalyzer::isUpperHalf(const Term *definition, const MemoryLocation &lower, const dflow::Dataflow &dataflow,
+                                    const dflow::Uses &uses) {
+    const auto *assignment = definition->statement() ? definition->statement()->asAssignment() : nullptr;
+    if (!assignment || assignment->left() != definition || !assignment->instruction()) return false;
+
+    // POP into an arbitrary register frees stack space.
+    const auto &source = dataflow.getMemoryLocation(assignment->right());
+    if (source && source.domain() == MemoryDomain::STACK && dataflow.getDefinitions(assignment->right()).empty()) return false;
+
+    auto isShifted = [](const Term *term) {
+        const auto *truncate = term->asUnaryOperator();
+        const auto *shift = truncate && truncate->operatorKind() == UnaryOperator::TRUNCATE ?
+            truncate->operand()->asBinaryOperator() : nullptr;
+        return shift && (shift->operatorKind() == BinaryOperator::SHR || shift->operatorKind() == BinaryOperator::SAR);
+    };
+
+    foreach (const auto *statement, assignment->basicBlock()->statements()) {
+        const auto *other = statement->instruction() == assignment->instruction() ? statement->asAssignment() : nullptr;
+        if (!other || other == assignment || !other->left()->asMemoryLocationAccess()) continue;
+        const auto &location = other->left()->asMemoryLocationAccess()->memoryLocation();
+        if (location.size() == 1) {
+            // A comparison of 64-bit values also computes a difference.
+            const auto &flagUses = uses.getUses(other->left());
+            if (std::any_of(flagUses.begin(), flagUses.end(), [&](const dflow::Uses::Use &use) {
+                    return use.term()->statement() && use.term()->statement()->instruction() != assignment->instruction();
+                })) return false;
+        } else if (location == lower) {
+            // Two registers with one instruction: a load, or a product with
+            // its halves in this order. A write-back does not qualify.
+            const bool loads = assignment->right()->asDereference() && other->right()->asDereference();
+            if (!loads && !isShifted(assignment->right())) return false;
+        } else if (location.domain() == lower.domain() && !other->right()->asConstant()) {
+            return false; // An assignment of a constant updates the program counter.
+        }
+    }
+    return true;
 }
 
 // A legacy scalar SSE load or calculation can leave zeroes above its
@@ -586,7 +1057,14 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
                     if (!used) {
                         // A single wide transfer to the return register pair
                         // is stronger evidence than independent writes to R0/R1.
-                        const auto &written = dataflow.getMemoryLocation(definition);
+                        auto written = dataflow.getMemoryLocation(definition);
+                        if (convention && locationAndTerm.first != convention->returnValueLocations().front()) {
+                            // S0 can be a half of a double that another function returned.
+                            if (auto calleeId = nc::find(speculativeReturnValueTerm2calleeId_, definition)) {
+                                const auto returned = nc::find(id2returnValue_, calleeId);
+                                if (returned && returned.covers(written)) written = returned;
+                            }
+                        }
                         if (convention && written.size() > locationAndTerm.first.size() &&
                             written.addr() == locationAndTerm.first.addr() &&
                             convention->isArgumentPair(written) && written.covers(locationAndTerm.first)) {
@@ -600,6 +1078,31 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
         }
 
         if (unusedPart && unusedPart.addr() == locationAndTerm.first.addr()) {
+            const auto &extensions = returnHook->speculativeExtensionTerms();
+            if (!extensions.empty() && unusedPart == locationAndTerm.first &&
+                locationAndTerm.first == returnHook->speculativeReturnValueTerms().front().first) {
+                foreach (const auto &chunk, dataflow.getDefinitions(extensions.front().second).chunks()) {
+                    foreach (const Term *definition, chunk.definitions()) {
+                        const auto part = intersect(definition, chunk.location());
+                        if (!part || part != extensions.front().first) continue;
+                        const auto &definitionUses = uses.getUses(definition);
+                        const bool used = std::any_of(definitionUses.begin(), definitionUses.end(),
+                            [&](const dflow::Uses::Use &use) {
+                                return use.term() != extensions.front().second && intersect(use.term(), use.location()) &&
+                                       !isDeadFlag(use.term(), uses);
+                            });
+                        // The rest of a result that another function returned
+                        // counts only together with its first register.
+                        if (const auto *first = nc::find(extensionTerm2returnValueTerm_, definition)) {
+                            foreach (const auto &lower, defs.chunks()) {
+                                if (nc::contains(lower.definitions(), first)) unusedPart.merge(part);
+                            }
+                        } else if (!used && isUpperHalf(definition, locationAndTerm.first, dataflow, uses)) {
+                            unusedPart.merge(part);
+                        }
+                    }
+                }
+            }
             result.push_back(unusedPart);
         }
     }
@@ -627,7 +1130,7 @@ MemoryLocation SignatureAnalyzer::intersect(const Term *term, const MemoryLocati
 }
 
 void SignatureAnalyzer::computeSignatures() {
-    foreach (const auto &calleeId, id2referrers_ | boost::adaptors::map_keys) {
+    foreach (const auto &calleeId, calleeIds_) {
         computeSignatures(calleeId);
         canceled_.poll();
     }
@@ -686,6 +1189,7 @@ void SignatureAnalyzer::computeSignatures(const CalleeId &calleeId) {
     if (auto &returnValueLocation = nc::find(id2returnValue_, calleeId)) {
         functionSignature->setReturnValue(std::make_shared<MemoryLocationAccess>(returnValueLocation));
     }
+    if (variadic_.find(calleeId) != variadic_.end()) functionSignature->setVariadic();
 
     if (calleeId.entryAddress()) {
         auto it = jniMethods_.find(*calleeId.entryAddress());
@@ -703,9 +1207,8 @@ void SignatureAnalyzer::computeSignatures(const CalleeId &calleeId) {
     foreach (auto call, referrers.calls) {
         auto callSignature = std::make_shared<CallSignature>();
 
-        auto jni = jniCalls_.find(call);
-        if (jni != jniCalls_.end() && referrers.calls.size() == 1) {
-            callSignature->setComment(jni->second.comment);
+        if (const auto *jniCall = getJniCall(calleeId)) {
+            callSignature->setComment(jniCall->comment);
         }
 
         callSignature->arguments() = functionSignature->arguments();

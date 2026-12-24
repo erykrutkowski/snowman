@@ -10,7 +10,7 @@ SmartDec authors' work. The original source archive matched all 1,032 files
 at commit `6fed71c`. The branch `recovered` continues its 730-commit history.
 The tag `recovered-20221208171505` marks the unmodified snapshot.
 
-Download https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.3[Snowman v0.2.0-rc.3]
+Download https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.4[Snowman v0.2.0-rc.4]
 or follow the build instructions below. The Linux x86-64 package includes
 the desktop application and CLI with all eight input architectures enabled.
 See the link:doc/release.md[release notes and runtime requirements].
@@ -76,25 +76,23 @@ build/nocode/nocode --print-instructions lib/armeabi-v7a/libexample.so
 build/nocode/nocode --print-cxx=build/example.cpp lib/arm64-v8a/libexample.so
 ----
 
-Keep the matching unstripped library when possible. Its symbols help separate
-literal pools from code. For named JNI exports, Snowman uses argument reads
-and validated overload suffixes to recover skipped positions and the order
-of mixed integer and floating-point arguments. See
+Keep the matching unstripped library when possible. Its symbols give names
+to local functions. In a stripped ARM32 file, Snowman tells ARM from Thumb
+code by the branches between functions. For named JNI exports, it uses
+argument reads and overload suffixes to recover skipped positions and the
+order of mixed integer and floating-point arguments. See
 link:doc/android-arm.md[Android ARM analysis, examples and limitations].
 
-RC3 identifies 28 fixed-signature JNI table
-methods in supported ARM and AArch64 call patterns. For example, an
-indirect call can now show `/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)`.
-The link:doc/arm-source-study.md[ARM source study] compares this with RC2,
-credits the projects reviewed and shows how to verify the changes.
+Snowman follows `JNIEnv` and `JavaVM` pointers from exported methods and
+`JNI_OnLoad` through the library and names the functions called through them,
+such as `/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)`. A call of a
+Java method shows its name and descriptor if the method ID is known. Methods
+registered with `RegisterNatives` get their Java names and parameters.
 
-On AArch64, the recognizer also handles wrappers beginning with a
-supported branch-protection marker. Snowman retains the instruction in
-the output. RC3 recovers carry chains on ARM, Thumb and AArch64,
-directed rounding and scalar integer shifts on AArch64, and scalar
-SSE arithmetic, full products and byte swaps on x86-64.
-See the link:doc/recovery-review.md[examples and test results] for the
-patterns checked and the remaining limits.
+The link:doc/arm-source-study.md[ARM source study] shows examples and
+measurements, credits the projects reviewed and explains how to verify the
+changes. The link:doc/recovery-review.md[review] lists the test results and
+the remaining limits.
 
 On supported scalar code, Snowman recovers expressions such as
 `std::fma(s0, s1, s2)` and `std::countr_zero(r0)`. It distinguishes the
@@ -181,6 +179,9 @@ for row in Path("build/control.ranges").read_text().splitlines():
 * Sectionless ELF images retain zero-filled memory. PE file padding no
   longer creates extra instructions. Address selection and source spans
   work above 4 GiB.
+* The same input gives the same output in every run. Functions that never
+  return, jumps to other functions, and results in two registers are
+  recognized on all targets that need them.
 * The regenerated corpus compares selected recompiled functions with
   their C and assembly originals at two optimization levels. Optional
   tests cover historical inputs and several compiler targets.

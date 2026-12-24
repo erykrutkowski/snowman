@@ -152,8 +152,17 @@ void LivenessAnalyzer::computeLiveness(const Statement *statement) {
         }
         case Statement::HALT:
             break;
-        case Statement::TOUCH:
+        case Statement::TOUCH: {
+            // A callee can read what a pointer to a local variable points to.
+            const auto &escapes = dataflow_.escapes();
+            auto escape = escapes.find(statement->asTouch()->term());
+            if (escape != escapes.end()) {
+                foreach (const auto &definition, escape->second.definitions) {
+                    makeLive(definition.second);
+                }
+            }
             break;
+        }
         case Statement::CALLBACK:
             break;
         case Statement::REMEMBER_REACHING_DEFINITIONS:
@@ -173,6 +182,11 @@ void LivenessAnalyzer::propagateLiveness(const Term *term) {
     }
 #endif
 
+    // Such a term becomes an address of a variable.
+    if (dataflow_.isSharedVariableAddress(term)) {
+        return;
+    }
+
     switch (term->kind()) {
         case Term::INT_CONST:
             break;
@@ -182,7 +196,7 @@ void LivenessAnalyzer::propagateLiveness(const Term *term) {
             if (term->isRead()) {
                 foreach (auto &chunk, dataflow_.getDefinitions(term).chunks()) {
                     foreach (const Term *definition, chunk.definitions()) {
-                        makeLive(definition);
+                        if (definition->isWrite()) makeLive(definition);
                     }
                 }
             } else if (term->isWrite()) {
@@ -196,7 +210,7 @@ void LivenessAnalyzer::propagateLiveness(const Term *term) {
             if (term->isRead()) {
                 foreach (auto &chunk, dataflow_.getDefinitions(term).chunks()) {
                     foreach (const Term *definition, chunk.definitions()) {
-                        makeLive(definition);
+                        if (definition->isWrite()) makeLive(definition);
                     }
                 }
             } else if (term->isWrite()) {

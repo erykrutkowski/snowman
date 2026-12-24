@@ -26,6 +26,7 @@
 #include <nc/config.h>
 
 #include <cassert>
+#include <cstdint>
 #include <memory>
 
 #include <boost/noncopyable.hpp>
@@ -75,11 +76,13 @@ public:
         READ,      ///< Term is read.
         WRITE,     ///< Term is written.
         KILL,      ///< Discard definitions without supplying a new value.
+        MAY_WRITE, ///< Term is passed to a call that can write to the memory it points to.
     };
 
 private:
     const Statement *statement_; ///< Statement that this term belongs to.
     SmallBitSize size_; ///< Size of this term's value in bits.
+    std::uint64_t serial_; ///< Position in the order of creation.
 
 public:
     /**
@@ -89,7 +92,7 @@ public:
      * \param[in] size Size of this term's value in bits.
      */
     Term(int kind, SmallBitSize size):
-        kind_(kind), statement_(nullptr), size_(size)
+        kind_(kind), statement_(nullptr), size_(size), serial_(nextSerial())
     {
         assert(size != 0);
     }
@@ -98,6 +101,13 @@ public:
      * \returns Size of this term's value in bits.
      */
     SmallBitSize size() const { return size_; }
+
+    /**
+     * \return Position of this term in the order of creation. The addresses of
+     *         terms differ in each run. Use this number wherever the order of
+     *         terms can influence the result.
+     */
+    std::uint64_t serial() const { return serial_; }
 
     /**
      * \return Pointer to the statement this term belongs to. Can be nullptr.
@@ -181,6 +191,16 @@ protected:
      * \param fun Valid function.
      */
     virtual void doCallOnChildren(const std::function<void(Term *)> &fun) = 0;
+
+private:
+    static std::uint64_t nextSerial();
+};
+
+/**
+ * Orders terms by their creation.
+ */
+struct TermLess {
+    bool operator()(const Term *a, const Term *b) const { return a->serial() < b->serial(); }
 };
 
 }}} // namespace nc::core::ir

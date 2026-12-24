@@ -15,6 +15,10 @@ U add_u16(U x, U y) { return x + (unsigned short)y; }
 U add_s8(U x, U y) { return x + (signed char)y; }
 U add_s16(U x, U y) { return x + (short)y; }
 U tenth(U x) { return x / 10; }
+/* The literals must stay negative in recovered comparisons. */
+U below(int x, int y) { return x < -200 ? 7 : x > -5000 ? y : 3; }
+U below_byte(U x, U y) { return (signed char)x == -112 || (short)y < -1000; }
+U between(int x, int y) { return x >= -2000000000 && y <= -101; }
 U quotient(U x, U y) { return x / y; }
 int signed_quotient(int x, int y) { return x / y; }
 U umod(U x, U y) { return x % y; }
@@ -38,6 +42,9 @@ int above_f(float x, float y) { return x > y; }
 int le_f(float x, float y) { return x <= y; }
 int equal_zero(float x) { return x == 0; }
 double add_d(double x, double y) { return x + y; }
+/* Without hard-float, the argument stays in R0 and R1. */
+__attribute__((noinline, visibility("hidden"))) double half_d(double x) { return x * 0.5; }
+double pass_d(double x) { return half_d(x); }
 double diff_d(double x, double y, double z) { return x * y - z; }
 double widen(float x) { return (double)x; }
 float narrow(double x) { return (float)x; }
@@ -121,6 +128,10 @@ long long to_long_f(float x) { return (long long)x; }
 W to_wide_f(float x) { return (W)x; }
 long long to_long_d(double x) { return (long long)x; }
 W to_wide_d(double x) { return (W)x; }
+/* A small literal must not hide a widening conversion. */
+W widen_product(U x) { return x * 100000UL; }
+W widen_signed(int x) { return x * 3000L + 5; }
+U below_wide(long long x) { return x < -3000000000LL || x > -200; }
 W swap_wide(W x) { return __builtin_bswap64(x); }
 W trailing_wide(W x) { return x ? __builtin_ctzll(x) : 64; }
 W reverse_wide(W x) { return __builtin_bitreverse64(x); }

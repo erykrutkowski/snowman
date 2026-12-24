@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 
 #include <boost/unordered_map.hpp>
+#include <boost/unordered_set.hpp>
 
 #include <nc/common/CancellationToken.h>
 #include <nc/common/LogToken.h>
@@ -17,6 +18,8 @@
 #include <nc/core/ir/MemoryLocation.h>
 
 #include "ArmJni.h"
+#include "JniCalls.h"
+#include "EntryValues.h"
 #include "CalleeId.h"
 
 namespace nc {
@@ -67,6 +70,9 @@ class SignatureAnalyzer {
     /** Mapping from a callee id to the functions, calls, and returns with this id. */
     boost::unordered_map<CalleeId, Referrers> id2referrers_;
 
+    /** All callee ids. A callee precedes its callers whenever possible. */
+    std::vector<CalleeId> calleeIds_;
+
     /** Mapping from a function to the list of calls in it.*/
     boost::unordered_map<const Function *, std::vector<const Call *>> function2calls_;
 
@@ -76,17 +82,40 @@ class SignatureAnalyzer {
     /** Mapping of terms that represent potential return values in the hooks to callee ids. */
     boost::unordered_map<const Term *, CalleeId> speculativeReturnValueTerm2calleeId_;
 
+    /** Mapping from the terms for the other result registers in a hook to the term for the first one. */
+    boost::unordered_map<const Term *, const Term *> extensionTerm2returnValueTerm_;
+
     /** Mapping from a function to the term use information for this function. */
     boost::unordered_map<const Function *, std::unique_ptr<dflow::Uses>> function2uses_;
+
+    /** Mapping from a function to the places where argument registers keep their values from the entry. */
+    boost::unordered_map<const Function *, EntryValues> function2entryValues_;
+
+    /** Mapping from a variadic function to the registers it only saves for va_arg. */
+    boost::unordered_map<const Function *, std::vector<MemoryLocation>> function2savedRegisters_;
+
+    /** Mapping from a callee id to those of its formal arguments that the function certainly reads. */
+    boost::unordered_map<CalleeId, std::vector<MemoryLocation>> id2provenArguments_;
+
+    /** Callees that accept a variable number of arguments. */
+    boost::unordered_set<CalleeId> variadic_;
 
     /** Mapping from a callee id to the list of its formal arguments. */
     boost::unordered_map<CalleeId, std::vector<MemoryLocation>> id2arguments_;
 
+    void addArmJniMethod(ByteAddr address, const ArmJni &method);
+
     /** Validated ARM JNI exports. A conflicting alias disables the hint. */
     boost::unordered_map<ByteAddr, boost::optional<ArmJni>> jniMethods_;
 
-    /** Fixed JNIEnv calls proven at individual indirect call sites. */
-    boost::unordered_map<const Call *, ArmJni::TableCall> jniCalls_;
+    /** Functions whose first argument is a JavaVM pointer. */
+    std::vector<ByteAddr> jniMachineUsers_;
+
+    /** Functions of C++ wrappers whose first argument is a JNIEnv pointer. */
+    std::vector<ByteAddr> jniEnvironmentUsers_;
+
+    /** JNIEnv and JavaVM calls proven at individual indirect call sites. */
+    boost::unordered_map<const Call *, JniCalls::TableCall> jniCalls_;
 
     /** Mapping from a call to the list of factual arguments not included into the list of
      *  formal arguments of the respective callee id. */
@@ -116,13 +145,45 @@ public:
 
     void addArmJniSymbol(const image::Symbol *symbol);
 
-    void analyze();
+    /**
+     * Adds a function that the program registers as a native method.
+     *
+     * \param[in] address      Address of the function.
+     * \param[in] descriptor   Descriptor of the Java method.
+     */
+    void addArmJniMethod(ByteAddr address, const QString &descriptor);
+
+    /**
+     * Reconstructs all signatures.
+     *
+     * \param[in] image Image to read constant strings from. Can be nullptr.
+     */
+    void analyze(const image::Image *image = nullptr);
 
 private:
     /**
      * Precomputes various useful mappings.
      */
     void computeMappings();
+
+    /**
+     * Resolves calls through the function tables of JNIEnv and JavaVM.
+     *
+     * \param[in] image Image to read constant strings from. Can be nullptr.
+     */
+    void computeJniCalls(const image::Image *image);
+
+    /**
+     * \param[in] calleeId Valid callee id.
+     *
+     * \return JNI function that all the calls with this id call, or nullptr.
+     */
+    const JniCalls::TableCall *getJniCall(const CalleeId &calleeId) const;
+
+    /**
+     * Computes the order in which signatures are reconstructed.
+     */
+    void computeOrder();
 
     /**
      * Precomputes uses information.
@@ -155,12 +216,42 @@ private:
     bool computeReturnValue(const CalleeId &calleeId);
 
     /**
+     * Finds argument registers that the function only saves to its stack frame
+     * without reading them back. This is how variadic functions begin.
+     *
+     * \param[in] function      Valid pointer to a function.
+     * \param[in] convention    Calling convention of the function.
+     *
+     * \return The saved registers, or an empty list if the function is not variadic.
+     */
+    std::vector<MemoryLocation> getSavedRegisters(const Function *function, const Convention &convention);
+
+    /**
+     * \param[in] term Valid pointer to a term that reads memory.
+     * \param[in] uses Uses of the terms of the function.
+     *
+     * \return True if the term is loaded to a place that nobody reads. POP
+     *         with an arbitrary register is the shortest way to free stack space.
+     */
+    bool isUnusedLoad(const Term *term, const dflow::Uses &uses);
+
+    /**
      * \param[in] function Valid pointer to a function.
      *
      * \return Memory locations in the function that are read in the function,
-     *         but whose value is not defined before it is read.
+     *         but whose value is not defined before it is read. The flag is
+     *         false if only a guess about a call shows the read.
      */
-    std::vector<MemoryLocation> getUndefinedUses(const Function *function);
+    std::vector<std::pair<MemoryLocation, bool>> getUndefinedUses(const Function *function);
+
+    /**
+     * \param[in] call     Valid pointer to a call.
+     * \param[in] location Location of an argument register.
+     *
+     * \return True if the register can contain an argument of the call: either
+     *         an argument of the calling function, or a value computed by it.
+     */
+    bool isPossibleArgument(const Call *call, const MemoryLocation &location);
 
     /**
      * \param[in] call Valid pointer to a call statement.
@@ -186,6 +277,17 @@ private:
      *         return and never read.
      */
     std::vector<MemoryLocation> getUnusedReturnValueLocations(const Jump *jump);
+
+    /**
+     * \param definition    Write to the register after the first return value location.
+     * \param lower         The first return value location.
+     * \param dataflow      Dataflow information of the function.
+     * \param uses          Uses of terms in the function.
+     *
+     * \return True if the otherwise unused value is a part of the return value.
+     */
+    bool isUpperHalf(const Term *definition, const MemoryLocation &lower, const dflow::Dataflow &dataflow,
+                     const dflow::Uses &uses);
 
     /**
      * \param term Valid pointer to a term.

@@ -28,6 +28,7 @@
 #include <queue>
 
 #include <boost/unordered_map.hpp>
+#include <boost/unordered_set.hpp>
 
 #include <nc/common/Foreach.h>
 #include <nc/common/Range.h>
@@ -384,11 +385,11 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
      * and for which we can trace the jump index.
      */
     misc::ArrayAccess arrayAccess;
-    std::size_t jumpTableSize;
+    std::size_t jumpTableSize = 0;
 
     if (const Jump *jump = basicEntry->basicBlock()->getJump()) {
         if (jump->isUnconditional() && jump->thenTarget().table()) {
-            arrayAccess = misc::recognizeArrayAccess(jump->thenTarget().address(), dataflow_);
+            arrayAccess = misc::recognizeJumpTableAccess(jump->thenTarget().address(), dataflow_).entry;
             jumpTableSize = jump->thenTarget().table()->size();
         }
     }
@@ -412,9 +413,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
         if (BasicNode *basicBlockNode = node->as<BasicNode>()) {
             if (const Jump *jump = basicBlockNode->basicBlock()->getJump()) {
                 if (auto boundsCheck = misc::recognizeBoundsCheck(jump, entry->getEntryBasicBlock(), dataflow_)) {
-                    if (dflow::getFirstCopy(boundsCheck.index(), dataflow_) ==
-                        dflow::getFirstCopy(arrayAccess.index(), dataflow_))
-                    {
+                    if (misc::isSameIndex(boundsCheck.index(), arrayAccess.index(), dataflow_)) {
                         boundsCheckNode = basicBlockNode;
                         jumpTableSize = std::min(jumpTableSize, static_cast<std::size_t>(boundsCheck.maxValue() + 1));
                     }
@@ -445,18 +444,22 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
         branches.push_back(exitOrDefaultBranch);
     }
 
-    std::sort(branches.begin(), branches.end());
-    branches.erase(std::unique(branches.begin(), branches.end()), branches.end());
+    // Remove duplicates and keep the order of the cases.
+    boost::unordered_set<Node *> seenBranches;
+    branches.erase(std::remove_if(branches.begin(), branches.end(),
+        [&](Node *node) { return !seenBranches.insert(node).second; }), branches.end());
 
     /*
      * Using BFS, for each branch, compute the nodes reachable solely from this branch.
      */
     boost::unordered_map<Node *, Node *> node2branch;
+    std::vector<Node *> branchNodes; // Keys of the map in the order of insertion.
     std::queue<Node *> queue;
 
     foreach (Node *node, branches) {
         queue.push(node);
         node2branch[node] = node;
+        branchNodes.push_back(node);
     }
 
     while (!queue.empty()) {
@@ -480,6 +483,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
 
                 if (branch != nullptr) {
                     node2branch[outEdge->head()] = branch;
+                    branchNodes.push_back(outEdge->head());
                     queue.push(outEdge->head());
                 }
             }
@@ -551,11 +555,9 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
         subregion->setDefaultBasicBlock(defaultBranch->getEntryBasicBlock());
     }
 
-    foreach (const auto &pair, node2branch) {
-        assert(pair.second != nullptr);
-
-        if (pair.second != exitBranch) {
-            subregion->nodes().push_back(pair.first);
+    foreach (Node *node, branchNodes) {
+        if (nc::find(node2branch, node) != exitBranch) {
+            subregion->nodes().push_back(node);
         }
     }
 

@@ -466,3 +466,45 @@ below are local implementations in Snowman's existing IR.
 * `a2c0fbc` checks the three distribution filenames and the Linux
   archive contents before extraction. The source archive must still
   match the tagged Git export byte for byte.
+
+## RC4 Android libraries and results in several registers
+
+The review started with whole libraries for `arm64-v8a` and `armeabi-v7a`.
+The [source study](arm-source-study.md#rc4-whole-libraries) names the
+projects and revisions that were compared, and what each of them changed.
+No code was copied from them. All changes extend the SmartDec and Snowman
+analyses credited in [AUTHORS.md](../AUTHORS.md).
+
+* `0f9127b` restores the C numeric locale after Qt has set the one of
+  the user. Constants had a decimal comma, and operands were not parsed.
+* `1b8cde6` and `9ec216d` print literals and sums with the
+  type that C++ gives them. An unsigned literal changed signed comparisons.
+  A signed sum that wraps around is undefined.
+* `373ffab`, `6d4313b` and `cf6360a` extend both analyzers. An instruction
+  that stays as text now defines an unknown value. New
+  [assembly fixtures](tests.asciidoc) compare 551 functions with QEMU.
+* `470faba` and `17f262e` recover jump tables, imports, linker thunks and
+  tail calls. They end paths after functions that never return.
+  `9247de5` does the same for jumps through function pointers.
+* `7e20e43` and `d3962a9` follow argument registers from the entry of a
+  function. They separate proven reads from guesses about calls, and
+  a variadic prologue from unused parameters.
+* `e84b75c` orders terms and functions by their creation. Several passes
+  used the order of addresses in memory, which differs in each run.
+* `f35023f` and `10a08ac` correct memory accesses. Two loads of different
+  size through a pointer shared one type. A call did not change variables
+  whose address it received.
+* `6a92958` replaces the recognition of single JNI calls by an analysis of
+  the whole program. The JNI specification and `jni.h` define the table.
+* `0640807` accounts for registers that ARM code pushes or pops only to
+  move the stack pointer.
+* `80612b9` and `5a8f982` fix the spelling of calls and pointers.
+* `e6cbe34` and `c8b323b` concern stripped files. The first skips
+  constants between A64 functions. The second finds the instruction set of
+  ARM32 functions from the branches between them.
+* `aeb6424` recovers results in R0:R1, R0 to R3 and X0:X1. The pairs
+  follow the [procedure call standard](https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst)
+  and the [run-time ABI](https://github.com/ARM-software/abi-aa/blob/main/rtabi32/rtabi32.rst).
+* `e65907d` copies code moved by LLVM's machine outliner back to its callers.
+* `d18fe2a` removes a signed overflow from the bundled Capstone printer
+  by Nguyen Anh Quynh and contributors. The sanitizer build found it.

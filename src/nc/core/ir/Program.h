@@ -66,6 +66,7 @@ private:
     boost::unordered_map<ByteAddr, BasicBlock *> start2basicBlock_; ///< Mapping of an address to the basic block at this address.
     boost::unordered_set<ByteAddr> declaredEntries_; ///< Entry point and defined function symbols.
     boost::unordered_set<ByteAddr> calledAddresses_; ///< Addresses having calls to them.
+    boost::unordered_set<ByteAddr> thunks_; ///< Addresses of thunks that nothing refers to anymore.
 
 public:
     /**
@@ -142,6 +143,21 @@ public:
      * \param[in] addr Entry of a function (i.e. an address having calls to himself).
      */
     void addCalledAddress(ByteAddr addr) { calledAddresses_.insert(addr); }
+
+    /**
+     * Marks a piece of code that only jumps to a function. The calls of it
+     * have been changed to calls of the function itself.
+     *
+     * \param addr Address of the first instruction.
+     */
+    void addThunk(ByteAddr addr) { thunks_.insert(addr); }
+
+    /**
+     * \param addr Address.
+     *
+     * \return True if a thunk begins at the address.
+     */
+    bool isThunk(ByteAddr addr) const { return nc::contains(thunks_, addr); }
 
     /**
      * \param[in] addr An address.

@@ -501,7 +501,11 @@ void TreePrinter::doPrint(const CallOperator *node) {
         auto comment = node->comment();
         out_ << "/* " << comment.replace("*/", "* /") << " */ ";
     }
+    // The call binds stronger than a dereference or a cast of the pointer.
+    const bool braces = std::abs(getPrecedence(node->callee())) > std::abs(getPrecedence(node));
+    if (braces) out_ << '(';
     print(node->callee());
+    if (braces) out_ << ')';
     out_ << '(';
     bool comma = false;
     foreach (const auto &argument, node->arguments()) {
@@ -522,8 +526,23 @@ void TreePrinter::doPrint(const FunctionIdentifier *node) {
 void TreePrinter::doPrint(const IntegerConstant *node) {
     SignedConstantValue val = node->value().size() > 1 ? node->value().signedValue() : node->value().value();
 
-    if ((0 <= val && val <= 100) || (-100 <= val && val < 0 && !node->type()->isUnsigned())) {
+    if ((0 <= val && val <= 100) || (-100 <= val && node->isPrintedNegative())) {
         out_ << val;
+    } else if (node->isPrintedNegative()) {
+        const ConstantValue magnitude = node->value().absoluteValue();
+        const auto size = node->value().size();
+        out_.setIntegerBase(16);
+        // The literals 0x80000000 and 0x8000000000000000 are unsigned, so
+        // a minus sign would not make them negative.
+        if (magnitude > 0x7fffffff && (magnitude <= 0xffffffff || magnitude == node->value().value())) {
+            out_.setIntegerBase(10);
+            out_ << "static_cast<int" << size << "_t>(";
+            out_.setIntegerBase(16);
+            out_ << "0x" << node->value().value() << ")";
+        } else {
+            out_ << "-0x" << magnitude;
+        }
+        out_.setIntegerBase(10);
     } else {
         out_.setIntegerBase(16);
         out_ << "0x" << node->value().value();

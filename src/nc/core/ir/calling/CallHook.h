@@ -68,6 +68,9 @@ class CallHook {
     /** Mapping from memory locations that can be used for returning values to terms. */
     std::vector<std::pair<MemoryLocation, const Term *>> speculativeReturnValueTerms_;
 
+    /** The same for the registers that continue the first of these locations. */
+    std::vector<std::pair<MemoryLocation, const Term *>> speculativeExtensionTerms_;
+
     Patch patch_;
 
 public:
@@ -141,6 +144,12 @@ public:
      *         to terms representing writes to these locations.
      */
     const std::vector<std::pair<MemoryLocation, const Term *>> &speculativeReturnValueTerms() const { return speculativeReturnValueTerms_; }
+
+    /**
+     * \return Mapping of the registers that can contain the rest of a large
+     *         return value to the respective terms.
+     */
+    const std::vector<std::pair<MemoryLocation, const Term *>> &speculativeExtensionTerms() const { return speculativeExtensionTerms_; }
 };
 
 } // namespace calling

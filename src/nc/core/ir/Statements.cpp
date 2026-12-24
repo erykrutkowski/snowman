@@ -89,6 +89,9 @@ void Touch::print(QTextStream &out) const {
         case Term::KILL:
             out << "kill";
             break;
+        case Term::MAY_WRITE:
+            out << "escape";
+            break;
         default:
             unreachable();
     }
@@ -96,11 +99,15 @@ void Touch::print(QTextStream &out) const {
 }
 
 Call::Call(std::unique_ptr<Term> target):
-    Statement(CALL), 
-    target_(std::move(target))
+    Statement(CALL)
 {
-    assert(target_ != nullptr);
+    setTarget(std::move(target));
+}
 
+void Call::setTarget(std::unique_ptr<Term> target) {
+    assert(target != nullptr);
+
+    target_ = std::move(target);
     target_->setStatement(this);
 }
 

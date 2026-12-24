@@ -147,8 +147,33 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<BinaryOperator>
                     }
                 }
             };
-            rewrite(node->left(), node->right());
             rewrite(node->right(), node->left());
+            rewrite(node->left(), node->right());
+            break;
+        }
+        case BinaryOperator::BITWISE_AND: case BinaryOperator::BITWISE_OR: case BinaryOperator::BITWISE_XOR:
+        case BinaryOperator::EQ: case BinaryOperator::NEQ: case BinaryOperator::LT: case BinaryOperator::LEQ:
+        case BinaryOperator::GT: case BinaryOperator::GEQ: {
+            // A constant needs no cast if the other operand converts it.
+            auto rewrite = [&](std::unique_ptr<Expression> &constant, const std::unique_ptr<Expression> &other) {
+                auto typecast = constant->as<Typecast>();
+                if (!typecast || !typecast->type()->isInteger() || !typecast->operand()->is<IntegerConstant>()) return;
+                auto type = typeCalculator_.getType(other.get());
+                if (type->isInteger() && typeCalculator_.tree().usualArithmeticConversion(type, typecast->type()) ==
+                    typeCalculator_.tree().usualArithmeticConversion(type, typeCalculator_.getType(typecast->operand().get()))) {
+                    constant = std::move(typecast->operand());
+                }
+            };
+            rewrite(node->right(), node->left());
+            rewrite(node->left(), node->right());
+            break;
+        }
+        case BinaryOperator::SHL: case BinaryOperator::SHR: {
+            // Only the left operand selects the type of a shift.
+            auto typecast = node->right()->as<Typecast>();
+            if (typecast && typecast->type()->isInteger() && typecast->operand()->is<IntegerConstant>()) {
+                node->right() = std::move(typecast->operand());
+            }
             break;
         }
         default:
@@ -558,6 +583,17 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
                         narrowUnsigned(product->right());
                     }
                 }
+                // Registers wrap around, but signed arithmetic must not
+                // overflow. Convert the operands instead of the result.
+                if (typeCalculator_.getType(binary->left().get())->isInteger()) {
+                    auto convert = [&](std::unique_ptr<Expression> &operand) {
+                        operand = simplify(std::make_unique<Typecast>(Typecast::STATIC_CAST, target, std::move(operand)));
+                    };
+                    const bool constant = binary->left()->is<IntegerConstant>();
+                    if (!constant) convert(binary->left());
+                    if (constant || binary->right()->is<BinaryOperator>()) convert(binary->right());
+                    return std::move(node->operand());
+                }
             }
         } else if (auto unary = node->operand()->as<UnaryOperator>()) {
             if (unary->operatorKind() == UnaryOperator::NEGATION) narrowUnsigned(unary->operand());
@@ -620,6 +656,21 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
         }
     }
 
+    // Select the sign of a constant in its spelling.
+    if (target && target->size() > 1) {
+        auto constant = node->operand()->as<IntegerConstant>();
+        if (constant && constant->type()->size() == target->size()) {
+            auto result = std::make_unique<IntegerConstant>(constant->value(), target);
+            result->setTerm(constant->term());
+            if (target->isSigned()) result->spellSign();
+            // Narrow operands are promoted to int, like the literal itself.
+            if (target->size() < typeCalculator_.tree().intSize() || typeCalculator_.getType(result.get()) == target) {
+                return result;
+            }
+            node->operand() = std::move(result);
+        }
+    }
+
     const auto *operandType = typeCalculator_.getType(node->operand().get());
     // Comparisons already produce zero or one in C++. A zero extension
     // should not introduce an intermediate, nonstandard uint1_t cast.
@@ -630,6 +681,9 @@ std::unique_ptr<Expression> Simplifier::simplify(std::unique_ptr<Typecast> node)
     }
     if (node->castKind() == Typecast::REINTERPRET_CAST && node->type()->isInteger() && operandType->isInteger()) {
         node->setCastKind(Typecast::STATIC_CAST);
+    } else if (node->castKind() == Typecast::STATIC_CAST && (node->type()->isPointer() || operandType->isPointer())) {
+        // Removing an inner cast can expose a pointer.
+        node->setCastKind(Typecast::REINTERPRET_CAST);
     }
 
     return node;

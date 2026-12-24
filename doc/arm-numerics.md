@@ -2,8 +2,8 @@
 
 The [RC2 release](https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.2) introduced scalar floating-point recovery
 on ARM. This guide also covers the later extend-and-add fixes, CLS and
-AArch64 rounding and scalar integer operations in RC3. Open a native library or
-executable in the desktop application or run `nocode` on the host.
+AArch64 rounding and scalar integer operations in RC3, and the results
+of 64 bits in R0:R1 in RC4. Open a native library or executable in the desktop application or run `nocode` on the host.
 An Android device is unnecessary.
 
 ## What changed in the output
@@ -158,8 +158,8 @@ position-independent executables at `-O2`. Extended mode adds `-O1`,
 All six configurations run when AArch64 is enabled. Disabling it retains
 the four ARM32 configurations.
 
-The [C source](../tests/fixtures/arm_numeric.c) has 38 common functions
-and 69 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
+The [C source](../tests/fixtures/arm_numeric.c) has 42 common functions
+and 72 AArch64 additions. The [host harness](../tests/fixtures/compare_arm_numeric.cpp)
 compares unedited generated functions with the known source or explicit
 machine results. Identical outputs in a configuration reuse the comparison.
 Each run covers 289 integer boundary pairs, 2,744 floating-point boundary

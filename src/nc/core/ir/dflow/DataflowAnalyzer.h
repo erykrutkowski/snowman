@@ -40,6 +40,10 @@ namespace arch {
     class Architecture;
 }
 
+namespace image {
+    class Image;
+}
+
 namespace ir {
 
 class CFG;
@@ -66,6 +70,7 @@ class DataflowAnalyzer {
     const arch::Architecture *architecture_; ///< Valid pointer to architecture description.
     const CancellationToken &canceled_;
     const LogToken &log_;
+    const image::Image *image_; ///< Image to read constant memory from. Can be nullptr.
 
 public:
     /**
@@ -75,10 +80,11 @@ public:
      * \param architecture  Valid pointer to architecture description.
      * \param canceled      Cancellation token.
      * \param log           Log token.
+     * \param image         Image to read constant memory from. Can be nullptr.
      */
     DataflowAnalyzer(Dataflow &dataflow, const arch::Architecture *architecture,
-        const CancellationToken &canceled, const LogToken &log):
-        dataflow_(dataflow), architecture_(architecture), canceled_(canceled), log_(log)
+        const CancellationToken &canceled, const LogToken &log, const image::Image *image = nullptr):
+        dataflow_(dataflow), architecture_(architecture), canceled_(canceled), log_(log), image_(image)
     {
         assert(architecture != nullptr);
     }
@@ -207,6 +213,15 @@ private:
      * \param definitions       Reaching definitions.
      */
     void handleWrite(const Term *term, const MemoryLocation &memoryLocation, ReachingDefinitions &definitions);
+
+    /**
+     * Handles a call that can change a local variable through a pointer.
+     *
+     * \param[in] term         Valid pointer to a term containing the pointer.
+     * \param memoryLocation    Memory location of the term.
+     * \param definitions       Reaching definitions.
+     */
+    void handleEscape(const Term *term, const MemoryLocation &memoryLocation, ReachingDefinitions &definitions);
 
     /**
      * Removes all definitions of the given memory location from the

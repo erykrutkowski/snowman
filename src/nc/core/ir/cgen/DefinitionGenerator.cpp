@@ -211,10 +211,13 @@ void DefinitionGenerator::addLabels(const BasicBlock *basicBlock, likec::Block *
         std::make_unique<likec::LabelStatement>(std::make_unique<likec::LabelIdentifier>(makeLabel(basicBlock))));
 
     /* Add case labels. */
+    const bool isDefault = basicBlock == switchContext.defaultBasicBlock();
+    if (isDefault) {
+        // The body of a conditional ARM branch has no address of its own.
+        block->addStatement(std::make_unique<likec::DefaultLabel>());
+    }
     if (basicBlock->address()) {
-        if (basicBlock == switchContext.defaultBasicBlock()) {
-            block->addStatement(std::make_unique<likec::DefaultLabel>());
-        } else {
+        if (!isDefault) {
             foreach (ConstantValue value, switchContext.getCaseValues(*basicBlock->address())) {
                 block->addStatement(std::make_unique<likec::CaseLabel>(
                     std::make_unique<likec::IntegerConstant>(value, switchContext.valueType())));
@@ -828,6 +831,12 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const T
     }
 #endif
 
+    if (dataflow_.isSharedVariableAddress(term)) {
+        if (auto address = makeSharedVariableAddress(term)) {
+            return address;
+        }
+    }
+
     if (term->isRead()) {
         if (const Term *substitute = getSubstitute(term)) {
             return makeExpression(substitute);
@@ -1246,6 +1255,19 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const B
                 };
                 narrow(left);
                 narrow(right);
+            } else if ((width == 8 || width == 16) && leftType->size() == width && rightType->size() == width) {
+                // Equal bytes compare unequal if their promotions extend the
+                // sign of just one. Prefer the declared type to a constant's.
+                const auto *leftOperand = parent().makeType(leftType);
+                const auto *rightOperand = parent().makeType(rightType);
+                if (leftOperand->isInteger() && rightOperand->isInteger()) {
+                    const bool constant = left->is<likec::IntegerConstant>();
+                    if (constant || leftOperand != rightOperand || right->is<likec::IntegerConstant>()) {
+                        auto &operand = constant ? left : right;
+                        operand = std::make_unique<likec::Typecast>(likec::Typecast::STATIC_CAST,
+                            constant ? rightOperand : leftOperand, std::move(operand));
+                    }
+                }
             }
             return std::make_unique<likec::BinaryOperator>(likec::BinaryOperator::EQ, std::move(left), std::move(right));
         }
@@ -1298,6 +1320,9 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::doMakeExpression(const I
                 a64 ? "3:3:13:0:2" : "cp15:0:c13:c0:3")));
             return call;
         }
+        case Intrinsic::ARM_EXCLUSIVE_FAILED:
+            return makeIntrinsicCall(QLatin1String("__exclusive_store_failed"),
+                                     tree().makeIntegerType(intrinsic->size(), true));
         case Intrinsic::UNDEFINED:
             return makeIntrinsicCall(
                 QLatin1String("__undefined"),
@@ -1320,6 +1345,26 @@ std::unique_ptr<likec::CallOperator> DefinitionGenerator::makeIntrinsicCall(QLat
         name, std::make_unique<likec::FunctionPointerType>(parent().tree().pointerSize(), returnType)));
 }
 
+namespace {
+
+/** Whether an address belongs to a table for the linker or unwinder. */
+bool isLinkerTable(const image::Image &image, ByteAddr address) {
+    const auto *section = image.getSectionContainingAddress(address);
+    if (!section) return false;
+    const auto &name = section->name();
+    static const char *const tables[] = {".dynsym", ".dynstr", ".hash", ".interp", ".ARM.exidx", ".ARM.extab"};
+    static const char *const prefixes[] = {".gnu.hash", ".gnu.version", ".rel.", ".rela.", ".relr.", ".note", ".eh_frame"};
+    for (const char *table : tables) {
+        if (name == QLatin1String(table)) return true;
+    }
+    for (const char *prefix : prefixes) {
+        if (name.startsWith(QLatin1String(prefix))) return true;
+    }
+    return false;
+}
+
+} // anonymous namespace
+
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term *term, const SizedValue &value) {
     const types::Type *type = parent().types().getType(term);
     if (type->isFloat() && !type->isInteger() && (value.size() == 32 || value.size() == 64)) {
@@ -1335,7 +1380,11 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
 #ifdef NC_PREFER_FUNCTIONS_TO_CONSTANTS
     if (auto section = parent().image().getSectionContainingAddress(value.value())) {
         if (section->isCode()) {
-            if (auto functionDeclaration = parent().makeFunctionDeclaration(value.value())) {
+            // Bit 0 of a pointer to an ARM function selects Thumb state.
+            auto address = static_cast<ByteAddr>(value.value());
+            auto end = section->endAddr();
+            if ((address & 1) && section->codeMode(address - 1, end) == image::CodeMode::Thumb) --address;
+            if (auto functionDeclaration = parent().makeFunctionDeclaration(address)) {
                 return std::make_unique<likec::FunctionIdentifier>(functionDeclaration);
             }
         }
@@ -1343,7 +1392,16 @@ std::unique_ptr<likec::Expression> DefinitionGenerator::makeConstant(const Term 
 #endif
 
 #ifdef NC_PREFER_CSTRINGS_TO_CONSTANTS
-    {
+    // Shared libraries start at address zero, so any small number is also
+    // the address of a symbol name or a hash bucket. Code never refers to
+    // these tables. An address computed as an integer must also start a
+    // string, not point into the middle of one.
+    auto startsString = [&]() {
+        const auto previous = image::Reader(&parent().image()).readInt<uint8_t>(value.value() - 1, 1, ByteOrder::LittleEndian);
+        return !previous || *previous == 0;
+    };
+    if (!isLinkerTable(parent().image(), value.value()) &&
+        (type->isPointer() || !type->isInteger() || startsString())) {
         auto isAscii = [](const QString &string) -> bool {
             foreach (QChar c, string) {
                 if (c >= 0x80 || (c < 0x20 && c != '\r' && c != '\n' && c != '\t')) {
@@ -1419,6 +1477,39 @@ const Assignment *DefinitionGenerator::zeroExtendingWrite(const Assignment *assi
         return nullptr;
     }
     return low;
+}
+
+std::unique_ptr<likec::Expression> DefinitionGenerator::makeSharedVariableAddress(const Term *term) {
+    const BitAddr address = dataflow_.getValue(term)->stackOffset() * CHAR_BIT;
+
+    if (sharedVariables_.empty()) {
+        foreach (const auto &termAndLocation, dataflow_.term2location()) {
+            const auto &location = termAndLocation.second;
+            if (location && location.domain() == MemoryDomain::STACK && location.addr() % CHAR_BIT == 0 &&
+                dataflow_.sharedVariables().count(location.addr() / CHAR_BIT)) {
+                if (auto variable = parent().variables().getVariable(termAndLocation.first)) {
+                    sharedVariables_[location.addr()] = variable;
+                }
+            }
+        }
+    }
+
+    auto variable = nc::find(sharedVariables_, address);
+    assert(variable != nullptr && "A shared variable must have terms.");
+
+    std::unique_ptr<likec::Expression> result = std::make_unique<likec::UnaryOperator>(
+        likec::UnaryOperator::REFERENCE,
+        std::make_unique<likec::VariableIdentifier>(makeVariableDeclaration(variable)));
+    if (address != variable->memoryLocation().addr()) {
+        result = std::make_unique<likec::BinaryOperator>(
+            likec::BinaryOperator::ADD,
+            std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+                tree().makeIntegerType(tree().pointerSize(), false), std::move(result)),
+            std::make_unique<likec::IntegerConstant>((address - variable->memoryLocation().addr()) / CHAR_BIT,
+                tree().makeIntegerType(tree().pointerSize(), false)));
+    }
+    return std::make_unique<likec::Typecast>(likec::Typecast::REINTERPRET_CAST,
+        parent().makeType(parent().types().getType(term)), std::move(result));
 }
 
 std::unique_ptr<likec::Expression> DefinitionGenerator::makeVariableAccess(const Term *term) {
@@ -1550,6 +1641,11 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
     foreach (const auto &use, uses_->getUses(write)) {
         auto read = use.term();
 
+        /* The variable itself must contain the value. */
+        if (!read->isRead()) {
+            return false;
+        }
+
         if (liveness_.isLive(read)) {
             if (dataflow_.getMemoryLocation(read) != memoryLocation) {
                 return false;
@@ -1581,7 +1677,8 @@ bool DefinitionGenerator::computeIsSubstituted(const Term *write) {
             sourceSubstitute = source;
         }
         if (sourceSubstitute->asIntrinsic() &&
-            sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID) return false;
+            (sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID ||
+             sourceSubstitute->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_EXCLUSIVE_FAILED)) return false;
         if (sourceSubstitute->kind() == Term::UNARY_OPERATOR || sourceSubstitute->kind() == Term::BINARY_OPERATOR) {
             /* We do not want to substitute complex expressions multiple times. */
             return false;
@@ -1603,6 +1700,11 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
     }
 #endif
 
+    /* The address of a variable does not change. */
+    if (dataflow_.isSharedVariableAddress(term)) {
+        return true;
+    }
+
     if (auto substitute = getSubstitute(term)) {
         return canBeMoved(substitute, destination);
     }
@@ -1611,7 +1713,8 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
         case Term::INT_CONST:
             return true;
         case Term::INTRINSIC: {
-            if (term->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID) {
+            if (term->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_THREAD_ID ||
+                term->asIntrinsic()->intrinsicKind() == Intrinsic::ARM_EXCLUSIVE_FAILED) {
                 // A call or an opaque system instruction can change the register.
                 return allOfStatementsBetween(term->statement(), destination, *cfg_,
                     [](const Statement *s) {
@@ -1632,6 +1735,14 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
                      allOfStatementsBetween(
                         term->statement(), destination, *cfg_,
                         [&](const Statement *statement) -> bool {
+                            if (auto touch = statement->asTouch()) {
+                                auto escape = dataflow_.escapes().find(touch->term());
+                                if (escape != dataflow_.escapes().end() &&
+                                    variable->memoryLocation().domain() == MemoryDomain::STACK &&
+                                    escape->second.offset * CHAR_BIT < variable->memoryLocation().endAddr()) {
+                                    return false;
+                                }
+                            }
                             auto term = getWrittenTerm(statement);
                             return !term || parent().variables().getVariable(term) != variable;
                         }) == true;
@@ -1641,6 +1752,8 @@ bool DefinitionGenerator::canBeMoved(const Term *term, const Statement *destinat
             return allOfStatementsBetween(
                 term->statement(), destination, *cfg_,
                 [&](const Statement *statement) -> bool {
+                    // A callee can write to any memory.
+                    if (statement->kind() == Statement::CALL) return false;
                     auto term = getWrittenTerm(statement);
                     return !term || getDomain(term) != domain;
                 }) == true;

@@ -26,6 +26,9 @@
 #include <nc/config.h>
 
 #include <memory>
+#include <set>
+#include <utility>
+#include <vector>
 
 #include <boost/unordered_map.hpp>
 
@@ -58,6 +61,20 @@ class Dataflow {
 
     /** Mapping from a statement to the reaching definitions. */
     boost::unordered_map<const Statement *, ReachingDefinitions> statement2definitions_;
+
+public:
+    /** Address of a local variable that is passed to a call. */
+    struct Escape {
+        ByteSize offset; ///< Offset of the variable in the stack frame.
+        std::vector<std::pair<MemoryLocation, const Term *>> definitions; ///< Writes that the callee can observe.
+    };
+
+private:
+    /** Mapping from an argument of a call to the local variable it points to. */
+    boost::unordered_map<const Term *, Escape> escapes_;
+
+    /** Offsets of local variables that are used both directly and through a pointer. */
+    std::set<ByteSize> sharedVariables_;
 
 public:
     /**
@@ -163,6 +180,33 @@ public:
      * \return Mapping from a term to its reaching definitions.
      */
     const boost::unordered_map<const Term *, ReachingDefinitions> &term2definitions() const { return term2definitions_; }
+
+    /**
+     * \return Mapping from an argument of a call to the local variable it points to.
+     */
+    boost::unordered_map<const Term *, Escape> &escapes() { return escapes_; }
+
+    /**
+     * \return Mapping from an argument of a call to the local variable it points to.
+     */
+    const boost::unordered_map<const Term *, Escape> &escapes() const { return escapes_; }
+
+    /**
+     * \return Offsets of local variables that are used both directly and through a pointer.
+     */
+    std::set<ByteSize> &sharedVariables() { return sharedVariables_; }
+
+    /**
+     * \return Offsets of local variables that are used both directly and through a pointer.
+     */
+    const std::set<ByteSize> &sharedVariables() const { return sharedVariables_; }
+
+    /**
+     * \param[in] term Valid pointer to a term.
+     *
+     * \return True if the term is read and its value is the address of a shared variable.
+     */
+    bool isSharedVariableAddress(const Term *term) const;
 
     /**
      * \param[in] statement Valid pointer to a read statement.

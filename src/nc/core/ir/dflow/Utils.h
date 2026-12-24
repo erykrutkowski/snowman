@@ -27,10 +27,12 @@
 
 namespace nc {
 namespace core {
+
 namespace ir {
 
 class Jump;
 class JumpTarget;
+class MemoryLocation;
 class Term;
 
 namespace dflow {
@@ -68,6 +70,18 @@ bool isReturnAddress(const JumpTarget &target, const Dataflow &dataflow);
  * \return True iff the term contains a return address.
  */
 bool isReturnAddress(const Term *term, const Dataflow &dataflow);
+
+/**
+ * \param[in] write        Valid pointer to a term being written.
+ * \param[in] stackPointer Location of the stack pointer.
+ * \param[in] dataflow     Dataflow information.
+ *
+ * \return True if the write puts a register with its value from the function
+ *         entry on the stack while allocating the space for it. On ARM, such an
+ *         instruction saves a register. Compilers also add arbitrary registers
+ *         to it only in order to allocate more space.
+ */
+bool isRegisterSave(const Term *write, const MemoryLocation &stackPointer, const Dataflow &dataflow);
 
 } // namespace dflow
 } // namespace ir

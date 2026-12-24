@@ -21,6 +21,7 @@ DefaultCallingConvention::DefaultCallingConvention(bool useVfp):
 
     setFirstArgumentOffset(0);
     setArgumentAlignment(32);
+    setPushedArguments(false);
 
     std::vector<core::ir::MemoryLocation> args;
     args.push_back(ArmRegisters::r0()->memoryLocation());
@@ -32,6 +33,10 @@ DefaultCallingConvention::DefaultCallingConvention(bool useVfp):
     addArgumentPair(ArmRegisters::r2()->memoryLocation().resized(64));
 
     addReturnValueLocation(ArmRegisters::r0()->memoryLocation());
+    // The run-time library returns a quotient and a remainder in R0 to R3.
+    addReturnValueExtension(ArmRegisters::r1()->memoryLocation());
+    addReturnValueExtension(ArmRegisters::r2()->memoryLocation());
+    addReturnValueExtension(ArmRegisters::r3()->memoryLocation());
     if (useVfp) {
         // S0..S15 and the overlapping even-aligned D0..D7.
         std::vector<core::ir::MemoryLocation> singles;

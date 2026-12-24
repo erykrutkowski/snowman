@@ -90,6 +90,12 @@ public:
      * \return Address of the next instruction in memory.
      */
     ByteAddr endAddr() const { return addr_ + size_; }
+
+    /**
+     * \return True if the bytes are not a known instruction. Constants in a
+     * code section look like this.
+     */
+    virtual bool isUnknown() const { return false; }
 };
 
 } // namespace arch

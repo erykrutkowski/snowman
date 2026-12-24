@@ -60,9 +60,11 @@ private:
 
     std::vector<std::vector<MemoryLocation>> argumentGroups_; ///< Groups of locations through which arguments of different kinds can be passed.
     std::vector<MemoryLocation> returnValueLocations_; ///< List of memory locations that can be used for passing return values.
+    std::vector<MemoryLocation> returnValueExtensions_; ///< Registers that continue the first return value location.
     std::vector<MemoryLocation> argumentPairs_; ///< ABI-approved aligned pairs used by a single wide transfer.
 
     bool calleeCleanup_; ///< Callee cleans up arguments.
+    bool pushedArguments_; ///< Instructions that allocate stack space can pass arguments.
 
     nc::ilist<Statement> entryStatements_; ///< Statements executed when the function is entered.
 
@@ -128,20 +130,32 @@ public:
      * are enumerated in the group. Then, the arguments from the second group,
      * and so on. If some memory location in a certain group does not have
      * a corresponding argument, then the arguments that belong to subsequent
-     * locations in the same group are not copied into the resulting sequence.
+     * locations in the same group are not copied into the resulting sequence,
+     * unless they are proven. In this case the location belongs to an unused
+     * parameter, and it is copied, too.
      * Moreover, stack arguments are copied into the result only if any group
      * has all its memory locations filled with arguments.
      *
      * \param arguments List of memory locations.
+     * \param proven    Those of the arguments that certainly exist.
+     * \param maxHole   Maximal number of consecutive unused parameters.
      *
      * \return Sorted list of memory locations.
      */
-    std::vector<MemoryLocation> sortArguments(std::vector<MemoryLocation> arguments) const;
+    std::vector<MemoryLocation> sortArguments(std::vector<MemoryLocation> arguments,
+                                              const std::vector<MemoryLocation> &proven = std::vector<MemoryLocation>(),
+                                              std::size_t maxHole = -1) const;
 
     /**
      * \return List of memory locations that can be used for passing return values.
      */
     const std::vector<MemoryLocation> &returnValueLocations() const { return returnValueLocations_; }
+
+    /**
+     * \return Registers that contain the rest of a value that does not fit into
+     *         the first return value location. They directly follow it.
+     */
+    const std::vector<MemoryLocation> &returnValueExtensions() const { return returnValueExtensions_; }
 
     /**
      * \param memoryLocation A memory location.
@@ -155,6 +169,12 @@ public:
      */
     bool calleeCleanup() const { return calleeCleanup_; }
     
+    /**
+     * \return True if an instruction that allocates stack space, such as PUSH,
+     *         can pass an argument. Otherwise, it only saves registers.
+     */
+    bool pushedArguments() const { return pushedArguments_; }
+
     /**
      * Statements executed when a function is entered.
      *
@@ -171,6 +191,13 @@ protected:
      * \param[in] location MemoryLocation.
      */
     void setStackPointer(const MemoryLocation &location) { stackPointer_ = location; }
+
+    /**
+     * Sets whether an instruction that allocates stack space can pass an argument.
+     *
+     * \param[in] pushedArguments The new value.
+     */
+    void setPushedArguments(bool pushedArguments) { pushedArguments_ = pushedArguments; }
 
     /**
      * Sets alignment of stack arguments.
@@ -195,6 +222,13 @@ protected:
      * \param location Valid memory location.
      */
     void addReturnValueLocation(const MemoryLocation &location);
+
+    /**
+     * Adds a register that continues the first return value location.
+     *
+     * \param memoryLocation Memory location right after the previous one.
+     */
+    void addReturnValueExtension(const MemoryLocation &memoryLocation);
 
     /**
      * Sets whether callee cleans up arguments.

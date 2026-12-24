@@ -145,6 +145,10 @@ const likec::StructType *CodeGenerator::makeStructuralType(const types::Type *ty
         }
 
         if (offsetValue >= 0 && offsetType->pointee() && offsetType->pointee()->size()) {
+            // An access to a part of the previous member is not a member.
+            if (offsetValue < type->size() / CHAR_BIT) {
+                continue;
+            }
             if (offsetValue > type->size() / CHAR_BIT) {
                 typeDeclaration->type()->addMember(std::make_unique<likec::MemberDeclaration>(
                     QString("pad%1").arg(offsetValue),

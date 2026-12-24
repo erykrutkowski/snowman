@@ -62,6 +62,11 @@ ReturnHook::ReturnHook(const Convention *convention, const FunctionSignature *si
             speculativeReturnValueTerms_.push_back(std::make_pair(memoryLocation, term.get()));
             addReturnValueRead(std::move(term));
         }
+        foreach (const auto &memoryLocation, convention->returnValueExtensions()) {
+            auto term = std::make_unique<MemoryLocationAccess>(memoryLocation);
+            speculativeExtensionTerms_.push_back(std::make_pair(memoryLocation, term.get()));
+            addReturnValueRead(std::move(term));
+        }
     }
 }
 

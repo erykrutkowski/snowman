@@ -37,6 +37,21 @@ class Disassembler {
 protected:
     virtual void setCodeMode(image::CodeMode) {}
 
+    /**
+     * Called at each address of a linear sweep before decoding it.
+     *
+     * \param[in] pc    Address following all the instructions seen so far.
+     *
+     * \return End of the data starting at the address. The address itself
+     *         if it seems to contain an instruction.
+     */
+    virtual ByteAddr skipData(ByteAddr pc) { return pc; }
+
+    /**
+     * Called for each instruction found by a linear sweep.
+     */
+    virtual void visitInstruction(const Instruction *) {}
+
 public:
     /**
      * Constructor.

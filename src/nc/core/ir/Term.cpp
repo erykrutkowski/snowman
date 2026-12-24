@@ -24,9 +24,16 @@
 
 #include "Term.h"
 
+#include <atomic>
+
 #include "Statements.h"
 
 namespace nc { namespace core { namespace ir {
+
+std::uint64_t Term::nextSerial() {
+    static std::atomic<std::uint64_t> next(0);
+    return next++;
+}
 
 void Term::setStatement(const Statement *statement) {
     assert(statement_ == nullptr);
@@ -47,7 +54,7 @@ Term::AccessType Term::accessType() const {
             return READ;
         }
     } else if (auto touch = statement()->asTouch()) {
-        return touch->accessType();
+        return touch->term() == this ? touch->accessType() : READ;
     } else {
         return READ;
     }

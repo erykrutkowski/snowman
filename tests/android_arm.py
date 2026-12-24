@@ -35,15 +35,23 @@ def mapping(nocode, tools, root, a64):
         for function, value in (("arm_before", 17), ("thumb_middle", 42), ("arm_after", 23)):
             assert re.search(rf"\b{function}\(\) \{{\s+return {value};", text), text
 
+    path = root / "modes"
+    build(tools, ["--target=armv7a-linux-androideabi24"], "arm_modes.S", path)
+    listing, stripped = (run(nocode, "--print-instructions", path / (name + ".so")) for name in ("normal", "stripped"))
+    exact = [line for line in listing.splitlines() if line]
+    assert len(exact) == 24 and stripped == listing, (listing, stripped)
+    assert "__asm__" not in run(nocode, path / "stripped.so")
+
     path = root / "pools"
     build(tools, ["--target=armv7a-linux-androideabi24"], "arm_pools.S", path)
     for kind in ("normal", "stripped"):
         image = path / (kind + ".so")
         listing = run(nocode, "--print-instructions", image)
         addresses = [int(x, 16) for x in re.findall(r"^([0-9a-f]+):", listing, re.M)]
-        # A branch, a second function or even one unreferenced word in
-        # the suffix defeats the stripped literal heuristic.
-        assert [x - addresses[0] for x in addresses] == [i for i in range(0, 56, 4) if i != 8], listing
+        # A branch target or a second function is code, even if a load
+        # reads the same word. A loaded word after a return is data. The
+        # normal image has no mapping symbols inside these functions.
+        assert [x - addresses[0] for x in addresses] == [i for i in range(0, 56, 4) if i not in (8, 48)], (kind, listing)
         assert not run(nocode, "--print-instructions", f"--range={addresses[0]+8:x}:{addresses[0]+12:x}", image)
 
     if a64:
@@ -53,9 +61,11 @@ def mapping(nocode, tools, root, a64):
         text = run(nocode, image)
         listing = run(nocode, "--print-instructions", image)
         addresses = [int(x, 16) for x in re.findall(r"^([0-9a-f]+):", listing, re.M)]
-        assert [x - addresses[0] for x in addresses] == [0, 4, 12, 16, 20, 24, 32, 36], listing
+        assert [x - addresses[0] for x in addresses] == [0, 4, 12, 16, 20, 24, 32, 36, 48, 52, 56, 76, 80, 92, 96], listing
         assert "-23" in text and "return 42;" in text and "__asm__" not in text, text
         assert "(-0.0f)" in text and "std::bit_cast<double>(uint64_t{0x7ff8000000000035})" in text, text
+        text = run(nocode, path / "stripped.so")
+        assert ".inst" not in text and re.search(r"return [^;]*w0\)? \+ 29\b", text) and "fun_10340" not in text, text
 
 
 def symbols(nocode, tools, directory, mode, flags):

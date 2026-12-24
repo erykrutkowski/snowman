@@ -82,6 +82,7 @@ public:
         ZERO_STACK_OFFSET,  ///< Undefined value, zero stack offset.
         RETURN_ADDRESS,     ///< Return address (e.g. saved by a call instruction).
         ARM_THREAD_ID,      ///< Read TPIDRURO (32 bits) or TPIDR_EL0 (64 bits).
+        ARM_EXCLUSIVE_FAILED, ///< One if a store-exclusive lost its reservation, else zero.
     };
 
     /**

@@ -99,7 +99,97 @@ The two large x86-64 examples `011_cat` and `033_cat` retained more explicit
 unsigned casts. Control-flow layout also varied across repeated runs of
 each build. No claim of whole-program equivalence is made for those examples.
 
-A useful next test would be to preserve environment identity across a
-branch only when all incoming paths agree. A separate set of tests would
-be needed for dynamic registrations, including relocated method records
-and invalid descriptors. Neither behavior is inferred from a table offset.
+RC3 did not preserve the identity of an environment across branches and did
+not read dynamic registrations. RC4 does both, as described below.
+
+## RC4: whole libraries
+
+The review above compared single instructions and calls. For RC4, the input
+was five Android libraries, and the question was what makes their output
+hard to read or wrong. The same projects were read again at the revisions
+below. Snowman's implementation and the tests were written independently.
+
+### Three wrong answers
+
+The compiler turns `a % b` into a call of `__aeabi_idivmod` on ARM32. It
+returns the quotient in R0 and the remainder in R1.
+
+```cpp
+// RC3
+uint32_t rem(uint32_t r0, uint32_t r1) {
+    __aeabi_idivmod(r0, r1);
+    return r1;
+}
+// RC4
+int32_t rem(uint32_t r0, uint32_t r1) {
+    int64_t v3;
+
+    v3 = __aeabi_idivmod(r0, r1);
+    return static_cast<int32_t>(static_cast<uint64_t>(v3) >> 32);
+}
+```
+
+RC3 returns `b`. Snowman now looks for a read of the next result register
+after a call, and for a value that a function leaves there without a use of
+its own. Ghidra describes the same pair as a joined location in its
+[compiler specification](https://github.com/NationalSecurityAgency/ghidra/blob/c5dfd33d93f7368e8a8b569c18a5d33af834e4f8/Ghidra/Processors/ARM/data/languages/ARM_v45.cspec#L63).
+
+In the second case, a function passes `&x` to another one and then reads `x`.
+RC3 printed the value from before the call as a constant. A call now counts
+as a possible write to variables whose address has escaped. Ghidra's
+[AliasChecker](https://github.com/NationalSecurityAgency/ghidra/blob/c5dfd33d93f7368e8a8b569c18a5d33af834e4f8/Ghidra/Features/Decompiler/src/decompile/cpp/varmap.cc#L735-L800)
+answers the same question from the lowest escaped stack address.
+
+The third case is code that LLVM moved out of several functions at `-Oz`.
+
+```asm
+OUTLINED_FUNCTION_2:
+    movk x8, #0xff80, lsl #32
+    add  x9, x9, #0x80
+    ret
+```
+
+The usual calling convention says that a call destroys X8 and X9 and gets its
+arguments in X0 to X7. With it, the caller seems to use uninitialized
+registers. Snowman copies such code back to each caller.
+
+### Measurements
+
+The table compares RC3 with RC4 on the same files. `libtiff`,
+`libtifffactory`, `libtiffconverter` and `libtiffsaver` are AArch64 libraries
+from an Android application. The last one is an ARMv7 build of libc++.
+The inputs have not changed. Fewer functions mostly means that data, stubs and
+parts of other functions are no longer listed as functions.
+
+| Library | Inline assembly | `switch` | Jumps to bare addresses | Functions | Parameters | Named JNI calls |
+|---|---:|---:|---:|---:|---:|---:|
+| `libtiff` | 3,405 → 894 | 0 → 36 | 1,266 → 484 | 1,438 → 1,006 | 3,529 → 2,488 | 0 → 0 |
+| `libtifffactory` | 1,413 → 134 | 0 → 27 | 1,059 → 153 | 900 → 581 | 1,907 → 936 | 0 → 6 |
+| `libtiffconverter` | 2,091 → 766 | 0 → 20 | 1,866 → 556 | 1,984 → 1,458 | 5,113 → 3,332 | 1 → 29 |
+| `libtiffsaver` | 52 → 13 | 0 → 1 | 39 → 0 | 47 → 15 | 111 → 33 | 0 → 65 |
+| `libc++` | 4,206 → 1,933 | 0 → 59 | 1,858 → 1,106 | 4,479 → 4,265 | 14,119 → 5,919 | 0 → 0 |
+
+In `libc++`, 1,814 of the remaining assembly statements are memory barriers.
+For `libtiffconverter`, the declarations of 243 functions were compared
+with their mangled C++ names or with the header of libpng. RC3 had the right number of parameters for 164
+of them, RC4 for 226. The numbers describe these files. They are not a
+ranking of decompilers, and no output of the other projects was measured.
+
+### Sources and what they changed
+
+| Project and source | Observation and use in Snowman |
+|---|---|
+| Ghidra, [parameter trials](https://github.com/NationalSecurityAgency/ghidra/blob/c5dfd33d93f7368e8a8b569c18a5d33af834e4f8/Ghidra/Features/Decompiler/src/decompile/cpp/fspec.cc#L836-L872) | An unused register before a used one is still a parameter. Snowman keeps the hole if an instruction proves a later argument, and not if only a call suggests it. |
+| Ghidra, [functions that never return](https://github.com/NationalSecurityAgency/ghidra/blob/c5dfd33d93f7368e8a8b569c18a5d33af834e4f8/Ghidra/Features/Base/src/main/java/ghidra/app/plugin/core/analysis/FindNoReturnFunctionsAnalyzer.java#L335-L402) | Ghidra collects suspicious code after calls. Snowman starts from known names and follows the paths of their callers. |
+| Ghidra, [VDUP](https://github.com/NationalSecurityAgency/ghidra/blob/c5dfd33d93f7368e8a8b569c18a5d33af834e4f8/Ghidra/Processors/ARM/data/languages/ARMneon.sinc#L2755-L2816) and Binary Ninja, [NEON moves](https://github.com/Vector35/binaryninja-api/blob/87aa4de424fe73ca528e86b00b5e3b146facf851/arch/armv7/il.cpp#L5228) | Model copies, constants and moves of elements, which are common in ordinary code. Leave arithmetic on lanes as text. |
+| Binary Ninja, [exclusive loads](https://github.com/Vector35/binaryninja-api/blob/87aa4de424fe73ca528e86b00b5e3b146facf851/arch/arm64/il.cpp#L2175-L2182), and Rizin, [STREX](https://github.com/rizinorg/rizin/blob/c59f102f8d262e5c83ba5b879f979b2e0dfa3028/librz/arch/isa/arm/arm_il32.c#L1115-L1117) | The result of an exclusive store must stay unknown. Otherwise the retry loop disappears. |
+| RetDec, [LDM and STM](https://github.com/avast/retdec/blob/9450585772e6f1c18e5f0b2ad5518a18d6bce71e/src/capstone2llvmir/arm/arm.cpp#L1253) | Check the four address modes and a base register inside the list separately. |
+| angr, [jump tables](https://github.com/angr/angr/blob/81442ac0d5177fd5a386ff1052ae6d4399ff04ac/angr/analyses/cfg/indirect_jump_resolvers/jumptable.py#L1033) | The comparison before the jump gives the size. A small entry is valid for any value, so Snowman requires this comparison for tables of offsets. |
+| radare2, [native method records](https://github.com/radareorg/radare2/blob/51fb2d7f802bff3241c13639ce2cbd5730de269a/libr/anal/p/anal_jni.c) | Search the relocated data for a name, a descriptor and a function, and check all three. |
+| LLVM, [machine outliner](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/CodeGen/MachineOutliner.cpp) | The moved code has no frame and no calling convention of its own. |
+
+### Remaining work
+
+Snowman does not know the types of C++ objects, so a `JNIEnv` pointer in a
+field of a class is lost. Names such as `__aeabi_idivmod` could be printed
+as operators. NEON arithmetic needs a vector type in the output.
