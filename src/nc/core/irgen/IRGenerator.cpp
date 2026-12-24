@@ -1664,28 +1664,88 @@ void IRGenerator::makeTailCalls() {
     }
 }
 
-bool IRGenerator::isOutlinedCode(const ir::BasicBlock *basicBlock) const {
-    const std::size_t maxStatements = 64;
+std::vector<const ir::BasicBlock *> IRGenerator::getCalledCode(const ir::BasicBlock *entry) const {
+    const std::size_t maxBlocks = 32, maxStatements = 64;
     const auto *architecture = image_->platform().architecture();
-    const auto &statements = basicBlock->statements();
+    const std::vector<const ir::BasicBlock *> none;
 
     // The code must return to its caller, not to an address of its own.
-    const auto *jump = basicBlock->getJump();
-    if (!jump || !jump->isUnconditional() || !jump->thenTarget().address() || jump->thenTarget().basicBlock() ||
-        jump->thenTarget().table() || statements.size() > maxStatements) return false;
-    auto getName = [&](const ir::Term *term) {
-        const auto *access = term->asMemoryLocationAccess();
+    auto isReturn = [&](const ir::Jump *jump) {
+        const auto *target = jump->thenTarget().address();
+        if (!jump->isUnconditional() || !target || jump->thenTarget().basicBlock() || jump->thenTarget().table()) return false;
+        const auto *intrinsic = target->asIntrinsic();
+        const auto *access = target->asMemoryLocationAccess();
         const auto *reg = access ? architecture->registers()->getRegister(access->memoryLocation()) : nullptr;
-        return reg ? reg->lowercaseName() : QString();
+        return (intrinsic && intrinsic->intrinsicKind() == ir::Intrinsic::RETURN_ADDRESS) ||
+               (reg && QStringList({"lr", "x30"}).contains(reg->lowercaseName()));
     };
-    const auto *target = jump->thenTarget().address();
-    const auto *intrinsic = target->asIntrinsic();
-    if (!(intrinsic && intrinsic->intrinsicKind() == ir::Intrinsic::RETURN_ADDRESS) &&
-        !QStringList({"lr", "x30"}).contains(getName(target))) return false;
+
+    bool returns = false;
+    std::vector<const ir::BasicBlock *> result(1, entry);
+    auto add = [&](const ir::BasicBlock *basicBlock) {
+        if (basicBlock && !nc::contains(result, basicBlock)) result.push_back(basicBlock);
+        return basicBlock != nullptr;
+    };
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto *basicBlock = result[i];
+        if (result.size() > maxBlocks || basicBlock->statements().size() > maxStatements) return none;
+
+        const auto *jump = basicBlock->getJump();
+        if (!jump) {
+            if (basicBlock->getTerminator() || !basicBlock->successorAddress() ||
+                !add(program_->getBasicBlockStartingAt(*basicBlock->successorAddress()))) return none;
+        } else if (isReturn(jump)) {
+            returns = true;
+        } else if (jump->thenTarget().table() || !add(jump->thenTarget().basicBlock()) ||
+                   (jump->isConditional() && (jump->elseTarget().table() || !add(jump->elseTarget().basicBlock())))) {
+            return none;
+        }
+    }
+    return returns ? result : none;
+}
+
+bool IRGenerator::isOutlinedCode(const ir::BasicBlock *basicBlock) const {
+    const auto code = getCalledCode(basicBlock);
+    if (code.empty()) return false;
 
     const auto *symbol = image_->getSymbol(*basicBlock->address());
     if (symbol && symbol->name().startsWith(QLatin1String("OUTLINED_FUNCTION_"))) return true;
-    return usesCallerState(basicBlock, true);
+    return usesCallerState(basicBlock, code.size() == 1);
+}
+
+bool IRGenerator::isUsedAfterCall(const ir::Call *call, std::vector<ir::MemoryLocation> registers) const {
+    bool found = false;
+    std::function<void(const ir::Term *)> visit = [&](const ir::Term *term) {
+        if (const auto *access = term->asMemoryLocationAccess()) {
+            found = found || std::any_of(registers.begin(), registers.end(),
+                [&](const ir::MemoryLocation &reg) { return reg.overlaps(access->memoryLocation()); });
+        }
+        term->callOnChildren([&](const ir::Term *child) { visit(child); });
+    };
+
+    bool after = false;
+    foreach (const auto *statement, call->basicBlock()->statements()) {
+        if (!after || statement->instruction() == call->instruction()) {
+            after = after || statement == call;
+            continue;
+        }
+        if (const auto *assignment = statement->asAssignment()) {
+            visit(assignment->right());
+            if (const auto *access = assignment->left()->asMemoryLocationAccess()) {
+                // A part of a register keeps the rest of the old value.
+                registers.erase(std::remove_if(registers.begin(), registers.end(),
+                    [&](const ir::MemoryLocation &reg) { return access->memoryLocation().overlaps(reg); }), registers.end());
+            } else {
+                assignment->left()->callOnChildren([&](const ir::Term *child) { visit(child); });
+            }
+        } else if (const auto *jump = statement->asJump()) {
+            if (jump->condition()) visit(jump->condition());
+        } else if (statement->asCall() || statement->kind() == ir::Statement::INLINE_ASSEMBLY) {
+            break;
+        }
+        if (found || registers.empty()) break;
+    }
+    return found;
 }
 
 bool IRGenerator::usesCallerState(const ir::BasicBlock *basicBlock, bool returns) const {
@@ -1699,16 +1759,17 @@ bool IRGenerator::usesCallerState(const ir::BasicBlock *basicBlock, bool returns
     };
 
     // No function gets a value in X9 to X15, and a function only saves the
-    // values of X19 to X29 for its caller. The flags have no meaning, and SP is
-    // the same at the end. X8 can be the address where a function stores a
-    // large result, but not an integer.
+    // values of X19 to X29 and D8 to D15 for its caller. The flags have no
+    // meaning, and SP is the same at the end. X8 can be the address where a
+    // function stores a large result, but not an integer.
     std::vector<ir::MemoryLocation> privateRegisters;
     ir::MemoryLocation stackPointer, resultAddress;
     foreach (const auto *reg, architecture->registers()->registers()) {
         const auto name = reg->lowercaseName();
         const int number = name.startsWith(QLatin1Char('x')) ? name.mid(1).toInt() : 0;
         const bool isFlag = reg->memoryLocation().size() == 1;
-        if ((number >= 9 && number <= 15) || (number >= 19 && number <= 29) || isFlag) {
+        const int vector = name.startsWith(QLatin1Char('d')) ? name.mid(1).toInt() : 0;
+        if ((number >= 9 && number <= 15) || (number >= 19 && number <= 29) || (vector >= 8 && vector <= 15) || isFlag) {
             privateRegisters.push_back(reg->memoryLocation());
         } else if (number == 8) {
             resultAddress = reg->memoryLocation();
@@ -1748,7 +1809,11 @@ bool IRGenerator::usesCallerState(const ir::BasicBlock *basicBlock, bool returns
         }
         if (const auto *dereference = assignment->left()->asDereference()) {
             visit(dereference->address());
-            if (assignment->right()->asMemoryLocationAccess()) continue; // Can be a save.
+            const auto *source = assignment->right();
+            if (const auto *unary = source->asUnaryOperator()) {
+                if (unary->operatorKind() == ir::UnaryOperator::FLOAT_VALUE || unary->operatorKind() == ir::UnaryOperator::FLOAT_TO_BITS) source = unary->operand();
+            }
+            if (source->asMemoryLocationAccess()) continue; // Can be a save.
         }
         visit(assignment->right());
         if (left) written.push_back(left->memoryLocation());
@@ -1762,43 +1827,115 @@ void IRGenerator::inlineOutlinedCode() {
     if (name != QLatin1String("aarch64") && !name.startsWith(QLatin1String("arm"))) return;
 
     // Decide before the first change. The code itself can contain such calls.
-    std::map<ByteAddr, bool> outlined;
+    enum Kind { FUNCTION, SMALL_FUNCTION, OUTLINED };
+    std::map<ByteAddr, Kind> kinds;
     foreach (const auto &pair, directCalls_) {
-        if (nc::contains(outlined, pair.second)) continue;
+        if (nc::contains(kinds, pair.second)) continue;
         const auto *body = program_->getBasicBlockStartingAt(pair.second);
-        outlined[pair.second] = body && isOutlinedCode(body);
+        kinds[pair.second] = !body || getCalledCode(body).empty() ? FUNCTION : isOutlinedCode(body) ? OUTLINED : SMALL_FUNCTION;
     }
+
+    // No function returns something in the flags or in X9 to X15.
+    std::vector<ir::MemoryLocation> registers;
+    if (name == QLatin1String("aarch64")) {
+        foreach (const auto *reg, image_->platform().architecture()->registers()->registers()) {
+            const auto registerName = reg->lowercaseName();
+            const int number = registerName.startsWith(QLatin1Char('x')) ? registerName.mid(1).toInt() : 0;
+            if ((number >= 9 && number <= 15) || reg->memoryLocation().size() == 1) registers.push_back(reg->memoryLocation());
+        }
+        foreach (const auto &pair, directCalls_) {
+            auto &kind = kinds[pair.second];
+            if (kind == SMALL_FUNCTION && isUsedAfterCall(pair.first, registers)) kind = OUTLINED;
+        }
+    }
+
+    struct Block {
+        const ir::BasicBlock *original;
+        const ir::BasicBlock *successor; ///< The next one, if there is no jump.
+        std::vector<std::unique_ptr<ir::Statement>> statements;
+    };
 
     std::vector<std::pair<ir::Call *, ByteAddr>> remaining, queue;
     queue.swap(directCalls_);
     for (int depth = 0; !queue.empty(); ++depth) {
         std::vector<std::pair<ir::Call *, ByteAddr>> added;
         // Take the bodies as they are now, for the calls inside them.
-        std::map<ByteAddr, std::vector<std::unique_ptr<ir::Statement>>> bodies;
+        std::map<ByteAddr, std::vector<Block>> bodies;
         foreach (const auto &pair, queue) {
-            if (depth == maxDepth || !outlined[pair.second] || nc::contains(bodies, pair.second)) continue;
+            if (depth == maxDepth || nc::find(kinds, pair.second) != OUTLINED || nc::contains(bodies, pair.second)) continue;
+            const auto code = getCalledCode(program_->getBasicBlockStartingAt(pair.second));
+            if (code.empty()) continue;
             auto &body = bodies[pair.second];
-            foreach (const auto *statement, program_->getBasicBlockStartingAt(pair.second)->statements()) {
-                if (!statement->isTerminator()) body.push_back(statement->clone());
+            foreach (const auto *basicBlock, code) {
+                Block block;
+                block.original = basicBlock;
+                block.successor = !basicBlock->getTerminator() && basicBlock->successorAddress() ?
+                    program_->getBasicBlockStartingAt(*basicBlock->successorAddress()) : nullptr;
+                foreach (const auto *statement, basicBlock->statements()) {
+                    block.statements.push_back(statement->clone());
+                }
+                body.push_back(std::move(block));
             }
         }
         foreach (const auto &pair, queue) {
+            auto *call = pair.first;
             auto body = bodies.find(pair.second);
             if (body == bodies.end()) {
                 remaining.push_back(pair);
                 continue;
             }
-            auto *basicBlock = pair.first->basicBlock();
-            foreach (const auto &statement, body->second) {
-                // The addresses of the instructions in a basic block must increase.
-                auto *copy = basicBlock->insertBefore(pair.first, statement->clone(pair.first->instruction()));
-                if (auto *call = copy->as<ir::Call>()) {
-                    if (const auto *constant = call->target()->asConstant()) {
-                        added.push_back(std::make_pair(call, static_cast<ByteAddr>(constant->value().value())));
+            auto addCall = [&](ir::Statement *copy) {
+                if (auto *nested = copy->as<ir::Call>()) {
+                    if (const auto *constant = nested->target()->asConstant()) {
+                        added.push_back(std::make_pair(nested, static_cast<ByteAddr>(constant->value().value())));
                     }
                 }
+            };
+            auto *basicBlock = call->basicBlock();
+            if (body->second.size() == 1) {
+                foreach (const auto &statement, body->second.front().statements) {
+                    // The addresses of the instructions in a basic block must increase.
+                    if (!statement->isTerminator()) addCall(basicBlock->insertBefore(call, statement->clone(call->instruction())));
+                }
+                basicBlock->erase(call);
+                continue;
             }
-            basicBlock->erase(pair.first);
+
+            // The code after the call gets a basic block of its own.
+            auto *next = program_->createBasicBlock(call->instruction()->endAddr());
+            std::vector<ir::Statement *> trailing;
+            bool after = false;
+            foreach (auto *statement, basicBlock->statements()) {
+                if (after) trailing.push_back(statement);
+                after = after || statement == call;
+            }
+            if (!trailing.empty()) {
+                auto *rest = program_->createBasicBlock();
+                foreach (auto *statement, trailing) rest->pushBack(basicBlock->erase(statement));
+                if (!rest->getTerminator()) rest->pushBack(std::make_unique<ir::Jump>(ir::JumpTarget(next)));
+                next = rest;
+            }
+
+            std::map<const ir::BasicBlock *, ir::BasicBlock *> copies;
+            foreach (const auto &block, body->second) copies[block.original] = program_->createBasicBlock();
+            foreach (const auto &block, body->second) {
+                auto *copy = copies[block.original];
+                foreach (const auto &statement, block.statements) {
+                    const auto *jump = statement->asJump();
+                    if (!jump) {
+                        addCall(copy->pushBack(statement->clone(call->instruction())));
+                    } else if (jump->isConditional()) {
+                        copy->pushBack(std::make_unique<ir::Jump>(jump->condition()->clone(),
+                            ir::JumpTarget(copies[jump->thenTarget().basicBlock()]), ir::JumpTarget(copies[jump->elseTarget().basicBlock()])));
+                    } else {
+                        const auto *target = jump->thenTarget().basicBlock();
+                        copy->pushBack(std::make_unique<ir::Jump>(ir::JumpTarget(target ? copies[target] : next)));
+                    }
+                }
+                if (block.successor) copy->pushBack(std::make_unique<ir::Jump>(ir::JumpTarget(copies[block.successor])));
+            }
+            basicBlock->erase(call);
+            basicBlock->pushBack(std::make_unique<ir::Jump>(ir::JumpTarget(copies[body->second.front().original])));
         }
         queue = std::move(added);
         canceled_.poll();

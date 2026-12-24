@@ -153,6 +153,8 @@ lower_word 1ae688700301d4c5
 pass_pair 7291c75fbab8641d
 upper_of_passed bc7a13ab583b3c9d
 outlined a8187f10754f508d
+outlined_select 4638d99a81af90d2
+outlined_flags 6cb2fcec45eca6d0
 simple_leaf 5b62a10974750435
 surviving a337009fd0af48ad
 saved_flags d5a232348521d535

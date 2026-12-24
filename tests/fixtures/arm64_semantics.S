@@ -410,6 +410,52 @@ begin outlined
     ldp x19, x30, [sp], #16
 end outlined
 
+// The moved code can also select a value, and return flags.
+.type moved_limit, %function
+moved_limit:
+    fcmp d0, d8
+    fcsel d0, d0, d8, mi
+    fcmp d0, d9
+    ret
+.size moved_limit, .-moved_limit
+.type moved_test, %function
+moved_test:
+    fcmp d0, d1
+    fcsel d0, d1, d0, mi
+    fcmp d0, d2
+    ret
+.size moved_test, .-moved_test
+
+begin outlined_select
+    stp x29, x30, [sp, #-32]!
+    stp d8, d9, [sp, #16]
+    scvtf d0, w0
+    scvtf d8, w1
+    scvtf d9, w2
+    bl moved_limit
+    cset w9, gt
+    fneg d0, d0
+    bl moved_limit
+    cinc w9, w9, mi
+    fcvtzs x0, d0
+    add x0, x9, x0, lsl #2
+    ldp d8, d9, [sp, #16]
+    ldp x29, x30, [sp], #32
+end outlined_select
+begin outlined_flags
+    str x30, [sp, #-16]!
+    scvtf d0, w0
+    scvtf d1, w1
+    scvtf d2, w2
+    bl moved_test
+    fcsel d2, d1, d0, gt
+    bl moved_test
+    cset w0, eq
+    fcvtzs x1, d2
+    add x0, x0, x1, lsl #1
+    ldr x30, [sp], #16
+end outlined_flags
+
 // GCC keeps arguments in place if it knows that the callee ignores them.
 begin simple_leaf
     add x0, x0, x0, lsl #1

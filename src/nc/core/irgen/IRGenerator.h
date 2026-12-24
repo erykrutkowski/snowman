@@ -198,6 +198,23 @@ private:
     void inlineOutlinedCode();
 
     /**
+     * \param entry Valid pointer to the entry of a called function.
+     *
+     * \return The basic blocks of the function, starting with the entry, if it
+     *         is small and returns to its caller. Otherwise, an empty vector.
+     */
+    std::vector<const ir::BasicBlock *> getCalledCode(const ir::BasicBlock *entry) const;
+
+    /**
+     * \param call      Valid pointer to a call.
+     * \param registers Memory locations of registers.
+     *
+     * \return True if the code after the call in the same basic block uses
+     *         one of the registers before it writes to it.
+     */
+    bool isUsedAfterCall(const ir::Call *call, std::vector<ir::MemoryLocation> registers) const;
+
+    /**
      * \param basicBlock Valid pointer to the entry of a called function.
      *
      * \return True if the function is a part of its callers: its name says so,
