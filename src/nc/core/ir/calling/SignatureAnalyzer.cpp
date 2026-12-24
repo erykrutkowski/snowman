@@ -1078,6 +1078,21 @@ static bool hasScalarResult(const MemoryLocation &reg, const dflow::ReachingDefi
     return true;
 }
 
+namespace {
+
+/**
+ * The bits of a floating-point register are printed as a constant if they are
+ * known. The instruction that stores the register still uses it.
+ */
+bool isLiveTransfer(const Term *term, const dflow::Dataflow &dataflow, const liveness::Liveness &liveness) {
+    const auto *assignment = term->statement() ? term->statement()->asAssignment() : nullptr;
+    const auto *transfer = assignment ? assignment->right()->asUnaryOperator() : nullptr;
+    return transfer && transfer->operatorKind() == UnaryOperator::FLOAT_TO_BITS && transfer->operand() == term &&
+           dataflow.getValue(transfer)->abstractValue().isConcrete() && liveness.isLive(assignment->left());
+}
+
+} // anonymous namespace
+
 std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(const Jump *jump) {
     assert(jump != nullptr);
 
@@ -1121,7 +1136,7 @@ std::vector<MemoryLocation> SignatureAnalyzer::getUnusedReturnValueLocations(con
                             }
                         }
                         if (use.term() != locationAndTerm.second && intersect(use.term(), use.location()) &&
-                            liveness.isLive(use.term()))
+                            (liveness.isLive(use.term()) || isLiveTransfer(use.term(), dataflow, liveness)))
                         {
                             used = true;
                             break;

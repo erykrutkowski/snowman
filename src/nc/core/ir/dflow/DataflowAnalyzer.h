@@ -257,6 +257,15 @@ private:
     Value *computeValue(const UnaryOperator *unary, const ReachingDefinitions &definitions);
 
     /**
+     * Computes the value of the bits of a floating-point register that a
+     * program copied from an integer register. Compilers keep integers and
+     * addresses in the preserved vector registers of ARM during calls.
+     *
+     * \param[in] unary Valid pointer to a FLOAT_TO_BITS operator with a computed operand.
+     */
+    void computeTransferredValue(const UnaryOperator *unary);
+
+    /**
      * Executes a binary operator.
      *
      * \param[in] binary    Valid pointer to a BinaryOperator instance.

@@ -388,6 +388,7 @@ void IRGenerator::computeReachableJumpTables(bool unchecked) {
     foreach (auto jump, relativeJumps_) {
         std::vector<ir::BasicBlock *> path(1, jump->basicBlock());
         extendPath(path, predecessors);
+        recordReloadedAddresses(path, predecessors);
         std::vector<ByteAddr> entries;
         for (auto source : {TableSize::CHECK, TableSize::MASK, TableSize::GUESS}) {
             if (source == TableSize::GUESS && !unchecked) break;
@@ -395,8 +396,14 @@ void IRGenerator::computeReachableJumpTables(bool unchecked) {
             if (findJumpTableEntries(path, predecessors, source, npaths, entries) && !entries.empty()) break;
             entries.clear();
         }
-        if (!entries.empty()) tables.push_back(std::make_pair(jump, std::move(entries)));
-        else unresolvedJumps.push_back(jump);
+        if (!entries.empty()) {
+            // The other analyses can know less, e.g. when this function ends
+            // with a call that seems to return.
+            recordAddresses(jump->basicBlock(), predecessors);
+            tables.push_back(std::make_pair(jump, std::move(entries)));
+        } else {
+            unresolvedJumps.push_back(jump);
+        }
         canceled_.poll();
     }
     foreach (const auto &pair, tables) {
@@ -410,6 +417,60 @@ void IRGenerator::computeReachableJumpTables(bool unchecked) {
     relativeJumps_ = std::move(unresolvedJumps);
 }
 
+void IRGenerator::recordReloadedAddresses(const std::vector<ir::BasicBlock *> &path, const Predecessors &predecessors) {
+    const auto addressSize = image_->platform().architecture()->bitness();
+    foreach (auto *basicBlock, path) {
+        std::vector<std::pair<const ir::Assignment *, SizedValue>> addresses;
+        const ir::Assignment *load = nullptr;
+        foreach (const auto *statement, basicBlock->statements()) {
+            const auto *assignment = statement->asAssignment();
+            const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+            // It can be known since the last time.
+            if (load && !(access && access->memoryLocation() == load->left()->asMemoryLocationAccess()->memoryLocation() &&
+                          assignment->right()->asConstant())) {
+                std::vector<const ir::Term *> direct;
+                const auto &location = load->left()->asMemoryLocationAccess()->memoryLocation();
+                const auto address = findConstant(location, basicBlock, predecessors, direct, 0, statement);
+                const auto *section = address ? image_->getSectionContainingAddress(address->value()) : nullptr;
+                if (section && !section->isCode()) addresses.push_back(std::make_pair(load, *address));
+            }
+            load = access && access->size() == addressSize && getStackSlot(assignment->right()) ? assignment : nullptr;
+        }
+        foreach (const auto &pair, addresses) {
+            auto copy = std::make_unique<ir::Assignment>(pair.first->left()->clone(), std::make_unique<ir::Constant>(pair.second));
+            copy->setInstruction(pair.first->instruction());
+            basicBlock->insertAfter(pair.first, std::move(copy));
+        }
+    }
+}
+
+void IRGenerator::recordAddresses(ir::BasicBlock *basicBlock, const Predecessors &predecessors) {
+    const auto addressSize = image_->platform().architecture()->bitness();
+    ir::dflow::Dataflow dataflow;
+    executeUntil(basicBlock->statements().back(), dataflow);
+    std::vector<ir::MemoryLocation> locations;
+    foreach (const auto &termAndDefinitions, dataflow.term2definitions()) {
+        const auto *read = termAndDefinitions.first->asMemoryLocationAccess();
+        if (read && read->isRead() && termAndDefinitions.second.empty() && read->size() == addressSize &&
+            !nc::contains(locations, read->memoryLocation())) locations.push_back(read->memoryLocation());
+    }
+    foreach (const auto &location, locations) {
+        std::vector<const ir::Term *> direct;
+        const auto address = findConstant(location, basicBlock, predecessors, direct, 0);
+        const auto *section = address ? image_->getSectionContainingAddress(address->value()) : nullptr;
+        if (!section || section->isCode()) continue;
+        std::unique_ptr<ir::Term> value = std::make_unique<ir::Constant>(*address);
+        if (const auto *unary = direct.front()->source()->asUnaryOperator()) {
+            if (unary->operatorKind() == ir::UnaryOperator::BITS_TO_FLOAT) {
+                value = std::make_unique<ir::UnaryOperator>(ir::UnaryOperator::BITS_TO_FLOAT, std::move(value), addressSize);
+            }
+        }
+        auto assignment = std::make_unique<ir::Assignment>(std::make_unique<ir::MemoryLocationAccess>(location), std::move(value));
+        assignment->setInstruction(basicBlock->statements().front()->instruction());
+        basicBlock->pushFront(std::move(assignment));
+    }
+}
+
 void IRGenerator::extendPath(std::vector<ir::BasicBlock *> &path, const Predecessors &predecessors) const {
     for (std::size_t nblocks = 1; nblocks < 8; ++nblocks) {
         const auto *first = path.front();
@@ -420,30 +481,79 @@ void IRGenerator::extendPath(std::vector<ir::BasicBlock *> &path, const Predeces
     }
 }
 
+bool IRGenerator::isPreserved(const ir::MemoryLocation &location) const {
+    const auto *architecture = image_->platform().architecture();
+    const auto *reg = architecture->registers()->getRegister(location);
+    if (!reg) return false;
+    const auto name = reg->lowercaseName();
+    const int number = name.mid(1).toInt();
+    if (architecture->name() == QLatin1String("aarch64")) {
+        return (name.startsWith(QLatin1Char('x')) || name.startsWith(QLatin1Char('w'))) ? number >= 19 && number <= 28 :
+               name.startsWith(QLatin1Char('d')) && number >= 8 && number <= 15;
+    }
+    if (architecture->name().startsWith(QLatin1String("arm"))) {
+        return name.startsWith(QLatin1Char('r')) ? number >= 4 && number <= 11 :
+               name.startsWith(QLatin1Char('d')) && number >= 8 && number <= 15;
+    }
+    return false;
+}
+
+IRGenerator::StackSlot IRGenerator::getStackSlot(const ir::Term *term) const {
+    StackSlot result;
+    const auto *dereference = term->asDereference();
+    if (!dereference) return result;
+    const auto *base = dereference->address();
+    const auto *sum = base->asBinaryOperator();
+    ConstantValue offset = 0;
+    if (sum && sum->operatorKind() == ir::BinaryOperator::ADD && sum->right()->asConstant()) {
+        base = sum->left();
+        offset = sum->right()->asConstant()->value().value();
+    }
+    const auto *access = base->asMemoryLocationAccess();
+    const auto *architecture = image_->platform().architecture();
+    const auto *reg = access && access->isRead() ? architecture->registers()->getRegister(access->memoryLocation()) : nullptr;
+    if (!reg || (architecture->name() != QLatin1String("aarch64") &&
+                 !architecture->name().startsWith(QLatin1String("arm"))) ||
+        !QStringList({"sp", "r13", "x29", "fp", "r7", "r11"}).contains(reg->lowercaseName())) return result;
+    result.base = access->memoryLocation();
+    result.offset = offset;
+    result.size = dereference->size();
+    return result;
+}
+
 bool IRGenerator::findDefinitions(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
                                   const Predecessors &predecessors, std::vector<const ir::Term *> &direct,
-                                  std::vector<const ir::Term *> &results, bool lowPart) {
-    // A place where a register must have the value: before a statement, or at
-    // the end of a basic block.
+                                  std::vector<const ir::Term *> &results, bool lowPart, const ir::Statement *before) {
+    // A place where a register or a stack slot must have the value: before a
+    // statement, or at the end of a basic block.
     struct Place {
         ir::MemoryLocation location;
         const ir::BasicBlock *basicBlock;
         const ir::Statement *statement;
+        StackSlot slot;
     };
     std::vector<Place> queue;
-    std::set<std::pair<ir::MemoryLocation, const ir::BasicBlock *>> visited;
+    std::set<std::pair<std::pair<ir::MemoryLocation, ConstantValue>, const ir::BasicBlock *>> visited;
 
     // Returns false if the value comes from the caller. A basic block without
-    // predecessors is a branch of a jump that is not resolved yet.
-    auto addPredecessors = [&](const ir::MemoryLocation &where, const ir::BasicBlock *next) {
-        if (next->address() && program_->isFunctionEntry(*next->address())) return false;
+    // predecessors is a branch of a jump that is not resolved yet. A function
+    // only saves the values of the preserved registers for its caller, and its
+    // stack slots have no values yet. If it seems to use them, some path is not
+    // possible, e.g. a call does not return.
+    auto addPredecessors = [&](const ir::MemoryLocation &where, const StackSlot &slot, const ir::BasicBlock *next) {
+        if (next->address() && program_->isFunctionEntry(*next->address())) return slot || isPreserved(where);
+        const auto key = std::make_pair(where, slot ? slot.offset : ConstantValue(-1));
         foreach (const auto *predecessor, nc::find(predecessors, next)) {
-            if (visited.insert(std::make_pair(where, predecessor)).second) queue.push_back(Place{where, predecessor, nullptr});
+            if (visited.insert(std::make_pair(key, predecessor)).second) queue.push_back(Place{where, predecessor, nullptr, slot});
         }
         return true;
     };
 
-    if (!addPredecessors(location, basicBlock)) return false;
+    if (before) {
+        queue.push_back(Place{location, basicBlock, before, StackSlot()});
+    } else if (!addPredecessors(location, StackSlot(), basicBlock)) {
+        return false;
+    }
     while (!queue.empty()) {
         if (visited.size() > 1024) return false;
         const auto place = queue.back();
@@ -454,26 +564,44 @@ bool IRGenerator::findDefinitions(const ir::MemoryLocation &location, const ir::
             if (statement == place.statement) break;
             const auto *assignment = statement->asAssignment();
             const auto *access = assignment ? assignment->left()->asMemoryLocationAccess() : nullptr;
+            // For a stack slot, this is a change of its base.
             if (access && access->memoryLocation().overlaps(place.location)) definition = assignment;
+            if (place.slot && assignment) {
+                const auto slot = getStackSlot(assignment->left());
+                if (slot && slot.base == place.slot.base &&
+                    static_cast<SignedConstantValue>(slot.offset - place.slot.offset) < place.slot.size / CHAR_BIT &&
+                    static_cast<SignedConstantValue>(place.slot.offset - slot.offset) < slot.size / CHAR_BIT) definition = assignment;
+            }
         }
         if (!definition) {
-            if (!addPredecessors(place.location, place.basicBlock)) return false;
+            if (!addPredecessors(place.location, place.slot, place.basicBlock)) return false;
             continue;
         }
-        const auto &written = definition->left()->asMemoryLocationAccess()->memoryLocation();
-        if (written != place.location && !(lowPart && written.covers(place.location) &&
-                                           written.addr() == place.location.addr())) return false;
-        if (place.location == location && !nc::contains(direct, definition->left())) direct.push_back(definition->left());
+        if (place.slot) {
+            const auto slot = getStackSlot(definition->left());
+            if (!slot) continue; // The frame does not exist before this statement.
+            if (slot.offset != place.slot.offset || slot.size != place.slot.size) return false;
+        } else {
+            const auto &written = definition->left()->asMemoryLocationAccess()->memoryLocation();
+            if (written != place.location && !(lowPart && written.covers(place.location) &&
+                                               written.addr() == place.location.addr())) return false;
+            if (place.location == location && !nc::contains(direct, definition->left())) direct.push_back(definition->left());
+        }
 
         // The value can be in a preserved register during a call.
         const auto *right = definition->right();
-        if (lowPart && right->asUnaryOperator() && right->asUnaryOperator()->operatorKind() == ir::UnaryOperator::ZERO_EXTEND) {
-            right = right->asUnaryOperator()->operand();
+        if (const auto *unary = right->asUnaryOperator()) {
+            // A preserved vector register can also contain an address.
+            if (unary->operatorKind() == ir::UnaryOperator::BITS_TO_FLOAT ||
+                (lowPart && unary->operatorKind() == ir::UnaryOperator::ZERO_EXTEND)) right = unary->operand();
         }
         const auto *source = right->asMemoryLocationAccess();
-        if (source && source->size() == place.location.size() &&
+        const auto size = place.slot ? place.slot.size : place.location.size<SmallBitSize>();
+        if (source && source->size() == size &&
             !image_->platform().architecture()->isGlobalMemory(source->memoryLocation())) {
-            queue.push_back(Place{source->memoryLocation(), place.basicBlock, definition});
+            queue.push_back(Place{source->memoryLocation(), place.basicBlock, definition, StackSlot()});
+        } else if (const auto slot = right->size() == size ? getStackSlot(right) : StackSlot()) {
+            queue.push_back(Place{slot.base, place.basicBlock, definition, slot});
         } else if (!nc::contains(results, definition->left())) {
             results.push_back(definition->left());
         }
@@ -579,19 +707,52 @@ bool IRGenerator::findJumpTableEntries(const std::vector<ir::BasicBlock *> &path
 
 const ir::Term *IRGenerator::findConstantDefinition(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
                                                     const Predecessors &predecessors, ir::dflow::Dataflow &dataflow) {
-    std::vector<const ir::Term *> direct, results;
-    if (!findDefinitions(location, basicBlock, predecessors, direct, results, false)) return nullptr;
+    std::vector<const ir::Term *> direct;
+    const auto value = findConstant(location, basicBlock, predecessors, direct, 0);
+    if (!value) return nullptr;
+    dataflow.setMemoryLocation(direct.front(), location);
+    dataflow.getValue(direct.front())->setAbstractValue(ir::dflow::AbstractValue(*value));
+    if (const auto *unary = direct.front()->source()->asUnaryOperator()) {
+        if (unary->operatorKind() == ir::UnaryOperator::BITS_TO_FLOAT) {
+            dataflow.getValue(unary->operand())->setAbstractValue(ir::dflow::AbstractValue(*value));
+        }
+    }
+    return direct.front();
+}
+
+boost::optional<SizedValue> IRGenerator::findConstant(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
+                                                      const Predecessors &predecessors, std::vector<const ir::Term *> &direct,
+                                                      int depth, const ir::Statement *before) {
+    const int maxDepth = 3;
+    std::vector<const ir::Term *> results;
+    if (!findDefinitions(location, basicBlock, predecessors, direct, results, false, before)) return boost::none;
 
     // Compilers load the address again after a call in the loop.
+    boost::optional<SizedValue> constant;
     foreach (const auto *result, results) {
+        ir::dflow::Dataflow dataflow;
         executeUntil(result->statement(), dataflow);
         const auto &value = dataflow.getValue(result)->abstractValue();
-        if (!value.isConcrete() ||
-            value.asConcrete().value() != dataflow.getValue(results.front())->abstractValue().asConcrete().value()) return nullptr;
+        boost::optional<SizedValue> other;
+        if (value.isConcrete()) {
+            other = value.asConcrete();
+        } else if (const auto *sum = depth < maxDepth ? result->source()->asBinaryOperator() : nullptr) {
+            // The two instructions that compute an address can be in two basic blocks.
+            const auto *base = ir::dflow::getFirstCopy(sum->left(), dataflow)->asMemoryLocationAccess();
+            const auto &offset = dataflow.getValue(sum->right())->abstractValue();
+            if (sum->operatorKind() == ir::BinaryOperator::ADD && offset.isConcrete() && base && base->isRead() &&
+                dataflow.getDefinitions(base).empty()) {
+                std::vector<const ir::Term *> definitions;
+                if (const auto start = findConstant(base->memoryLocation(), result->statement()->basicBlock(),
+                                                    predecessors, definitions, depth + 1)) {
+                    other = SizedValue(sum->size(), start->value() + offset.asConcrete().value());
+                }
+            }
+        }
+        if (!other || (constant && constant->value() != other->value())) return boost::none;
+        constant = other;
     }
-    dataflow.setMemoryLocation(direct.front(), location);
-    dataflow.getValue(direct.front())->setAbstractValue(dataflow.getValue(results.front())->abstractValue());
-    return direct.front();
+    return constant;
 }
 
 bool IRGenerator::addStackBases(const std::vector<ir::BasicBlock *> &path, const ir::dflow::Dataflow &dataflow,
@@ -649,7 +810,12 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
                 if (statement->kind() == ir::Statement::CALL ||
                     (statement->kind() == ir::Statement::INLINE_ASSEMBLY &&
                      !statement->as<ir::InlineAssembly>()->preservesRegisters())) {
-                    definitions = knownDefinitions;
+                    definitions.filterOut([this](const ir::MemoryLocation &location, const ir::Term *) {
+                        return !isPreserved(location);
+                    });
+                    foreach (const auto &chunk, knownDefinitions.chunks()) {
+                        if (!isPreserved(chunk.location())) definitions.addDefinition(chunk.location(), chunk.definitions().front());
+                    }
                 }
             }
         }

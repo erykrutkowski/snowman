@@ -36,6 +36,7 @@
 
 #include <nc/common/CancellationToken.h>
 #include <nc/common/LogToken.h>
+#include <nc/common/SizedValue.h>
 #include <nc/common/Types.h>
 
 #include <nc/core/ir/MemoryLocation.h>
@@ -311,6 +312,47 @@ private:
                                                       bool &isPossible);
 
     /**
+     * \param location Memory location of a register.
+     *
+     * \return True if ARM functions keep the value of the register for their callers.
+     */
+    bool isPreserved(const ir::MemoryLocation &location) const;
+
+    /** A variable in the stack frame of an ARM function. */
+    struct StackSlot {
+        ir::MemoryLocation base; ///< The stack or frame pointer.
+        ConstantValue offset = 0; ///< Offset from the base, in bytes.
+        SmallBitSize size = 0; ///< Size in bits, zero if there is no slot.
+
+        explicit operator bool() const { return size != 0; }
+    };
+
+    /**
+     * \param term Valid pointer to a term.
+     *
+     * \return The stack slot that the term accesses, or an empty one.
+     */
+    StackSlot getStackSlot(const ir::Term *term) const;
+
+    /**
+     * Compilers keep addresses in the stack frame when all the registers are
+     * in use. Adds an assignment of the address after each such load.
+     *
+     * \param path          Basic blocks that load the address of a jump table.
+     * \param predecessors  Predecessors of all basic blocks.
+     */
+    void recordReloadedAddresses(const std::vector<ir::BasicBlock *> &path, const Predecessors &predecessors);
+
+    /**
+     * Adds assignments of the addresses that the registers have when a basic
+     * block with a jump table starts.
+     *
+     * \param basicBlock    Valid pointer to the basic block.
+     * \param predecessors  Predecessors of all basic blocks.
+     */
+    void recordAddresses(ir::BasicBlock *basicBlock, const Predecessors &predecessors);
+
+    /**
      * Finds the assignments that give a register its value before a basic
      * block, also through copies in other registers.
      *
@@ -320,12 +362,14 @@ private:
      * \param[out] direct       Left hand sides of the assignments to this register.
      * \param[out] results      Left hand sides of the assignments that compute the value.
      * \param[in]  lowPart      Whether the location can be the low part of what an assignment writes.
+     * \param[in]  before       A statement of the basic block, if the value is needed before this one.
      *
      * \return False if the value can come from somewhere else.
      */
     bool findDefinitions(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
                          const Predecessors &predecessors, std::vector<const ir::Term *> &direct,
-                         std::vector<const ir::Term *> &results, bool lowPart);
+                         std::vector<const ir::Term *> &results, bool lowPart,
+                         const ir::Statement *before = nullptr);
 
     /**
      * Computes the values in a basic block, up to the given statement.
@@ -369,6 +413,22 @@ private:
      */
     const ir::Term *findConstantDefinition(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
                                            const Predecessors &predecessors, ir::dflow::Dataflow &dataflow);
+
+    /**
+     * Finds the constant value that a register has before a basic block.
+     *
+     * \param[in]  location     Memory location of the register.
+     * \param[in]  basicBlock   Valid pointer to the basic block.
+     * \param[in]  predecessors Mapping from a basic block to its known predecessors.
+     * \param[out] direct       Left hand sides of the assignments that define the register itself.
+     * \param[in]  depth        Number of sums that the value is a part of.
+     * \param[in]  before       A statement of the basic block, if the value is needed before this one.
+     *
+     * \return The value. boost::none if it is not known.
+     */
+    boost::optional<SizedValue> findConstant(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
+                                             const Predecessors &predecessors, std::vector<const ir::Term *> &direct, int depth,
+                                             const ir::Statement *before = nullptr);
 
     /**
      * LLVM lets the entries for impossible values of the index lead to the end

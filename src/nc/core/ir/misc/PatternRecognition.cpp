@@ -247,6 +247,19 @@ bool isSameRegister(const Term *first, const Term *second, const dflow::Dataflow
            dataflow.getDefinitions(second).projected(low) == dataflow.getDefinitions(first);
 }
 
+/** Also follows AND X8, X0, #0xffffffff, which extends the low half as well. */
+const Term *peelLowMask(const Term *term, const dflow::Dataflow &dataflow) {
+    term = peelZeroExtension(term, dataflow);
+    for (std::size_t niterations = 0; niterations < 10; ++niterations) {
+        const auto *binary = term->asBinaryOperator();
+        if (!binary || binary->operatorKind() != BinaryOperator::AND) break;
+        const auto &mask = dataflow.getValue(binary->right())->abstractValue();
+        if (!mask.isConcrete() || bitTruncate(mask.asConcrete().value(), 32) != bitMask<ConstantValue>(32)) break;
+        term = peelZeroExtension(binary->left(), dataflow);
+    }
+    return term;
+}
+
 /**
  * Compares the low halves of two values computed by separate instructions,
  * e.g. AND W8, W0, #255 before a comparison and AND X8, X0, #255 for an index.
@@ -258,8 +271,8 @@ bool isSameLowPart(const Term *first, const Term *second, const dflow::Dataflow 
         return bitTruncate(a.asConcrete().value(), 32) == bitTruncate(b.asConcrete().value(), 32);
     }
     if (isSameRegister(first, second, dataflow)) return true;
-    first = peelZeroExtension(first, dataflow);
-    second = peelZeroExtension(second, dataflow);
+    first = peelLowMask(first, dataflow);
+    second = peelLowMask(second, dataflow);
     if (first == second || isSameRegister(first, second, dataflow)) return true;
 
     const auto *left = first->asBinaryOperator();

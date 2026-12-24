@@ -1028,6 +1028,10 @@ Value *DataflowAnalyzer::computeValue(const UnaryOperator *unary, const Reaching
                 value->makeProduct();
             }
             break;
+        case UnaryOperator::FLOAT_TO_BITS:
+            computeTransferredValue(unary);
+            value->makeNotProduct();
+            break;
         default:
             value->makeNotStackOffset();
             value->makeNotProduct();
@@ -1037,6 +1041,35 @@ Value *DataflowAnalyzer::computeValue(const UnaryOperator *unary, const Reaching
     value->makeNotReturnAddress();
 
     return value;
+}
+
+void DataflowAnalyzer::computeTransferredValue(const UnaryOperator *unary) {
+    auto value = dataflow().getValue(unary);
+    const auto &definitions = dataflow().getDefinitions(unary->operand());
+    if (definitions.chunks().size() != 1 ||
+        definitions.chunks().front().location() != dataflow().getMemoryLocation(unary->operand())) {
+        value->makeNotStackOffset();
+        return;
+    }
+
+    AbstractValue abstractValue(unary->size(), 0, 0);
+    boost::optional<SignedConstantValue> stackOffset;
+    bool isStackOffset = true;
+    foreach (const auto *definition, definitions.chunks().front().definitions()) {
+        const auto *source = definition->isWrite() && definition->source() ? definition->source()->asUnaryOperator() : nullptr;
+        if (!source || source->operatorKind() != UnaryOperator::BITS_TO_FLOAT || source->size() != unary->size()) {
+            value->makeNotStackOffset();
+            return;
+        }
+        const auto *bits = dataflow().getValue(source->operand());
+        abstractValue = AbstractValue(unary->size(), abstractValue.zeroBits() | bits->abstractValue().zeroBits(),
+                                      abstractValue.oneBits() | bits->abstractValue().oneBits());
+        isStackOffset = isStackOffset && bits->isStackOffset() && (!stackOffset || *stackOffset == bits->stackOffset());
+        if (isStackOffset) stackOffset = bits->stackOffset();
+    }
+    value->setAbstractValue(abstractValue);
+    if (isStackOffset && stackOffset) value->makeStackOffset(*stackOffset);
+    else value->makeNotStackOffset();
 }
 
 Value *DataflowAnalyzer::computeValue(const BinaryOperator *binary, const ReachingDefinitions &definitions) {
