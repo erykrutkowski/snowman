@@ -43,6 +43,7 @@ namespace image {
 
 namespace ir {
     class BasicBlock;
+    class Jump;
     class JumpTarget;
     class Program;
     class Term;
@@ -71,6 +72,7 @@ class IRGenerator {
     const CancellationToken &canceled_; ///< Cancellation token.
     const LogToken &log_; ///< Log token.
     std::unique_ptr<arch::Disassembler> disassembler_; ///< Disassembler.
+    std::vector<ir::Jump *> relativeJumps_; ///< Jumps that seem to use a table of offsets.
 
 public:
     /**
@@ -122,6 +124,22 @@ private:
      * \returns The entries of the jump table.
      */
     std::vector<ByteAddr> getJumpTableEntries(const ir::Term *target, const ir::dflow::Dataflow &dataflow);
+
+    /**
+     * Resolves jumps through tables of offsets. Such an entry can have as
+     * few as eight bits, and any value of it seems valid. Therefore, use a
+     * table only if a preceding bounds check determines its size.
+     */
+    void computeRelativeJumpTables();
+
+    /**
+     * Reads a table of offsets for a jump.
+     *
+     * \param[in] path      Basic blocks always executed one after another. The jump terminates the last one.
+     *
+     * \returns The addresses of all branches, or nothing if the size of the table is not known.
+     */
+    std::vector<ByteAddr> getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path);
 
     /**
      * \param address A virtual address.

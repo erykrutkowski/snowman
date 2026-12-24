@@ -25,6 +25,10 @@
 
 #include <nc/config.h>
 
+#include <nc/common/Types.h>
+
+#include "ArrayAccess.h"
+
 namespace nc {
 namespace core {
 namespace ir {
@@ -39,8 +43,25 @@ namespace dflow {
 
 namespace misc {
 
-class ArrayAccess;
 class BoundsCheck;
+
+/**
+ * Computation of a jump address from a table entry:
+ *
+ *     target = base + (extend(table[index]) << shift)
+ *
+ * Absolute tables have a zero base and store complete addresses.
+ */
+struct JumpTableAccess {
+    ArrayAccess entry;          ///< Address of the table entry.
+    ConstantValue base = 0;     ///< Address added to every entry.
+    SmallBitSize entrySize = 0; ///< Size of an entry in bits.
+    SmallBitSize shift = 0;     ///< Left shift applied to an extended entry.
+    bool isSigned = false;      ///< Whether a narrow entry is sign-extended.
+    bool relative = false;      ///< Whether entries are offsets from the base.
+
+    operator const void*() const { return entry; }
+};
 
 /**
  * Parses an expression of the form [base + stride * index], with constant base and stride.
@@ -65,6 +86,27 @@ ArrayAccess recognizeArrayAccess(const Term *term, const dflow::Dataflow &datafl
  *         Otherwise, an invalid descriptor is returned.
  */
 BoundsCheck recognizeBoundsCheck(const Jump *jump, const BasicBlock *ifPassed, const dflow::Dataflow &dataflow);
+
+/**
+ * Parses the address of an indirect jump through a table of absolute
+ * addresses or of offsets from a constant base.
+ *
+ * \param[in] target    Valid pointer to the term representing a jump address.
+ * \param[in] dataflow  Dataflow information.
+ *
+ * \return Description of the access, invalid if the term has another form.
+ */
+JumpTableAccess recognizeJumpTableAccess(const Term *target, const dflow::Dataflow &dataflow);
+
+/**
+ * \param[in] first     Valid pointer to a term.
+ * \param[in] second    Valid pointer to a term.
+ * \param[in] dataflow  Dataflow information.
+ *
+ * \return True if both terms are copies of the same value, perhaps with a
+ *         different number of leading zero bits.
+ */
+bool isSameIndex(const Term *first, const Term *second, const dflow::Dataflow &dataflow);
 
 }}}} // namespace nc::core::ir::misc
 

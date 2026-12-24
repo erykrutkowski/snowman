@@ -24,10 +24,13 @@
 
 #include "IRGenerator.h"
 
+#include <algorithm>
 #include <cassert>
+#include <climits>
 #include <queue>
 
 #include <boost/range/algorithm_ext/is_sorted.hpp>
+#include <boost/unordered_map.hpp>
 #include <boost/unordered_set.hpp>
 
 #include <nc/common/Foreach.h>
@@ -43,10 +46,13 @@
 #include <nc/core/ir/Jump.h>
 #include <nc/core/ir/Program.h>
 #include <nc/core/ir/Statements.h>
+#include <nc/core/ir/Terms.h>
 #include <nc/core/ir/dflow/Dataflow.h>
 #include <nc/core/ir/dflow/DataflowAnalyzer.h>
+#include <nc/core/ir/dflow/Utils.h>
 #include <nc/core/ir/dflow/Value.h>
 #include <nc/core/ir/misc/ArrayAccess.h>
+#include <nc/core/ir/misc/BoundsCheck.h>
 #include <nc/core/ir/misc/PatternRecognition.h>
 
 #include "InstructionAnalyzer.h"
@@ -104,6 +110,7 @@ void IRGenerator::generate() {
         computeJumpTargets(basicBlock);
         canceled_.poll();
     }
+    computeRelativeJumpTables();
 
 #ifndef NDEBUG
     /*
@@ -178,6 +185,13 @@ void IRGenerator::computeJumpTargets(ir::BasicBlock *basicBlock) {
                 computeJumpTarget(jump->thenTarget(), dataflow);
                 computeJumpTarget(jump->elseTarget(), dataflow);
 
+                const auto &target = jump->thenTarget();
+                if (jump->isUnconditional() && target.address() && !target.basicBlock() && !target.table()) {
+                    auto address = ir::dflow::getFirstCopy(target.address(), dataflow)->asBinaryOperator();
+                    if (address && address->operatorKind() == ir::BinaryOperator::ADD) {
+                        relativeJumps_.push_back(jump);
+                    }
+                }
                 break;
             }
         }
@@ -239,6 +253,101 @@ std::vector<ByteAddr> IRGenerator::getJumpTableEntries(const ir::Term *target, c
         }
     }
 
+    return result;
+}
+
+void IRGenerator::computeRelativeJumpTables() {
+    if (relativeJumps_.empty()) return;
+
+    // Tables created here do not add a predecessor to the block with the
+    // bounds check, except for a switch in a loop. The path stops there.
+    boost::unordered_map<const ir::BasicBlock *, std::vector<ir::BasicBlock *>> predecessors;
+    foreach (auto basicBlock, program_->basicBlocks()) {
+        if (!basicBlock->getTerminator()) {
+            if (basicBlock->successorAddress()) {
+                predecessors[program_->getBasicBlockStartingAt(*basicBlock->successorAddress())].push_back(basicBlock);
+            }
+        } else if (auto jump = basicBlock->getJump()) {
+            auto addTarget = [&](const ir::JumpTarget &target) {
+                if (target.basicBlock()) predecessors[target.basicBlock()].push_back(basicBlock);
+                if (target.table()) {
+                    foreach (const auto &entry, *target.table()) predecessors[entry.basicBlock()].push_back(basicBlock);
+                }
+            };
+            addTarget(jump->thenTarget());
+            addTarget(jump->elseTarget());
+        }
+    }
+
+    // Read all the tables before splitting any basic block.
+    std::vector<std::pair<ir::Jump *, std::vector<ByteAddr>>> tables;
+    foreach (auto jump, relativeJumps_) {
+        std::vector<ir::BasicBlock *> path(1, jump->basicBlock());
+        while (path.size() < 8) {
+            const auto *first = path.back();
+            if (first->address() && program_->isFunctionEntry(*first->address())) break;
+            const auto &incoming = nc::find(predecessors, first);
+            if (incoming.size() != 1 || nc::contains(path, incoming.front())) break;
+            path.push_back(incoming.front());
+        }
+        std::reverse(path.begin(), path.end());
+        auto entries = getRelativeJumpTableEntries(path);
+        if (!entries.empty()) tables.push_back(std::make_pair(jump, std::move(entries)));
+        canceled_.poll();
+    }
+    foreach (const auto &pair, tables) {
+        auto table = std::make_unique<ir::JumpTable>();
+        foreach (ByteAddr address, pair.second) {
+            table->push_back(ir::JumpTableEntry(address, program_->createBasicBlock(address)));
+        }
+        pair.first->thenTarget().setTable(std::move(table));
+    }
+    relativeJumps_.clear();
+}
+
+std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector<ir::BasicBlock *> &path) {
+    std::vector<ByteAddr> result;
+
+    ir::dflow::Dataflow dataflow;
+    ir::dflow::DataflowAnalyzer analyzer(dataflow, image_->platform().architecture(), canceled_, log_);
+    ir::dflow::ReachingDefinitions definitions;
+    foreach (auto basicBlock, path) {
+        foreach (auto statement, basicBlock->statements()) {
+            analyzer.execute(statement, definitions);
+            if (statement->kind() == ir::Statement::CALL ||
+                (statement->kind() == ir::Statement::INLINE_ASSEMBLY &&
+                 !statement->as<ir::InlineAssembly>()->preservesRegisters())) {
+                definitions.clear();
+            }
+        }
+    }
+
+    const auto *target = path.back()->getJump()->thenTarget().address();
+    const auto access = ir::misc::recognizeJumpTableAccess(target, dataflow);
+    if (!access || !access.relative) return result;
+
+    boost::optional<ConstantValue> maxValue;
+    for (std::size_t i = path.size() - 1; i > 0 && !maxValue; --i) {
+        if (auto jump = path[i - 1]->getJump()) {
+            auto check = ir::misc::recognizeBoundsCheck(jump, path[i], dataflow);
+            if (check && ir::misc::isSameIndex(check.index(), access.entry.index(), dataflow)) {
+                maxValue = check.maxValue();
+            }
+        }
+    }
+    if (!maxValue || *maxValue >= 65536) return result;
+
+    image::Reader reader(image_);
+    const auto byteOrder = image_->platform().architecture()->getByteOrder(ir::MemoryDomain::MEMORY);
+    const ByteSize entrySize = access.entrySize / CHAR_BIT;
+    for (ConstantValue i = 0; i <= *maxValue; ++i) {
+        auto entry = reader.readInt<ConstantValue>(access.entry.base() + i * entrySize, entrySize, byteOrder);
+        if (!entry) return std::vector<ByteAddr>();
+        const ConstantValue offset = access.isSigned ? signExtend(*entry, access.entrySize) : *entry;
+        const ByteAddr address = SizedValue(target->size(), access.base + (offset << access.shift)).value();
+        if (!isInstructionAddress(address)) return std::vector<ByteAddr>();
+        result.push_back(address);
+    }
     return result;
 }
 

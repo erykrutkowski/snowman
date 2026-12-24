@@ -384,11 +384,11 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
      * and for which we can trace the jump index.
      */
     misc::ArrayAccess arrayAccess;
-    std::size_t jumpTableSize;
+    std::size_t jumpTableSize = 0;
 
     if (const Jump *jump = basicEntry->basicBlock()->getJump()) {
         if (jump->isUnconditional() && jump->thenTarget().table()) {
-            arrayAccess = misc::recognizeArrayAccess(jump->thenTarget().address(), dataflow_);
+            arrayAccess = misc::recognizeJumpTableAccess(jump->thenTarget().address(), dataflow_).entry;
             jumpTableSize = jump->thenTarget().table()->size();
         }
     }
@@ -412,9 +412,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
         if (BasicNode *basicBlockNode = node->as<BasicNode>()) {
             if (const Jump *jump = basicBlockNode->basicBlock()->getJump()) {
                 if (auto boundsCheck = misc::recognizeBoundsCheck(jump, entry->getEntryBasicBlock(), dataflow_)) {
-                    if (dflow::getFirstCopy(boundsCheck.index(), dataflow_) ==
-                        dflow::getFirstCopy(arrayAccess.index(), dataflow_))
-                    {
+                    if (misc::isSameIndex(boundsCheck.index(), arrayAccess.index(), dataflow_)) {
                         boundsCheckNode = basicBlockNode;
                         jumpTableSize = std::min(jumpTableSize, static_cast<std::size_t>(boundsCheck.maxValue() + 1));
                     }

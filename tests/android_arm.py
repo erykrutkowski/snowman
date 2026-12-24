@@ -41,9 +41,10 @@ def mapping(nocode, tools, root, a64):
         image = path / (kind + ".so")
         listing = run(nocode, "--print-instructions", image)
         addresses = [int(x, 16) for x in re.findall(r"^([0-9a-f]+):", listing, re.M)]
-        # A branch, a second function or even one unreferenced word in
-        # the suffix defeats the stripped literal heuristic.
-        assert [x - addresses[0] for x in addresses] == [i for i in range(0, 56, 4) if i != 8], listing
+        # A branch target or a second function is code, even if a load
+        # reads the same word. A loaded word after a return is data. The
+        # normal image has no mapping symbols inside these functions.
+        assert [x - addresses[0] for x in addresses] == [i for i in range(0, 56, 4) if i not in (8, 48)], (kind, listing)
         assert not run(nocode, "--print-instructions", f"--range={addresses[0]+8:x}:{addresses[0]+12:x}", image)
 
     if a64:

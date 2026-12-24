@@ -211,10 +211,13 @@ void DefinitionGenerator::addLabels(const BasicBlock *basicBlock, likec::Block *
         std::make_unique<likec::LabelStatement>(std::make_unique<likec::LabelIdentifier>(makeLabel(basicBlock))));
 
     /* Add case labels. */
+    const bool isDefault = basicBlock == switchContext.defaultBasicBlock();
+    if (isDefault) {
+        // The body of a conditional ARM branch has no address of its own.
+        block->addStatement(std::make_unique<likec::DefaultLabel>());
+    }
     if (basicBlock->address()) {
-        if (basicBlock == switchContext.defaultBasicBlock()) {
-            block->addStatement(std::make_unique<likec::DefaultLabel>());
-        } else {
+        if (!isDefault) {
             foreach (ConstantValue value, switchContext.getCaseValues(*basicBlock->address())) {
                 block->addStatement(std::make_unique<likec::CaseLabel>(
                     std::make_unique<likec::IntegerConstant>(value, switchContext.valueType())));

@@ -58,10 +58,17 @@ void Disassembler::disassemble(const image::Image *image, const image::ByteSourc
             continue;
         }
 
+        const auto dataEnd = skipData(pc);
+        if (dataEnd > pc) {
+            pc = std::min(dataEnd, end);
+            continue;
+        }
+
         auto instruction = disassembleSingleInstruction(pc, buffer.get() + (pc - bufferBegin), std::min(modeEnd, bufferEnd) - pc);
 
         if (instruction) {
             assert(instruction->size() > 0);
+            visitInstruction(instruction.get());
             pc = instruction->endAddr();
             callback(std::move(instruction));
         } else {
