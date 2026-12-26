@@ -287,13 +287,14 @@ void DataflowAnalyzer::findBuffers(const Call *call, const ReachingDefinitions &
         const char *name;
         int pointers; ///< The number of pointers to buffers. These are the first arguments.
         int size;     ///< The index of the argument with the size.
+        bool isFilled; ///< Whether the function writes the same value everywhere.
     } functions[] = {
-        {"memset", 1, 2}, {"memcpy", 2, 2}, {"memmove", 2, 2}, {"memcmp", 2, 2}, {"bzero", 1, 1},
-        {"__memset_chk", 1, 2}, {"__memcpy_chk", 2, 2}, {"__memmove_chk", 2, 2},
-        {"__aeabi_memset", 1, 1}, {"__aeabi_memset4", 1, 1}, {"__aeabi_memset8", 1, 1},
-        {"__aeabi_memclr", 1, 1}, {"__aeabi_memclr4", 1, 1}, {"__aeabi_memclr8", 1, 1},
-        {"__aeabi_memcpy", 2, 2}, {"__aeabi_memcpy4", 2, 2}, {"__aeabi_memcpy8", 2, 2},
-        {"__aeabi_memmove", 2, 2}, {"__aeabi_memmove4", 2, 2}, {"__aeabi_memmove8", 2, 2}
+        {"memset", 1, 2, true}, {"memcpy", 2, 2, false}, {"memmove", 2, 2, false}, {"memcmp", 2, 2, false}, {"bzero", 1, 1, true},
+        {"__memset_chk", 1, 2, true}, {"__memcpy_chk", 2, 2, false}, {"__memmove_chk", 2, 2, false},
+        {"__aeabi_memset", 1, 1, true}, {"__aeabi_memset4", 1, 1, true}, {"__aeabi_memset8", 1, 1, true},
+        {"__aeabi_memclr", 1, 1, true}, {"__aeabi_memclr4", 1, 1, true}, {"__aeabi_memclr8", 1, 1, true},
+        {"__aeabi_memcpy", 2, 2, false}, {"__aeabi_memcpy4", 2, 2, false}, {"__aeabi_memcpy8", 2, 2, false},
+        {"__aeabi_memmove", 2, 2, false}, {"__aeabi_memmove4", 2, 2, false}, {"__aeabi_memmove8", 2, 2, false}
     };
     if (!armStackPointer_ || !image_) return;
 
@@ -326,7 +327,7 @@ void DataflowAnalyzer::findBuffers(const Call *call, const ReachingDefinitions &
         const auto *pointer = getArgument(i);
         if (!pointer || !pointer->isStackOffset() || pointer->stackOffset() >= 0 || nbytes == 0 ||
             nbytes > static_cast<ConstantValue>(-pointer->stackOffset())) continue;
-        buffers_[call].push_back(std::make_pair(static_cast<ByteSize>(pointer->stackOffset()), static_cast<ByteSize>(nbytes)));
+        buffers_[call].push_back(Buffer{static_cast<ByteSize>(pointer->stackOffset()), static_cast<ByteSize>(nbytes), function->isFilled});
     }
 }
 
@@ -336,7 +337,8 @@ bool DataflowAnalyzer::findFrameObjects() {
 
     auto isStackPointer = [&](const Term *term) {
         const auto *access = term->asMemoryLocationAccess();
-        return access && access->memoryLocation().domain() == stackPointer->memoryLocation().domain();
+        // On 32-bit ARM, all general registers are parts of one domain.
+        return access && access->memoryLocation().overlaps(stackPointer->memoryLocation());
     };
 
     /*
@@ -385,6 +387,16 @@ bool DataflowAnalyzer::findFrameObjects() {
         }
     }
 
+    // Code optimized for size also pushes registers to allocate memory. These
+    // values are not saved if the function writes something else there first.
+    foreach (const auto &callAndBuffers, buffers_) {
+        foreach (const auto &buffer, callAndBuffers.second) {
+            if (!buffer.isFilled) continue;
+            savedRegisters.erase(savedRegisters.lower_bound(buffer.begin), savedRegisters.lower_bound(buffer.begin + buffer.size));
+            preserved.erase(preserved.upper_bound(buffer.begin), preserved.upper_bound(buffer.begin + buffer.size));
+        }
+    }
+
     /*
      * The size of an object is unknown. Like for pointers passed to calls,
      * assume that everything up to the saved registers can be a part of it.
@@ -430,12 +442,14 @@ bool DataflowAnalyzer::findFrameObjects() {
         return boost::none;
     };
 
+    std::set<ByteSize> bases; // Offsets that the function itself uses as the start of an object.
     boost::unordered_set<const Term *> elementAddresses;
     foreach (const auto &termAndLocation, dataflow().term2location()) {
         const auto *dereference = termAndLocation.first->asDereference();
         const auto *binary = dereference && !termAndLocation.second ? dereference->address()->asBinaryOperator() : nullptr;
         const Term *index = nullptr;
         const auto base = binary ? getBase(binary, index) : boost::none;
+        if (base) bases.insert(*base);
         if (!base || binary->operatorKind() == BinaryOperator::SUB) continue;
 
         // Often the index is known to be small, e.g. it is a masked value.
@@ -471,6 +485,7 @@ bool DataflowAnalyzer::findFrameObjects() {
         // Allocation of a variable-length array.
         const auto *assignment = binary->statement() ? binary->statement()->asAssignment() : nullptr;
         if (assignment && assignment->right() == binary && isStackPointer(assignment->left())) continue;
+        bases.insert(*base);
         addObject(binary->operatorKind() == BinaryOperator::SUB ? getLowest(*base) : *base, getLimit(*base));
     }
 
@@ -501,6 +516,7 @@ bool DataflowAnalyzer::findFrameObjects() {
                     descending |= step->operatorKind() == (negative ? BinaryOperator::ADD : BinaryOperator::SUB);
                 }
             }
+            if (base) bases.insert(*base);
             if (base) addObject(descending ? getLowest(*base) : *base, getLimit(*base));
         }
     }
@@ -510,8 +526,8 @@ bool DataflowAnalyzer::findFrameObjects() {
      */
     foreach (const auto &callAndBuffers, buffers_) {
         foreach (const auto &buffer, callAndBuffers.second) {
-            const auto begin = buffer.first;
-            const auto end = std::min(begin + buffer.second, getLimit(begin));
+            const auto begin = buffer.begin;
+            const auto end = std::min(begin + buffer.size, getLimit(begin));
             const bool isScalar = std::any_of(locations.begin(), locations.end(), [&](const MemoryLocation &location) {
                 return location.addr() == begin * CHAR_BIT && location.endAddr() >= end * CHAR_BIT;
             });
@@ -520,8 +536,37 @@ bool DataflowAnalyzer::findFrameObjects() {
     }
 
     std::set<ByteSize> escaping;
+    std::map<ByteSize, int> nescapes;
     foreach (const auto &termAndEscape, dataflow().escapes()) {
         escaping.insert(termAndEscape.second.offset);
+        ++nescapes[termAndEscape.second.offset];
+    }
+
+    /*
+     * A compiler writes the first elements of an array separately and clears
+     * only the rest of it. Nothing else uses the address of the rest.
+     */
+    std::map<ByteSize, std::pair<ByteSize, int>> filled; // The size and the number of calls.
+    foreach (const auto &callAndBuffers, buffers_) {
+        foreach (const auto &buffer, callAndBuffers.second) {
+            if (!buffer.isFilled) continue;
+            auto &sizeAndCount = filled[buffer.begin];
+            sizeAndCount.first = std::max(sizeAndCount.first, buffer.size);
+            ++sizeAndCount.second;
+        }
+    }
+    foreach (const auto &pair, filled) {
+        const auto rest = pair.first;
+        const auto start = escaping.lower_bound(rest);
+        if (start == escaping.begin() || nc::contains(bases, rest) || nescapes[rest] > pair.second.second) continue;
+        const auto begin = *std::prev(start);
+        BitAddr position = begin * CHAR_BIT;
+        foreach (const auto &location, written) {
+            if (location.endAddr() <= position) continue;
+            if (location.addr() > position) break;
+            position = location.endAddr();
+        }
+        if (position >= rest * CHAR_BIT) addObject(begin, std::min(rest + pair.second.first, getLimit(rest)));
     }
     // The end of a buffer can be the place of a saved register.
     foreach (const auto offset, stored) {

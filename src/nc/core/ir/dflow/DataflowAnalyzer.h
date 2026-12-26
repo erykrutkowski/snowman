@@ -97,11 +97,16 @@ class DataflowAnalyzer {
     const arch::Register *armStackPointer_; ///< Stack pointer if the architecture is ARM or AArch64. Can be nullptr.
     bool valuesChanged_; ///< Whether an abstract value changed in the current iteration.
 
+    struct Buffer {
+        ByteSize begin; ///< Offset in the stack frame.
+        ByteSize size; ///< Number of bytes.
+        bool isFilled; ///< Whether the function writes the same value everywhere.
+    };
+
     /**
-     * Offsets and sizes of the local variables that calls of functions like
-     * memset() fill or copy.
+     * Local variables that calls of functions like memset() fill or copy.
      */
-    boost::unordered_map<const Call *, std::vector<std::pair<ByteSize, ByteSize>>> buffers_;
+    boost::unordered_map<const Call *, std::vector<Buffer>> buffers_;
 
 public:
     /**
