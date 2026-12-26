@@ -183,13 +183,14 @@ private:
     void makeTailCalls();
 
     /**
-     * \param basicBlock Valid pointer to a basic block that ends with an
-     *                   unconditional jump to an unknown address.
+     * \param basicBlock   Valid pointer to a basic block that ends with an
+     *                     unconditional jump to an unknown address.
+     * \param predecessors Predecessors of all basic blocks.
      *
      * \return True if the jump goes to another function through a pointer,
      *         i.e. it is neither a return nor a jump through a table.
      */
-    bool isIndirectTailCall(const ir::BasicBlock *basicBlock) const;
+    bool isIndirectTailCall(const ir::BasicBlock *basicBlock, const Predecessors &predecessors);
 
     /**
      * Copies code that a compiler moved out of several functions back to the

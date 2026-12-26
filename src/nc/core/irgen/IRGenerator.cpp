@@ -1125,6 +1125,32 @@ void IRGenerator::findDeadCode() {
         return address < range->second ? range : ranges.end();
     };
 
+    auto isReturn = [&](const ir::Jump *jump) {
+        const auto *architecture = image_->platform().architecture();
+        auto getName = [&](const ir::Term *term) {
+            const auto *access = term->asMemoryLocationAccess();
+            const auto *reg = access ? architecture->registers()->getRegister(access->memoryLocation()) : nullptr;
+            return reg ? reg->lowercaseName() : QString();
+        };
+        const auto *address = jump->thenTarget().address();
+        if (QStringList({"lr", "r14", "x30"}).contains(getName(address))) return true;
+        if (!architecture->name().startsWith(QLatin1String("arm"))) return false;
+
+        // On 32-bit ARM, a function can load the return address into PC.
+        ir::dflow::Dataflow dataflow;
+        executeUntil(jump, dataflow);
+        address = ir::dflow::getFirstCopy(address, dataflow);
+        const auto *mask = address->asBinaryOperator();
+        if (mask && mask->operatorKind() == ir::BinaryOperator::AND) address = ir::dflow::getFirstCopy(mask->left(), dataflow);
+        const auto *dereference = address->asDereference();
+        if (!dereference) return false;
+        const auto *base = ir::dflow::getFirstCopy(dereference->address(), dataflow);
+        for (int i = 0; i < 4 && base->asBinaryOperator() && base->asBinaryOperator()->right()->asConstant(); ++i) {
+            base = ir::dflow::getFirstCopy(base->asBinaryOperator()->left(), dataflow);
+        }
+        return QStringList({"sp", "r13", "r7", "r11"}).contains(getName(base));
+    };
+
     std::set<ByteAddr> unknown; // Functions with unknown jumps.
     std::vector<ByteAddr> addresses;
     foreach (const auto *basicBlock, program_->basicBlocks()) {
@@ -1135,9 +1161,7 @@ void IRGenerator::findDeadCode() {
             if (target.basicBlock() || target.table() || !target.address()) continue;
             const auto *intrinsic = target.address()->asIntrinsic();
             if (intrinsic && intrinsic->intrinsicKind() == ir::Intrinsic::RETURN_ADDRESS) continue; // After a tail call.
-            const auto *access = target.address()->asMemoryLocationAccess();
-            const auto *reg = access ? image_->platform().architecture()->registers()->getRegister(access->memoryLocation()) : nullptr;
-            if (reg && reg->lowercaseName() == QLatin1String("x30")) continue;
+            if (isReturn(jump)) continue;
             const auto range = getRange(jump->instruction()->addr());
             if (range != ranges.end()) unknown.insert(range->first);
         } else if (last->kind() == ir::Statement::HALT) {
@@ -1557,7 +1581,7 @@ void IRGenerator::computeReturnRegisters() {
     }
 }
 
-bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock) const {
+bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock, const Predecessors &predecessors) {
     const auto *architecture = image_->platform().architecture();
     const bool a64 = architecture->name() == QLatin1String("aarch64");
     if (!a64 && !architecture->name().startsWith(QLatin1String("arm"))) return false;
@@ -1572,9 +1596,31 @@ bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock) const {
         const auto *reg = access ? architecture->registers()->getRegister(access->memoryLocation()) : nullptr;
         return reg ? reg->lowercaseName() : QString();
     };
+    const QStringList linkRegisters({"lr", "r14", "x30"});
+
+    // A function restores the return address together with the stack pointer
+    // when it ends. In between, the register can have any other value.
+    const auto &statements = basicBlock->statements();
+    const ir::Statement *restored = nullptr;
+    bool isReleased = false;
+    foreach (const auto *statement, statements) {
+        const auto *assignment = statement->asAssignment();
+        if (statement->asCall()) restored = nullptr;
+        if (!assignment) continue;
+        const auto name = getName(assignment->left());
+        if (linkRegisters.contains(name)) {
+            const auto *dereference = assignment->right()->asDereference();
+            const auto *address = dereference ? dereference->address() : nullptr;
+            if (address && address->asBinaryOperator()) address = address->asBinaryOperator()->left();
+            restored = address && getName(address) == QLatin1String("sp") ? statement : nullptr;
+            isReleased = false;
+        } else if (name == QLatin1String("sp") && restored) {
+            isReleased = true;
+        }
+    }
+    if (restored && isReleased && !linkRegisters.contains(getName(target.address()))) return true;
 
     // Follow copies of the address back to the load of the pointer.
-    const auto &statements = basicBlock->statements();
     auto position = statements.get_iterator(static_cast<const ir::Statement *>(jump));
     const auto *term = target.address();
     for (int depth = 0; depth < 8; ++depth) {
@@ -1592,6 +1638,27 @@ bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock) const {
                 }
             }
             if (!source) {
+                std::vector<const ir::Term *> direct, results;
+                std::vector<ir::MemoryLocation> arguments;
+                if (!a64 && findDefinitions(access->memoryLocation(), basicBlock, predecessors, direct, results, false, nullptr, &arguments)) {
+                    // Only a value from the link register or the stack can be the return address.
+                    return std::none_of(arguments.begin(), arguments.end(), [&](const ir::MemoryLocation &location) {
+                        const auto *reg = architecture->registers()->getRegister(location);
+                        return reg && linkRegisters.contains(reg->lowercaseName());
+                    }) && std::all_of(results.begin(), results.end(), [&](const ir::Term *result) {
+                        const auto *dereference = result->source()->asDereference();
+                        const auto *address = dereference ? dereference->address() : nullptr;
+                        if (const auto *sum = address ? address->asBinaryOperator() : nullptr) {
+                            // It can be a table of jump targets.
+                            ir::dflow::Dataflow dataflow;
+                            executeUntil(result->statement(), dataflow);
+                            if (!dataflow.getValue(sum->right())->abstractValue().isConcrete() &&
+                                dataflow.getValue(sum->left())->abstractValue().isConcrete()) return false;
+                            address = sum->left();
+                        }
+                        return address && address->asMemoryLocationAccess() && !QStringList({"sp", "pc"}).contains(getName(address));
+                    });
+                }
                 return std::none_of(returnRegisters_.begin(), returnRegisters_.end(),
                     [&](const ir::MemoryLocation &reg) { return reg.overlaps(access->memoryLocation()); });
             }
@@ -1602,8 +1669,16 @@ bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock) const {
                 // A constant index in the table of virtual functions can be in a register.
                 ir::dflow::Dataflow dataflow;
                 executeUntil(jump, dataflow);
-                if (sum->operatorKind() != ir::BinaryOperator::ADD ||
-                    !dataflow.getValue(sum->right())->abstractValue().isConcrete()) return false;
+                if (sum->operatorKind() != ir::BinaryOperator::ADD) return false;
+                if (!dataflow.getValue(sum->right())->abstractValue().isConcrete()) {
+                    // The program does not load the address of a table of jump
+                    // targets from memory, only that of a table of functions.
+                    if (dataflow.getValue(sum->left())->abstractValue().isConcrete()) return false;
+                    const auto *base = ir::dflow::getFirstCopy(sum->left(), dataflow)->asDereference();
+                    const auto *start = base ? base->address() : nullptr;
+                    if (start && start->asBinaryOperator()) start = start->asBinaryOperator()->left();
+                    return start && !QStringList({"sp", "r11", "x29"}).contains(getName(start));
+                }
                 address = sum->left();
             }
             if (a64 && getName(address) == QLatin1String("sp")) {
@@ -1672,6 +1747,7 @@ bool IRGenerator::isReachable(const ir::BasicBlock *from, const ir::BasicBlock *
 
 void IRGenerator::makeTailCalls() {
     computeReturnRegisters();
+    const auto predecessors = getPredecessors();
 
     std::vector<ByteAddr> entries;
     foreach (auto basicBlock, program_->basicBlocks()) {
@@ -1728,7 +1804,7 @@ void IRGenerator::makeTailCalls() {
             if (auto address = getCallee(jump, jump->thenTarget().basicBlock())) {
                 auto removed = basicBlock->statements().pop_back();
                 addCall(basicBlock, removed->asJump(), *address);
-            } else if (isIndirectTailCall(basicBlock)) {
+            } else if (isIndirectTailCall(basicBlock, predecessors)) {
                 auto removed = basicBlock->statements().pop_back();
                 const auto *address = removed->asJump()->thenTarget().address();
                 std::unique_ptr<ir::Statement> statements[] = {
