@@ -35,14 +35,17 @@
 #include <nc/core/image/Relocation.h>
 #include <nc/core/image/Section.h>
 #include <nc/core/image/Symbol.h>
+#include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/Functions.h>
+#include <nc/core/ir/Jump.h>
 #include <nc/core/ir/Terms.h>
 #include <nc/core/ir/calling/Hooks.h>
 #include <nc/core/ir/calling/Signatures.h>
 #include <nc/core/ir/dflow/Dataflows.h>
 #include <nc/core/ir/dflow/Utils.h>
 #include <nc/core/ir/dflow/Value.h>
+#include <nc/core/ir/misc/PatternRecognition.h>
 #include <nc/core/ir/types/Type.h>
 #include <nc/core/ir/types/Types.h>
 #include <nc/core/ir/vars/Variable.h>
@@ -279,7 +282,7 @@ std::unique_ptr<likec::Expression> CodeGenerator::makeKnownAddress(ConstantValue
         const auto previous = image::Reader(&image()).readInt<uint8_t>(value - 1, 1, ByteOrder::LittleEndian);
         return !previous || *previous == 0;
     };
-    if (!isLinkerTable(image(), value) && (isPointer || startsString())) {
+    if (!isLinkerTable(image(), value) && !jumpTables().count(value) && (isPointer || startsString())) {
         auto isAscii = [](const QString &string) -> bool {
             foreach (QChar c, string) {
                 if (c >= 0x80 || (c < 0x20 && c != '\r' && c != '\n' && c != '\t')) {
@@ -298,6 +301,22 @@ std::unique_ptr<likec::Expression> CodeGenerator::makeKnownAddress(ConstantValue
 #endif
 
     return nullptr;
+}
+
+const std::set<ByteAddr> &CodeGenerator::jumpTables() {
+    if (!jumpTables_) {
+        jumpTables_ = std::set<ByteAddr>();
+        foreach (const auto &functionAndDataflow, dataflows()) {
+            foreach (const auto *basicBlock, functionAndDataflow.first->basicBlocks()) {
+                const auto *jump = basicBlock->getJump();
+                if (!jump || !jump->thenTarget().table() || !jump->thenTarget().address()) continue;
+                if (const auto access = misc::recognizeJumpTableAccess(jump->thenTarget().address(), *functionAndDataflow.second)) {
+                    jumpTables_->insert(access.entry.base());
+                }
+            }
+        }
+    }
+    return *jumpTables_;
 }
 
 const std::set<ByteAddr> &CodeGenerator::dataAddresses() {

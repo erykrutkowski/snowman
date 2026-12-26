@@ -124,12 +124,18 @@ class CodeGenerator: boost::noncopyable {
     boost::unordered_map<const calling::FunctionSignature *, likec::FunctionDeclaration *> signature2declaration_;
 
     std::set<ByteAddr> dataAddresses_; ///< Addresses that the program refers to.
+    boost::optional<std::set<ByteAddr>> jumpTables_; ///< Addresses of jump tables.
     std::map<ByteAddr, likec::VariableDeclaration *> constantTables_; ///< Declarations of tables in read-only memory.
 
     /**
      * \return Addresses that the program refers to.
      */
     const std::set<ByteAddr> &dataAddresses();
+
+    /**
+     * \return Addresses of the jump tables that became switch statements.
+     */
+    const std::set<ByteAddr> &jumpTables();
 
     /**
      * Sets the initial values of the tables.

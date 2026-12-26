@@ -1002,7 +1002,15 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
         if (end - base < entrySize) return result;
         maxValue = std::min<ConstantValue>(*maxValue, (end - base) / entrySize - 1);
     }
+    // On 32-bit ARM, there are no unwind tables with the ends of functions,
+    // but the table follows the jump. It ends at the first of its branches.
+    const ByteAddr start = access.entry.base();
+    const auto *jumpInstruction = path.back()->getJump()->instruction();
+    const bool isInline = guess && image_->functionRanges().empty() && jumpInstruction &&
+                          start >= jumpInstruction->endAddr() && start - jumpInstruction->endAddr() < 4;
+    boost::optional<ByteAddr> firstBranch;
     for (ConstantValue i = 0; i <= *maxValue; ++i) {
+        if (isInline && firstBranch && start + ByteSize(i * entrySize) >= *firstBranch) break;
         auto entry = reader.readInt<ConstantValue>(access.entry.base() + i * entrySize, entrySize, byteOrder);
         if (!entry && guess) break;
         if (!entry) return std::vector<ByteAddr>();
@@ -1012,7 +1020,18 @@ std::vector<ByteAddr> IRGenerator::getRelativeJumpTableEntries(const std::vector
             if (guess) break;
             return std::vector<ByteAddr>();
         }
+        if (isInline && address >= start) {
+            if (address < start + ByteSize((i + 1) * entrySize)) break;
+            if (!firstBranch || address < *firstBranch) firstBranch = address;
+        }
         result.push_back(address);
+    }
+    if (isInline) {
+        // Only the padding can be between the table and the branch.
+        const ByteAddr end = start + ByteSize(result.size() * entrySize);
+        if (!firstBranch || *firstBranch < end || *firstBranch - end >= 4 ||
+            std::set<ByteAddr>(result.begin(), result.end()).size() < 2) result.clear();
+        return result;
     }
     if (guess) result.resize(getJumpTableSize(result, *maxValue + 1, path.back()->getJump(), predecessors));
     return result;
@@ -1034,7 +1053,20 @@ bool IRGenerator::isFunctionEnd(ByteAddr address, const ir::Jump *jump) {
     auto range = ranges.upper_bound(jump->instruction()->addr());
     if (range != ranges.begin() && (--range)->second == address) return true;
     // On 32-bit ARM, there are no unwind tables with the ends of functions.
-    return address > jump->instruction()->addr() && program_->isFunctionEntry(address);
+    if (address <= jump->instruction()->addr()) return false;
+    if (image_->platform().architecture()->name().startsWith(QLatin1String("arm"))) {
+        // Assemblers align the next function with NOP or MOV of a register to itself.
+        image::Reader reader(image_);
+        const auto byteOrder = image_->platform().architecture()->getByteOrder(ir::MemoryDomain::MEMORY);
+        for (int i = 0; i < 8 && !program_->isFunctionEntry(address); ++i) {
+            const auto size = instructions_->get(address)->size();
+            const auto word = reader.readInt<uint32_t>(address, size, byteOrder);
+            if (!word || !(size == 2 ? *word == 0xbf00 || *word == 0x46c0 : *word == 0xe320f000 || *word == 0xe1a00000)) return false;
+            address += size;
+            if (!isInstructionAddress(address)) return false;
+        }
+    }
+    return program_->isFunctionEntry(address);
 }
 
 std::size_t IRGenerator::getJumpTableSize(const std::vector<ByteAddr> &entries, std::size_t maxSize, const ir::Jump *jump,

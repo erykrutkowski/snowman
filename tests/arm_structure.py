@@ -57,10 +57,12 @@ def check_tables(nocode, tools, out):
     bodies = {name: body for name, body in re.findall(r"^\w[^\n]*?\b(\w+)\([^\n]*\) \{\n(.*?)^\}", text, re.M | re.S)}
     cases = {name: set(re.findall(r"\bcase (\d+):", bodies[name])) for name in bodies}
     assert cases["upper_bits"] >= set("1234567") and cases["low_bits"] | cases["copied"] <= set("0123"), cases
-    for name in ("upper_bits", "low_bits", "copied"):
+    assert cases["remainder"] | cases["remainder_bytes"] <= set("01234"), cases
+    for name in ("upper_bits", "low_bits", "copied", "remainder", "remainder_bytes"):
         assert bodies[name].count("switch (") == 1, bodies[name]
         assert all(f"return {number};" in bodies[name] for number in (0, 10, 20, 30, 40)), bodies[name]
-    for name, results in {"reloaded": ("0", "10", "20"), "impossible": ("0x3ffff", "20"), "impossible_next": ("30", "40")}.items():
+    for name, results in {"reloaded": ("0", "10", "20"), "impossible": ("0x3ffff", "20"), "impossible_next": ("30", "40"),
+                          "impossible_padding": ("50", "60")}.items():
         assert bodies[name].count("switch (") == 1 and all(re.search(rf"\b{result};", bodies[name]) for result in results), bodies[name]
     # A jump through a pointer to a function is a call.
     assert re.search(r"\br2_\d+\[(r0_\d+)\]\(\1, r1\);", bodies["dispatch"]), bodies["dispatch"]

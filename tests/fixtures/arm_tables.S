@@ -48,6 +48,40 @@ begin upper_bits
     branches upper
 end upper_bits
 
+/* r0 % 5 needs no check. The first branch shows where the table ends. */
+begin remainder
+    movw r1, #0xcccd
+    movt r1, #0xcccc
+    umull r2, r1, r0, r1
+    lsr r1, r1, #2
+    add r1, r1, r1, lsl #2
+    sub r0, r0, r1
+    add r1, pc, #4
+    ldr r0, [r1, r0, lsl #2]
+    add pc, r1, r0
+    table remainder, .Lremainder1, .Lremainder2, .Lremainder3, .Lremainder4, .Lremainder_default
+    branches remainder
+end remainder
+
+/* The same in Thumb code, with padding after five entries of one byte. */
+    .thumb
+begin remainder_bytes
+    movw r1, #0xcccd
+    movt r1, #0xcccc
+    umull r2, r1, r0, r1
+    lsrs r1, r1, #2
+    add.w r1, r1, r1, lsl #2
+    subs r0, r0, r1
+    tbb [pc, r0]
+.Lremainder_bytes:
+.irp target, .Lremainder_bytes1, .Lremainder_bytes2, .Lremainder_bytes3, .Lremainder_bytes4, .Lremainder_bytes_default
+    .byte (\target - .Lremainder_bytes) / 2
+.endr
+    .p2align 1
+    branches remainder_bytes
+end remainder_bytes
+    .arm
+
 /* The compiler knows that the quotient fits into 16 bits. */
 begin low_bits
     movw r2, #0xffff
@@ -138,6 +172,23 @@ begin impossible_next
     mov r0, #40
     bx lr
 end impossible_next
+
+/* The next function is aligned, so the impossible value leads to a NOP. */
+begin impossible_padding
+    and r0, r0, #2
+    add r1, pc, #4
+    ldr r0, [r1, r0, lsl #2]
+    add pc, r1, r0
+    table impossible_padding, .Lfive, .Lpadding, .Lsix
+.Lfive:
+    mov r0, #50
+    bx lr
+.Lsix:
+    mov r0, #60
+    bx lr
+end impossible_padding
+.Lpadding:
+    nop
 
 /* A call through a table of functions, after the stack frame is released. */
 begin dispatch
