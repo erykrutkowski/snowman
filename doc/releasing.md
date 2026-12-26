@@ -36,7 +36,7 @@ placeholder is already in the ancestry of `master`.
 
 ```bash
 git switch master
-git merge --no-ff recovered -m "Merge the recovery changes for $(cat VERSION)"
+git merge --no-ff recovered -m "Merge the recovery changes for $(git show recovered:VERSION)"
 git diff --exit-code master recovered
 git diff --check recovered-20221208171505..master
 tag=$(cat VERSION)
