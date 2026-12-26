@@ -78,7 +78,7 @@ if(NC_TEST_LLVM_DIR AND Python3_EXECUTABLE)
             # The first seeds are arbitrary, the others found mistakes.
             add_test(NAME arm-random COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/random_programs.py"
                 $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-random"
-                --target=arm,thumb --seeds=3000-3005,3009,3013,3016,3027,3069,3079,3084,3086,3098,3403,3411,3500
+                --target=arm,thumb --seeds=3000-3005,3009,3013,3016,3027,3069,3079,3084,3086,3098,3403,3411,3500,3506
                 $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
             # It starts one thread per processor.
             set_tests_properties(arm-random PROPERTIES PROCESSORS "${processors}")

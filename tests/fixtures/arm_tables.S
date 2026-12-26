@@ -190,6 +190,19 @@ end impossible_padding
 .Lpadding:
     nop
 
+/* LR holds a variable before the stack frame is released. This is no tail call. */
+begin reused_link
+    push {r4, lr}
+    sub sp, sp, #8
+    str r1, [sp, #4]
+    mov r1, #3
+    bl upper_bits
+    ldr lr, [sp, #4]
+    eor r0, r0, lr
+    add sp, sp, #8
+    pop {r4, pc}
+end reused_link
+
 /* A call through a table of functions, after the stack frame is released. */
 begin dispatch
     push {r4, lr}

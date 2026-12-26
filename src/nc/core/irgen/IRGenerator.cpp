@@ -1650,7 +1650,14 @@ bool IRGenerator::isIndirectTailCall(const ir::BasicBlock *basicBlock, const Pre
             isReleased = true;
         }
     }
-    if (restored && isReleased && !linkRegisters.contains(getName(target.address()))) return true;
+    if (restored && isReleased) {
+        // POP {PC} returns, even if LR held another value before.
+        const auto *dereference = target.address()->asDereference();
+        const auto *address = dereference ? dereference->address() : target.address();
+        if (address->asBinaryOperator()) address = address->asBinaryOperator()->left();
+        const auto name = getName(address);
+        if (!linkRegisters.contains(name) && name != QLatin1String("pc") && !(dereference && name == QLatin1String("sp"))) return true;
+    }
 
     // Follow copies of the address back to the load of the pointer.
     auto position = statements.get_iterator(static_cast<const ir::Statement *>(jump));

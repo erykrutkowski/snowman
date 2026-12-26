@@ -69,6 +69,7 @@ def check_tables(nocode, tools, out):
     assert len(re.findall(r"\br0->f0\(", bodies["notify"])) == 2, bodies["notify"]
     assert re.search(r"\br2_\d+\(", bodies["call_member"]), bodies["call_member"]
     assert re.search(r"\breturn r0_\d+ \+ r0;", bodies["old_return"]), bodies["old_return"]
+    assert re.search(r"\breturn (r0_\d+ \^ r1|upper_bits\([^\n]*\) \^ r1);", bodies["reused_link"]), bodies["reused_link"]
     assert "fail(7);" in bodies["checked"] and bodies["checked"].count("return") == 1, bodies["checked"]
 
 
