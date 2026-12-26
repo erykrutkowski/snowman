@@ -75,7 +75,8 @@ instruction assembly and logical-immediate decoding.
   The memory order is not a part of the output. Barriers and hints stay
   visible as assembly.
 * Authenticated calls, returns and loads of pointers. The output shows the
-  operation without the check of the signature.
+  operation without the check of the signature, and no instructions that only
+  add or remove one.
 * Jump tables with entries of 8, 16 or 32 bits, also if the address or the
   index was copied, spilled to the stack or loaded before a loop. Jumps to
   other functions, and calls through the PLT.
@@ -142,7 +143,7 @@ expression `(x >> 8) & 255` became a single UBFX instruction at `-O2`,
 then decompiled to `return x0 >> 8 & 0xff;` with Clang 21 input.
 
 The `arm-semantics` test covers instructions that a C compiler seldom uses.
-It lifts [161 assembly functions](../tests/fixtures/arm64_semantics.S) and
+It lifts [162 assembly functions](../tests/fixtures/arm64_semantics.S) and
 [1,298 vector functions](../tests/fixtures/arm64_vector.S), compiles
 the pseudocode for the host and compares checksums over many inputs with
 [results from QEMU](../tests/fixtures/arm64_semantics.txt). See

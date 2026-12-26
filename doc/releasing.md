@@ -79,9 +79,11 @@ ctest --test-dir "$work/build" --output-on-failure | tee "$work/release.log"
 "$work/build/nocode/nocode" --help
 ```
 
-Review compiler diagnostics. The full development configuration has seventeen
+Review compiler diagnostics. The full development configuration has 22
 suites, including `historical`, `targets`, `architectures`, `arm64-corpus`,
-`android-arm`, `android-imports`, `arm-jni`, `arm-numeric`, `arm-semantics` and `gui`.
+`android-arm`, `android-imports`, `arm-calls`, `arm-jni`, `arm-numeric`,
+`arm-random`, `arm-semantics`, `arm-structure`, `arm64-random` and `gui`.
+`arm-random` needs a compiler with 32-bit libraries (`-m32`).
 Check the listed names as well as the exit code of `ctest` itself.
 A missing tool can silently omit an optional suite. Keep Python assertions
 enabled. Use a separate Debug build for the instrumented CLI.
@@ -94,7 +96,7 @@ env -u LD_PRELOAD ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt
   ctest --test-dir "$work/san" --output-on-failure | tee "$work/san.log"
 ```
 
-The instrumented CLI has sixteen suites. The historical test checks 44
+The instrumented CLI has 21 suites. The historical test checks 44
 usable inputs and one expected rejection. The ARM comparison suites
 recompile controlled examples with UBSan. Confirm all nine entries in
 each of the [Android and JNI matrices](android-arm.md) and all eighteen
@@ -138,7 +140,7 @@ ctest --test-dir "$work/export" --output-on-failure | tee "$work/export.log"
 ```
 
 The source archive has no Git history, so omit only the historical suite
-and expect sixteen suites.
+and expect 21 suites.
 Check that the exported version matches the tag.
 Use a separate distribution directory containing only the two archives
 and `SHA256SUMS`. The verifier compares the source archive with Git,

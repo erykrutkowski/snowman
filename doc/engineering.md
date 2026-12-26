@@ -509,7 +509,7 @@ analyses credited in [AUTHORS.md](../AUTHORS.md).
 * `d18fe2a` removes a signed overflow from the bundled Capstone printer
   by Nguyen Anh Quynh and contributors. The sanitizer build found it.
 
-## After RC4: ARM64 calls, vectors and control flow
+## RC5: ARM calls, vectors and control flow
 
 * `bb49218` prints vector instructions as calls on 64-bit halves. The names
   follow the [Arm C Language Extensions](https://github.com/ARM-software/acle).
@@ -533,3 +533,13 @@ analyses credited in [AUTHORS.md](../AUTHORS.md).
 * `2145bdd` removes conditions with a known result and jumps to jumps. It
   prints `else if`, and keeps a floating-point type for numbers that share a
   structure with pointers.
+* `f5a1218` corrects the sign of register offsets in the bundled Capstone.
+  RC4 printed `ldrh r0, [r1, r2]` as a load from `r1 - r2`. The same applied to
+  LDRSB, LDRSH, LDRD, STRH and STRD.
+* `7702679` and `d4e47f8` bring the work on switches, tail calls and dead code
+  to 32-bit ARM, and `3529840` recognizes more arrays in its stack frames.
+  `1950a50` runs the random programs for ARM and Thumb. They found all four.
+* `7a3a2bf` finds the end of a table that no instruction checks. LLVM's
+  [constant islands](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Target/ARM/ARMConstantIslandPass.cpp)
+  put it between the jump and the first branch. `a2c8510` corrects a mistake
+  in `d4e47f8` that printed some returns as calls.

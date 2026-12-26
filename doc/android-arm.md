@@ -13,7 +13,8 @@ ARMv7. A single ARM32 library can contain both ARM and Thumb code.
 | ARM32 ELF | Local `$a`, `$t` and `$d` mapping symbols, including suffixed names | Switch between A32 and T32 and skip a marked literal pool. |
 | Stripped ARM32 ELF | Remaining function symbols, relocated pointers, the entry point, and direct branches between functions | Bit zero of an address marks Thumb code. B and BL keep the instruction set, and BLX changes it. |
 | Imports | PLT stubs with their relocations, including packed and RELR tables | Call `__android_log_print` by its name instead of a stub. |
-| Jump tables | A bounds check followed by TBB, TBH, a load of PC, or a scaled A64 offset | Print a `switch` with all cases, and do not decode the table as code. |
+| Jump tables | A bounds check of the index, a part of it or a copy, followed by TBB, TBH, a load of PC, or a scaled A64 offset | Print a `switch` with all cases, and do not decode the table as code. |
+| Indirect tail calls | A jump through a register after LR and SP were restored | Print `return callback(x);` instead of a `goto` to an unknown address. |
 | Stripped A32 exports | Function size, straight-line code, PC-relative loads and a return | Skip a fully referenced trailing pool of literal words. |
 | Thumb-2 | Instruction width and the preceding IT block | Keep predicated assignments conditional and allow a wide instruction at address 2 modulo 4. |
 | AArch64 ELF | `$x` and `$d` transitions and the A64 instruction fields | Distinguish integer literal loads from the bytes they read. |
