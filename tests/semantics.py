@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import resource
+import struct
 import subprocess
 import sys
 
@@ -20,6 +21,7 @@ MODES = {
     "arm": ("arm32_semantics.S", ["--target=armv7a-linux-androideabi24", "-marm"], "qemu-arm"),
     "thumb": ("arm32_semantics.S", ["--target=armv7a-linux-androideabi24", "-mthumb"], "qemu-arm"),
     "arm64": ("arm64_semantics.S", ["--target=aarch64-linux-android24"], "qemu-aarch64"),
+    "arm64_vector": ("arm64_vector.S", ["--target=aarch64-linux-android24"], "qemu-aarch64"),
 }
 PRELUDE = """
 #include <bit>
@@ -45,20 +47,31 @@ template<class T> static T __builtin_bitreverse(T value) {
 #define __builtin_bitreverse64 __builtin_bitreverse<uint64_t>
 #endif
 static bool __exclusive_store_failed() { return ++attempts % 3 == 0; }
+#include "neon.h"
 """
 
 
-def names(tools, source, flags):
-    text = subprocess.run([tools / "clang", *flags, "-E", "-P", source], check=True, timeout=60,
-                          stdout=subprocess.PIPE, encoding="utf-8").stdout
-    macros = {m[1]: m[2] for m in re.finditer(r"^\.macro (\w+)[^\n]*\n(.*?)^\.endm", text, re.M | re.S)}
-    text = re.sub(r"^\.macro .*?^\.endm", "", text, flags=re.M | re.S)
+def names(path):
+    """The global functions of an ELF file in the order of their addresses."""
+    data = path.read_bytes()
+    wide = data[4] == 2
+    offset, entry, count = (*struct.unpack_from("<Q", data, 40), *struct.unpack_from("<HH", data, 58)) if wide else \
+                           (*struct.unpack_from("<I", data, 32), *struct.unpack_from("<HH", data, 46))
+    sections = [struct.unpack_from("<IIQQQQIIQQ" if wide else "<IIIIIIIIII", data, offset + i * entry) for i in range(count)]
     result = []
-    for line in text.splitlines():
-        found = re.match(r"(\w+) (\w+)", line)
-        if found and (found[1] == "begin" or "begin \\name" in macros.get(found[1], "")):
-            result.append(found[2])
-    return result
+    for section in sections:
+        if section[1] != 2:
+            continue
+        strings = sections[section[6]][4]
+        for position in range(section[4], section[4] + section[5], section[9]):
+            if wide:
+                name, info, _, _, value, _ = struct.unpack_from("<IBBHQQ", data, position)
+            else:
+                name, value, _, info, _, _ = struct.unpack_from("<IIIBBH", data, position)
+            if info == 0x12:
+                name += strings
+                result.append((value, data[name:data.index(b"\0", name)].decode()))
+    return [name for _, name in sorted(result)]
 
 
 def adapter(name, text, a64):
@@ -91,9 +104,12 @@ def execute(binary, *emulator):
 
 def check(cli, tools, cxx, root, mode, qemu, ubsan, update):
     fixture, flags, emulator = MODES[mode]
-    a64 = mode == "arm64"
+    a64 = mode.startswith("arm64")
     source, golden = FIXTURES / fixture, FIXTURES / f"{mode}_semantics.txt"
-    functions = names(tools, source, flags)
+    host = root / mode / "host"
+    host.mkdir(parents=True, exist_ok=True)
+    command(tools / "clang", *flags, "-c", source, "-o", host / "fixture.o")
+    functions = names(host / "fixture.o")
     defines = ["-DTEST_A64"] if a64 else []
     expected = dict(line.split() for line in golden.read_text(encoding="utf-8").splitlines()) if golden.exists() else {}
     if qemu:
@@ -112,9 +128,6 @@ def check(cli, tools, cxx, root, mode, qemu, ubsan, update):
     assert list(expected) == functions, set(expected) ^ set(functions)
 
     # A stripped object has no mapping symbols, so test it separately.
-    host = root / mode / "host"
-    host.mkdir(parents=True, exist_ok=True)
-    command(tools / "clang", *flags, "-c", source, "-o", host / "fixture.o")
     command(tools / "ld.lld", "-shared", host / "fixture.o", "-o", host / "normal.so")
     command(tools / "ld.lld", "-shared", "--strip-all", host / "fixture.o", "-o", host / "stripped.so")
     failures = []
@@ -137,7 +150,7 @@ def check(cli, tools, cxx, root, mode, qemu, ubsan, update):
         # The processors can load and store words at any address.
         options = ["-fsanitize=undefined", "-fno-sanitize=alignment", "-fno-sanitize-recover=all"] if ubsan else []
         # Registers wrap around. Recovered signed variables do too.
-        command(cxx, "-std=c++20", "-O1", "-w", "-fwrapv", *defines, *options, "-iquote", host,
+        command(cxx, "-std=c++20", "-O1", "-w", "-fwrapv", *defines, *options, "-iquote", host, "-iquote", FIXTURES,
                 FIXTURES / "semantics.cpp", "-o", host / kind)
         actual = execute(host / kind)
         failures += [(kind, name) for name in functions if actual[name] != expected[name]]
@@ -154,7 +167,7 @@ if __name__ == "__main__":
     cli, llvm, cxx, root = sys.argv[1:5]
     qemu = next((a[7:] for a in sys.argv if a.startswith("--qemu=")), None)
     chosen = [a[7:] for a in sys.argv if a.startswith("--mode=")]
-    modes = chosen or [m for m in MODES if m != "arm64" or "aarch64" in run(cli, "--help")]
+    modes = chosen or [m for m in MODES if not m.startswith("arm64") or "aarch64" in run(cli, "--help")]
     with ThreadPoolExecutor(len(modes)) as pool:
         jobs = [pool.submit(check, cli, Path(llvm), cxx, Path(root).resolve(), mode, qemu,
                             "--ubsan" in sys.argv, "--update" in sys.argv) for mode in modes]

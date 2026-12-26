@@ -59,7 +59,8 @@ public:
         UNARY_OPERATOR,         ///< Unary operator.
         VARIABLE_IDENTIFIER,    ///< Identifier of a variable.
         UNDECLARED_IDENTIFIER,  ///< An identifier never declared.
-        FLOATING_CONSTANT       ///< Floating-point constant.
+        FLOATING_CONSTANT,      ///< Floating-point constant.
+        INITIALIZER_LIST        ///< Initial values of an array.
     };
 
     /**

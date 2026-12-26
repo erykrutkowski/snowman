@@ -43,6 +43,7 @@ namespace ir {
 
 class Constant;
 class Intrinsic;
+class Helper;
 class BinaryOperator;
 class Dereference;
 class MemoryLocationAccess;
@@ -67,6 +68,7 @@ public:
         DEREFERENCE, ///< Dereference.
         UNARY_OPERATOR, ///< Unary operator.
         BINARY_OPERATOR, ///< Binary operator.
+        HELPER, ///< Value computed by a named function without side effects.
     };
 
     /**
@@ -81,6 +83,7 @@ public:
 
 private:
     const Statement *statement_; ///< Statement that this term belongs to.
+    AccessType accessType_; ///< How the statement uses this term.
     SmallBitSize size_; ///< Size of this term's value in bits.
     std::uint64_t serial_; ///< Position in the order of creation.
 
@@ -92,7 +95,7 @@ public:
      * \param[in] size Size of this term's value in bits.
      */
     Term(int kind, SmallBitSize size):
-        kind_(kind), statement_(nullptr), size_(size), serial_(nextSerial())
+        kind_(kind), statement_(nullptr), accessType_(READ), size_(size), serial_(nextSerial())
     {
         assert(size != 0);
     }
@@ -126,7 +129,17 @@ public:
     /**
      * \return Term's access type.
      */
-    AccessType accessType() const;
+    AccessType accessType() const {
+        assert(statement() && "Each term must belong to a statement.");
+        return accessType_;
+    }
+
+    /**
+     * Sets the access type. Only the constructors of statements call this.
+     *
+     * \param[in] accessType Access type of the term, but not of its children.
+     */
+    void setAccessType(AccessType accessType) { accessType_ = accessType; }
 
     /**
      * \return True if term is used for reading, false otherwise.
@@ -179,6 +192,11 @@ public:
     inline const UnaryOperator *asUnaryOperator() const;
     inline const BinaryOperator *asBinaryOperator() const;
 
+    /**
+     * \return Pointer to this term cast to Helper. Can be nullptr.
+     */
+    inline const Helper *asHelper() const;
+
 protected:
     /**
      * \return Valid pointer to the clone of this term.
@@ -224,5 +242,6 @@ NC_REGISTER_TERM_CLASS(nc::core::ir::MemoryLocationAccess, nc::core::ir::Term::M
 NC_REGISTER_TERM_CLASS(nc::core::ir::Dereference,          nc::core::ir::Term::DEREFERENCE)
 NC_REGISTER_TERM_CLASS(nc::core::ir::UnaryOperator,        nc::core::ir::Term::UNARY_OPERATOR)
 NC_REGISTER_TERM_CLASS(nc::core::ir::BinaryOperator,       nc::core::ir::Term::BINARY_OPERATOR)
+NC_REGISTER_TERM_CLASS(nc::core::ir::Helper,               nc::core::ir::Term::HELPER)
 
 /* vim:set et sts=4 sw=4: */

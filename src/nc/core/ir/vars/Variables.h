@@ -25,7 +25,9 @@
 
 #include <nc/config.h>
 
+#include <map>
 #include <memory> /* unique_ptr */
+#include <utility>
 
 #include <boost/unordered_map.hpp>
 
@@ -37,6 +39,7 @@ namespace nc {
 namespace core {
 namespace ir {
 
+class Function;
 class Term;
 
 namespace vars {
@@ -50,6 +53,9 @@ class Variables {
 
     /** Mapping of terms to variables. */
     boost::unordered_map<const Term *, Variable *> term2variable_;
+
+    /** Arrays and structures in the stack frames of functions, by their offsets. */
+    std::map<std::pair<const Function *, ByteSize>, const Variable *> frameObjects_;
 
 public:
     /**
@@ -65,6 +71,25 @@ public:
      * \param variable Valid pointer to the information about the variable.
      */
     void addVariable(std::unique_ptr<Variable> variable);
+
+    /**
+     * Adds information about an array or a structure in the stack frame of a function.
+     *
+     * \param function Valid pointer to the function.
+     * \param offset   Offset of the object in the stack frame.
+     * \param variable Valid pointer to the information about the variable.
+     */
+    void addFrameObject(const Function *function, ByteSize offset, std::unique_ptr<Variable> variable);
+
+    /**
+     * \param function Valid pointer to a function.
+     * \param offset   Offset of the object in the stack frame.
+     *
+     * \return Pointer to the variable. Can be nullptr.
+     */
+    const Variable *getFrameObject(const Function *function, ByteSize offset) const {
+        return nc::find(frameObjects_, std::make_pair(function, offset));
+    }
 
     /**
      * \param term Valid pointer to a term.

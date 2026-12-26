@@ -155,6 +155,13 @@ ByteAddr Image::skipStub(ByteAddr address) const {
     return stub != stubs_.end() && stub->second.target ? *stub->second.target : address;
 }
 
+const Image::ExceptionHandler *Image::getExceptionHandler(ByteAddr address) const {
+    auto next = exceptionHandlers_.upper_bound(address);
+    if (next == exceptionHandlers_.begin()) return nullptr;
+    const auto &handler = std::prev(next)->second;
+    return address < handler.end ? &handler : nullptr;
+}
+
 void Image::setDemangler(std::unique_ptr<mangling::Demangler> demangler) {
     assert(demangler != nullptr);
 

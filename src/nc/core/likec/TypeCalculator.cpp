@@ -8,6 +8,7 @@
 #include "FunctionDeclaration.h"
 #include "FunctionIdentifier.h"
 #include "FunctionPointerType.h"
+#include "InitializerList.h"
 #include "IntegerConstant.h"
 #include "FloatingConstant.h"
 #include "LabelIdentifier.h"
@@ -50,6 +51,8 @@ const Type *TypeCalculator::getType(const Expression *node) {
             return getType(node->as<VariableIdentifier>());
         case Expression::UNDECLARED_IDENTIFIER:
             return getType(node->as<UndeclaredIdentifier>());
+        case Expression::INITIALIZER_LIST:
+            return node->as<InitializerList>()->type();
     }
     unreachable();
 }

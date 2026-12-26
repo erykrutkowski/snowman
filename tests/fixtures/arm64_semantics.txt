@@ -140,6 +140,7 @@ exclusive_byte 9cb8032758e29215
 exclusive_pair 28b4475b03d24c2f
 exclusive_compare c7e632d01a7fe089
 hints 7291c75fbab8641d
+strip_signature 85cc531dbab8641d
 fadd_d b2b451698782e105
 fmsub_d e08e5a9ac5c93576
 fnmul_d f1ab32395c066be9
@@ -153,5 +154,9 @@ lower_word 1ae688700301d4c5
 pass_pair 7291c75fbab8641d
 upper_of_passed bc7a13ab583b3c9d
 outlined a8187f10754f508d
+outlined_select 4638d99a81af90d2
+outlined_flags 6cb2fcec45eca6d0
 simple_leaf 5b62a10974750435
 surviving a337009fd0af48ad
+saved_flags d5a232348521d535
+flags_from_integer 70007aae93bc11c5

@@ -50,8 +50,9 @@ instruction assembly and logical-immediate decoding.
   flag-setting forms update NZCV. The result is calculated before any
   flag or overlapping destination is overwritten.
 * The disassembler names BTI variants, PACIASP, PACIBSP, AUTIASP and
-  AUTIBSP even when the bundled decoder reports a HINT. They remain
-  visible as assembly. See [JNI entry handling](android-arm.md#jnienv-table-calls).
+  AUTIBSP even when the bundled decoder reports a HINT. The C++ output
+  leaves them out, since they do not change the result. MRS and MSR of the
+  condition flags are supported.
 * Scalar single and double precision, including fused multiply-add,
   comparisons (including FCCMP and FCCMPE), selects, bit transfers,
   explicit rounding, conversions to and from integers, indexed loads,
@@ -61,29 +62,48 @@ instruction assembly and logical-immediate decoding.
   forms read the previous destination. Right shifts by 64 produce zero
   or a sign mask without a C++ shift by the register width.
   See [the numeric examples and test matrix](arm-numerics.md).
-* Vector registers as two halves of 64 bits. Loads and stores of Q registers,
-  LD1 and ST1 of whole registers, MOVI, DUP, INS, UMOV and bitwise operations
-  become plain C++. Compilers use them to copy and clear memory.
+* Vector registers as two halves of 64 bits. Copies, constants, moves of
+  elements and bitwise operations become plain C++. Arithmetic on lanes
+  becomes one call for each half, with the names from the
+  [Arm C Language Extensions](https://github.com/ARM-software/acle), such as
+  `vadd_u8(a, b)`. The operands are plain integers of 64 bits. LD2 to LD4 and
+  ST2 to ST4 use `__deinterleave` and `__interleave` functions.
+* Operations without a C++ operator use names from the standard library or
+  the compiler, such as `std::rotr`, `std::fma` and `__builtin_bswap32`.
 * Exclusive, ordered and atomic accesses, such as LDXR, STXR, LDAR, STLR,
   LDADD, SWP and CAS. A failing store shows as `__exclusive_store_failed()`.
   The memory order is not a part of the output. Barriers and hints stay
   visible as assembly.
 * Authenticated calls, returns and loads of pointers. The output shows the
-  operation without the check of the signature.
-* Jump tables with entries of 8, 16 or 32 bits, jumps to other functions,
-  and calls through the PLT. Results of up to 128 bits in X0 and X1.
+  operation without the check of the signature, and no instructions that only
+  add or remove one.
+* Jump tables with entries of 8, 16 or 32 bits, also if the address or the
+  index was copied, spilled to the stack or loaded before a loop. Jumps to
+  other functions, and calls through the PLT.
+* Results of 32, 64 and 128 bits in X0 and X1. A register that only holds a
+  leftover, a loop constant or a saved value is not a result. Unused parameters
+  are kept if a later argument proves them.
+* Variable arguments. A constant format string gives their number and types.
+  Common functions of the C library have
+  [known prototypes](../src/nc/core/ir/calling/LibraryFunctions.cpp).
+* Structures, arrays and buffers on the stack, including those whose address
+  is passed to a function or stored in memory.
+* Exception handlers, and function boundaries from the unwinding tables in
+  `.eh_frame`. Stripped files keep these tables.
 * Code that LLVM moved out of several functions at `-Oz`. See the
   [machine outliner](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/CodeGen/MachineOutliner.cpp).
   Snowman recognizes it by its name, or in a stripped file by its use of
   registers that no function receives, and copies it back to its callers.
+  The code can contain branches.
 * Unmodeled instructions retain their assembly text. Their destination gets
   an unknown value. An undecodable
   aligned word is displayed as `.inst` with its raw value. A short
   trailing fragment is skipped.
 
-This is a partial backend. It does not reconstruct NEON arithmetic on lanes, SVE,
-all floating-point operations, exception handling,
-complex aggregate arguments or all address modes.
+This is a partial backend. It does not reconstruct `try` and `catch` blocks,
+SVE, FP16, all floating-point operations, complex aggregate arguments or all
+address modes. Handlers appear as code that reads `__exception_object()`.
+Vector results stay in pairs of integers instead of vector types.
 Big-endian and ILP32 AArch64 ELF files are rejected. The loader does not
 provide full platform relocation or dynamic linking semantics. Inline
 assembly can affect registers and memory in ways the analysis cannot
@@ -98,7 +118,7 @@ and LLD. Leave out `NC_TEST_LLVM_DIR` to run the hand-encoded tests alone.
 cmake -S src -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DNC_QT5=ON -DNC_ENABLE_ARM64=ON -DNC_TEST_LLVM_DIR=/path/to/llvm/bin
 cmake --build build-arm64 --parallel 4
-ctest --test-dir build-arm64 --output-on-failure -R 'arm64|targets|android-arm|arm-jni|arm-numeric'
+ctest --test-dir build-arm64 --output-on-failure -R 'arm|targets'
 build-arm64/nocode/nocode --print-instructions build-arm64/tests/arm64/O2/arm64.elf
 build-arm64/nocode/nocode build-arm64/tests/arm64/O2/arm64.elf
 ```
@@ -123,10 +143,26 @@ expression `(x >> 8) & 255` became a single UBFX instruction at `-O2`,
 then decompiled to `return x0 >> 8 & 0xff;` with Clang 21 input.
 
 The `arm-semantics` test covers instructions that a C compiler seldom uses.
-It lifts [157 assembly functions](../tests/fixtures/arm64_semantics.S), compiles
+It lifts [162 assembly functions](../tests/fixtures/arm64_semantics.S) and
+[1,298 vector functions](../tests/fixtures/arm64_vector.S), compiles
 the pseudocode for the host and compares checksums over many inputs with
 [results from QEMU](../tests/fixtures/arm64_semantics.txt). See
 [how to update them](tests.asciidoc).
+
+`arm64-corpus` also compares [control flow](../tests/fixtures/arm64_flow.c) at
+five optimization levels and [jump tables](../tests/fixtures/arm64_tables.S).
+`arm64-random` and `arm64-random-numbers` generate C programs with loops,
+switches, calls and memory accesses. They compile them at six levels and
+compare the recompiled pseudocode with the original:
+
+```sh
+python3 tests/random_programs.py build-arm64/nocode/nocode /path/to/llvm/bin g++ build-arm64/random --seeds=0-99
+python3 tests/random_programs.py build-arm64/nocode/nocode /path/to/llvm/bin g++ build-arm64/numbers --seeds=0-99 --numbers
+```
+
+`arm-calls` checks the prototypes of functions and the arguments of calls.
+`arm-structure` limits the `goto` statements that are left in conditions,
+loops and switches.
 
 The tests check returned values on a finite sample. They cannot verify
 all control flow, volatile side effects or ABI details. No AArch64

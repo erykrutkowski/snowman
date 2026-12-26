@@ -25,6 +25,10 @@
 
 #include <nc/config.h>
 
+#include <memory>
+#include <string>
+#include <vector>
+
 #include <nc/common/SizedValue.h>
 
 #include "Term.h"
@@ -38,14 +42,23 @@ namespace ir {
  */
 class Constant: public Term {
     ConstantValue value_; ///< Value of the constant.
+    bool address_; ///< Whether the instruction computes an address.
 
 public:
     /**
      * Class constructor.
      *
-     * \param[in] value Value of the constant.
+     * \param[in] value   Value of the constant.
+     * \param[in] address Whether the constant is an address for sure, e.g.
+     *                    because it is relative to the program counter.
      */
-    Constant(const SizedValue &value): Term(INT_CONST, value.size()), value_(value.value()) {}
+    Constant(const SizedValue &value, bool address = false):
+        Term(INT_CONST, value.size()), value_(value.value()), address_(address) {}
+
+    /**
+     * \return True if the constant is an address for sure.
+     */
+    bool isAddress() const { return address_; }
 
     /**
      * \return Value of the constant.
@@ -83,6 +96,9 @@ public:
         RETURN_ADDRESS,     ///< Return address (e.g. saved by a call instruction).
         ARM_THREAD_ID,      ///< Read TPIDRURO (32 bits) or TPIDR_EL0 (64 bits).
         ARM_EXCLUSIVE_FAILED, ///< One if a store-exclusive lost its reservation, else zero.
+        EXCEPTION_OBJECT,   ///< Pointer to the exception that a handler gets.
+        CLEARED_BITS,       ///< Zero in the rest of a register after a write to its lower part.
+        EXCEPTION_SELECTOR, ///< Number of the matching type that a handler gets, zero for a cleanup.
     };
 
     /**
@@ -312,6 +328,11 @@ public:
     BinaryOperator(int operatorKind, std::unique_ptr<Term> left, std::unique_ptr<Term> right, SmallBitSize size);
 
     /**
+     * \return True if the operands are floating-point numbers.
+     */
+    bool isFloat() const { return operatorKind_ >= FLOAT_ADD && operatorKind_ <= FLOAT_UNORDERED; }
+
+    /**
      * \return Kind of the operator.
      */
     int operatorKind() const { return operatorKind_; }
@@ -343,6 +364,56 @@ protected:
     void doCallOnChildren(const std::function<void(Term *)> &fun) override;
 };
 
+/**
+ * Value computed from the operands by a named function without side effects.
+ * Vector instructions and other operations that have no C++ operator use it.
+ */
+class Helper: public Term {
+public:
+    /** Representation of the operands and the result. */
+    enum Representation {
+        BITS, ///< Integers or raw bits.
+        FLOATS, ///< Floating-point numbers.
+    };
+
+private:
+    std::string name_; ///< Name of the function.
+    Representation representation_; ///< Representation of the operands and the result.
+    std::vector<std::unique_ptr<Term>> operands_; ///< Arguments of the function. Constants are immediate values.
+
+public:
+    /**
+     * Constructor.
+     *
+     * \param[in] name             Name of the function.
+     * \param[in] operands         Valid pointers to the arguments.
+     * \param[in] size             Size of the result in bits.
+     * \param[in] representation   Representation of the operands and the result.
+     */
+    Helper(std::string name, std::vector<std::unique_ptr<Term>> operands, SmallBitSize size, Representation representation = BITS);
+
+    /**
+     * \return Name of the function.
+     */
+    const std::string &name() const { return name_; }
+
+    /**
+     * \return Representation of the operands and the result.
+     */
+    Representation representation() const { return representation_; }
+
+    /**
+     * \return Arguments of the function.
+     */
+    const std::vector<std::unique_ptr<Term>> &operands() const { return operands_; }
+
+    void print(QTextStream &out) const override;
+
+protected:
+    std::unique_ptr<Term> doClone() const override;
+    void doCallOnChildren(const std::function<void(Term *)> &fun) override;
+};
+
 /*
  * Term implementation follows.
  */
@@ -353,6 +424,7 @@ const MemoryLocationAccess *Term::asMemoryLocationAccess() const { return as<Mem
 const Dereference *Term::asDereference() const { return as<Dereference>(); }
 const UnaryOperator *Term::asUnaryOperator() const { return as<UnaryOperator>(); }
 const BinaryOperator *Term::asBinaryOperator() const { return as<BinaryOperator>(); }
+const Helper *Term::asHelper() const { return as<Helper>(); }
 
 }}} // namespace nc::core::ir
 

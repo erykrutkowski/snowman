@@ -142,11 +142,15 @@ set(SOURCES
     core/ir/calling/EntryHook.h
     core/ir/calling/EntryValues.cpp
     core/ir/calling/EntryValues.h
+    core/ir/calling/FormatStrings.cpp
+    core/ir/calling/FormatStrings.h
     core/ir/calling/FunctionSignature.h
     core/ir/calling/Hooks.cpp
     core/ir/calling/Hooks.h
     core/ir/calling/JniCalls.cpp
     core/ir/calling/JniCalls.h
+    core/ir/calling/LibraryFunctions.cpp
+    core/ir/calling/LibraryFunctions.h
     core/ir/calling/Patch.cpp
     core/ir/calling/Patch.h
     core/ir/calling/ReturnHook.cpp
@@ -253,6 +257,7 @@ set(SOURCES
     core/likec/If.cpp
     core/likec/If.h
     core/likec/InlineAssembly.h
+    core/likec/InitializerList.h
     core/likec/IntegerConstant.cpp
     core/likec/IntegerConstant.h
     core/likec/LabelDeclaration.h
@@ -301,6 +306,8 @@ set(SOURCES
     core/mangling/Demangler.h
     input/elf/ElfParser.cpp
     input/elf/ElfParser.h
+    input/elf/ExceptionTables.cpp
+    input/elf/ExceptionTables.h
     input/elf/elf32.h
     input/elf/elf64.h
     input/elf/elf_common.h
@@ -347,7 +354,9 @@ if(NC_ENABLE_ARM64)
     target_compile_definitions(nc PRIVATE NC_ENABLE_ARM64)
     target_sources(nc PRIVATE
         arch/arm64/Arm64Architecture.cpp
-        arch/arm64/Arm64InstructionAnalyzer.cpp)
+        arch/arm64/Arm64InstructionAnalyzer.cpp
+        arch/arm64/Arm64VectorDecoder.cpp
+        arch/arm64/Arm64VectorDecoder.h)
 endif()
 if(NC_ENABLE_MIPS)
     target_compile_definitions(nc PRIVATE NC_ENABLE_MIPS)

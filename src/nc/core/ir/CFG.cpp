@@ -24,11 +24,11 @@
 
 #include "CFG.h"
 
+#include <algorithm>
+
 #include <QTextStream>
 
-#ifndef NDEBUG
 #include <boost/unordered_set.hpp>
-#endif
 
 #include <nc/common/Foreach.h>
 
@@ -40,13 +40,21 @@ namespace nc {
 namespace core {
 namespace ir {
 
-CFG::CFG(const BasicBlocks &basicBlocks):
+CFG::CFG(const BasicBlocks &basicBlocks, Edges edges):
     basicBlocks_(basicBlocks)
 {
     foreach (const BasicBlock *basicBlock, basicBlocks) {
         if (const Jump *jump = basicBlock->getJump()) {
             addConnections(basicBlock, jump->thenTarget());
             addConnections(basicBlock, jump->elseTarget());
+        }
+        if (edges == JUMPS_AND_HANDLERS) {
+            foreach (const auto *statement, basicBlock->statements()) {
+                const auto *call = statement->asCall();
+                if (call && call->handler()) {
+                    addConnection(basicBlock, call->handler());
+                }
+            }
         }
     }
 
@@ -86,8 +94,39 @@ void CFG::addConnection(const BasicBlock *predecessor, const BasicBlock *success
     assert(predecessor != nullptr);
     assert(successor != nullptr);
 
-    successors_[predecessor].push_back(successor);
+    // Many entries of a jump table can have the same target.
+    auto &successors = successors_[predecessor];
+    if (nc::contains(successors, successor)) return;
+
+    successors.push_back(successor);
     predecessors_[successor].push_back(predecessor);
+}
+
+std::vector<const BasicBlock *> CFG::getReversePostorder() const {
+    std::vector<const BasicBlock *> result;
+    result.reserve(basicBlocks_.size());
+
+    boost::unordered_set<const BasicBlock *> visited;
+    std::vector<std::pair<const BasicBlock *, std::size_t>> stack; // With the number of the next successor.
+
+    foreach (const BasicBlock *root, basicBlocks_) {
+        if (!visited.insert(root).second) continue;
+        stack.push_back(std::make_pair(root, 0));
+        while (!stack.empty()) {
+            const auto *basicBlock = stack.back().first;
+            const auto &successors = getSuccessors(basicBlock);
+            if (stack.back().second == successors.size()) {
+                result.push_back(basicBlock);
+                stack.pop_back();
+            } else {
+                const auto *successor = successors[stack.back().second++];
+                if (visited.insert(successor).second) stack.push_back(std::make_pair(successor, 0));
+            }
+        }
+    }
+
+    std::reverse(result.begin(), result.end());
+    return result;
 }
 
 void CFG::print(QTextStream &out) const {

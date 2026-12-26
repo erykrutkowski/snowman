@@ -18,6 +18,8 @@ public:
     ByteOrder getByteOrder(core::ir::Domain) const override { return ByteOrder::LittleEndian; }
     std::unique_ptr<core::arch::Disassembler> createDisassembler() const override;
     std::unique_ptr<core::irgen::InstructionAnalyzer> createInstructionAnalyzer() const override;
+    RegisterClass getRegisterClass(const core::ir::MemoryLocation &memoryLocation) const override;
+    bool isPreservedRegister(const core::ir::MemoryLocation &memoryLocation) const override;
 };
 
 class Instruction final: public core::arch::CapstoneInstruction<CS_ARCH_ARM64, 4> {
@@ -30,11 +32,17 @@ public:
     // The bundled Capstone predates FEAT_CSSC. Match only CTZ W/X.
     bool isCtz() const { return (encoding() & 0x7ffffc00) == 0x5ac01800; }
     const char *entryMarker() const;
+    // AUTIASP, AUTIBSP and XPACLRI.
+    bool isAuthentication() const {
+        return encoding() == 0xd50323bf || encoding() == 0xd50323ff || encoding() == 0xd50320ff;
+    }
     // Branches with pointer authentication, atomic memory operations and
     // LDAPR also came later. NDK libraries select them at run time.
     bool isAuthenticatedBranch() const;
     bool isAtomic() const;
-    bool decoded() const { return decoded_ || isCtz() || isAuthenticatedBranch() || isAtomic(); }
+    // Dot products and rounding multiply-accumulate.
+    bool isVectorExtension() const;
+    bool decoded() const { return decoded_ || isCtz() || isAuthenticatedBranch() || isAtomic() || isVectorExtension(); }
     bool isUnknown() const override;
     uint32_t encoding() const;
     void print(QTextStream &out) const override;

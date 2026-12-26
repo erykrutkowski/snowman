@@ -107,7 +107,7 @@ registers do not always reveal the source declaration or parameter order.
   bits across transfers and recovers wrapping sums, differences, shifts,
   shift-and-adds and byte masks. For example, `ushr d0, d1, #64` clears
   the result, while `sshr d0, d1, #64` replicates the sign bit. The
-  separate packed vector encodings remain explicit assembly.
+  [packed encodings](arm64.md#what-is-modeled) become calls on both halves.
 * **Extension and sign bits.** A32 and T32 rotate a full word before
   extending a byte or halfword. UXTAB, UXTAH, SXTAB and SXTAH add the
   result to the original 32-bit accumulator. The generated unsigned
@@ -181,7 +181,7 @@ is executed.
 
 ## Remaining limits
 
-Packed NEON, SVE, FP16, complex aggregates, variadic hard-float arguments,
+Packed ARM32 NEON, SVE, FP16, complex aggregates, variadic hard-float arguments,
 full vector-lane aliasing, arbitrary FP control state and exception flags
 remain outside these checks. ARM32 double transfers through arbitrary or
 big-endian core pairs need additional modeling. Optimized bit manipulations

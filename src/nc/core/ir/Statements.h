@@ -40,18 +40,17 @@ namespace ir {
 class InlineAssembly: public Statement {
 public:
     /**
-     * Entry markers preserve incoming arguments, but may affect other state.
      * Barriers and hints write neither registers nor ordinary memory.
      * A computation has an unknown result, but the assignments after it
      * mark every register that it changes.
      */
-    enum class Role { Opaque, EntryMarker, Barrier, Computation };
+    enum class Role { Opaque, Barrier, Computation };
     explicit InlineAssembly(Role role = Role::Opaque): Statement(INLINE_ASSEMBLY), role_(role) {}
 
     Role role() const { return role_; }
 
     /** Whether all other registers keep their values. */
-    bool preservesRegisters() const { return role_ == Role::Barrier || role_ == Role::Computation; }
+    bool preservesRegisters() const { return role_ != Role::Opaque; }
 
     void print(QTextStream &out) const override;
 
@@ -139,6 +138,7 @@ protected:
  */
 class Call: public Statement {
     std::unique_ptr<Term> target_; ///< Call target (function address).
+    BasicBlock *handler_; ///< Basic block that gets control if the callee throws an exception.
 
 public:
     /**
@@ -161,6 +161,19 @@ public:
      * \param[in] target    New call target (function address).
      */
     void setTarget(std::unique_ptr<Term> target);
+
+    /**
+     * \return Pointer to the basic block that gets control if the callee
+     *         throws an exception. Can be nullptr.
+     */
+    BasicBlock *handler() const { return handler_; }
+
+    /**
+     * Sets the exception handler.
+     *
+     * \param handler Pointer to a basic block. Can be nullptr.
+     */
+    void setHandler(BasicBlock *handler) { handler_ = handler; }
 
     void print(QTextStream &out) const override;
 

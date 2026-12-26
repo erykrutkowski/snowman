@@ -506,6 +506,89 @@ frame vld1_all, "vld1.32 {d16[], d17[]}, [r1]!", "vst1.32 {d16, d17}, [r12]"
 frame vld1_all8, "vld1.8 {d16[]}, [r1]", "vst1.32 {d16}, [r12]"
 frame vld1_all16, "vld1.16 {d16[], d17[]}, [r1]", "vst1.32 {d16, d17}, [r12]"
 
+/* Every addressing form of loads and stores. R12 points to the middle of the
+ * frame, and R2 is an offset of up to three words that can be subtracted. */
+.macro memory name, insn:vararg
+begin \name
+    sub sp, sp, #40
+    stm sp, {r0-r3}
+    str r1, [sp, #32]
+    eor r3, r3, r0, ror #7
+    add r12, sp, #16
+    stm r12, {r0-r3}
+    and r2, r2, #12
+    mov r3, r12
+    \insn
+    eor r0, r0, r1, ror #3
+    ldr r1, [sp, #8]
+    eor r0, r0, r1, ror #6
+    ldr r1, [sp, #12]
+    eor r0, r0, r1, ror #9
+    ldr r1, [sp, #16]
+    eor r0, r0, r1, ror #12
+    ldr r1, [sp, #20]
+    eor r0, r0, r1, ror #15
+    ldr r1, [sp, #24]
+    eor r0, r0, r1, ror #18
+    sub r12, r12, r3
+    add r0, r0, r12, lsl #8
+    add sp, sp, #40
+end \name
+.endm
+
+.macro steps first, second, third
+    \first
+    \second
+    \third
+.endm
+
+.macro forms op, registers:vararg
+memory \op\()_imm, \op \registers, [r12, #8]
+memory \op\()_imm_sub, \op \registers, [r12, #-8]
+memory \op\()_imm_pre, \op \registers, [r12, #4]!
+memory \op\()_imm_pre_sub, \op \registers, [r12, #-4]!
+memory \op\()_imm_post, \op \registers, [r12], #4
+memory \op\()_imm_post_sub, \op \registers, [r12], #-4
+.endm
+.irp op, ldr, ldrb, ldrh, ldrsb, ldrsh, str, strb, strh
+forms \op, r0
+memory \op\()_reg, \op r0, [r12, r2]
+.endr
+forms ldrd, r0, r1
+forms strd, r0, r1
+
+#ifdef __thumb__
+.irp op, ldr, ldrb, ldrh, ldrsb, ldrsh, str, strb, strh
+memory \op\()_reg_shift, steps "lsr r2, r2, #1", "\op r0, [r12, r2, lsl #1]"
+.endr
+#else
+.macro register_forms op, registers:vararg
+memory \op\()_reg_sub, \op \registers, [r12, -r2]
+memory \op\()_reg_pre, \op \registers, [r12, r2]!
+memory \op\()_reg_pre_sub, \op \registers, [r12, -r2]!
+memory \op\()_reg_post, \op \registers, [r12], r2
+memory \op\()_reg_post_sub, \op \registers, [r12], -r2
+.endm
+.irp op, ldr, ldrb, ldrh, ldrsb, ldrsh, str, strb, strh
+register_forms \op, r0
+.endr
+memory ldrd_reg, ldrd r0, r1, [r12, r2]
+memory strd_reg, strd r0, r1, [r12, r2]
+register_forms ldrd, r0, r1
+register_forms strd, r0, r1
+.irp op, ldr, ldrb, str, strb
+memory \op\()_shift, \op r0, [r12, r2, lsr #1]
+memory \op\()_shift_sub, \op r0, [r12, -r2, lsr #1]
+memory \op\()_shift_pre_sub, \op r0, [r12, -r2, lsr #1]!
+memory \op\()_shift_post, \op r0, [r12], r2, asr #1
+memory \op\()_shift_post_sub, \op r0, [r12], -r2, lsl #1
+.endr
+#endif
+.irp op, vldr, vstr
+memory \op\()_sub, steps "vmov d16, r0, r1", "\op d16, [r12, #-8]", "vmov r0, r1, d16"
+memory \op\()_word, steps "vmov s0, r0", "\op s0, [r12, #-4]", "vmov r0, s0"
+.endr
+
 /* Results of 64 bits use R0 and R1. The run-time library returns a quotient
  * in R0 and R1, and a remainder in R2 and R3. */
 begin split_pair

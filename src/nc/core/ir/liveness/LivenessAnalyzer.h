@@ -29,7 +29,10 @@
 
 #include <nc/common/LogToken.h>
 
+#include <memory>
 #include <vector>
+
+#include <nc/core/ir/dflow/Uses.h>
 
 namespace nc {
 namespace core {
@@ -40,6 +43,7 @@ namespace arch {
 
 namespace ir {
 
+class BasicBlock;
 class Function;
 class Jump;
 class Statement;
@@ -85,6 +89,7 @@ class LivenessAnalyzer {
     const calling::Signatures *signatures_;
     const LogToken &log_;
     std::vector<const Jump *> invisibleJumps_;
+    std::unique_ptr<dflow::Uses> uses_; ///< Uses of all definitions. Computed when necessary.
 
 public:
     /**
@@ -114,6 +119,13 @@ private:
      * Computes the jumps that will not be visible in the generated code.
      */
     void computeInvisibleJumps();
+
+    /**
+     * \param[in] basicBlock Valid pointer to a basic block.
+     *
+     * \return True if the basic block computes something that other basic blocks can use.
+     */
+    bool changesOtherCode(const BasicBlock *basicBlock);
 
     /**
      * Computes liveness of statement's terms based on the statement's kind.

@@ -67,6 +67,7 @@ private:
     boost::unordered_set<ByteAddr> declaredEntries_; ///< Entry point and defined function symbols.
     boost::unordered_set<ByteAddr> calledAddresses_; ///< Addresses having calls to them.
     boost::unordered_set<ByteAddr> thunks_; ///< Addresses of thunks that nothing refers to anymore.
+    boost::unordered_set<ByteAddr> deadCode_; ///< Start addresses of code after calls that do not return.
 
 public:
     /**
@@ -167,6 +168,21 @@ public:
     bool isCalledAddress(ByteAddr addr) const { return nc::contains(calledAddresses_, addr); }
 
     void addDeclaredEntry(ByteAddr addr) { declaredEntries_.insert(addr); }
+
+    /**
+     * Marks code after a call that does not return. It is not a function,
+     * even if nothing leads to it.
+     *
+     * \param addr Address of the first instruction.
+     */
+    void addDeadCode(ByteAddr addr) { deadCode_.insert(addr); }
+
+    /**
+     * \param addr Address.
+     *
+     * \return True if the code at this address follows a call that does not return.
+     */
+    bool isDeadCode(ByteAddr addr) const { return nc::contains(deadCode_, addr); }
 
     bool isFunctionEntry(ByteAddr addr) const {
         return isCalledAddress(addr) || nc::contains(declaredEntries_, addr);

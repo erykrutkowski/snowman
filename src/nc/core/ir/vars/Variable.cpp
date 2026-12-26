@@ -11,7 +11,7 @@ namespace ir {
 namespace vars {
 
 Variable::Variable(Scope scope, std::vector<TermAndLocation> termsAndLocations):
-    scope_(scope), termsAndLocations_(std::move(termsAndLocations))
+    scope_(scope), termsAndLocations_(std::move(termsAndLocations)), isFrameObject_(false)
 {
     assert(!termsAndLocations_.empty());
 

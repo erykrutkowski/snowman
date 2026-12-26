@@ -24,9 +24,12 @@
 
 #include "TypeAnalyzer.h"
 
+#include <boost/unordered_set.hpp>
+
 #include <nc/common/CancellationToken.h>
 #include <nc/common/Foreach.h>
 
+#include <nc/core/arch/Architecture.h>
 #include <nc/core/ir/BasicBlock.h>
 #include <nc/core/ir/Function.h>
 #include <nc/core/ir/Functions.h>
@@ -36,6 +39,7 @@
 #include <nc/core/ir/calling/CallHook.h>
 #include <nc/core/ir/calling/EntryHook.h>
 #include <nc/core/ir/calling/Hooks.h>
+#include <nc/core/ir/calling/LibraryFunctions.h>
 #include <nc/core/ir/calling/ReturnHook.h>
 #include <nc/core/ir/calling/Signatures.h>
 #include <nc/core/ir/dflow/Dataflows.h>
@@ -58,6 +62,11 @@ void TypeAnalyzer::analyze() {
     uniteArgumentTypes();
     markStackPointersAsPointers();
 
+    propagateTypes();
+    settleTransfers();
+}
+
+void TypeAnalyzer::propagateTypes() {
     /*
      * Recompute types until reaching fixpoint.
      */
@@ -73,6 +82,98 @@ void TypeAnalyzer::analyze() {
             canceled_.poll();
         }
     } while (changed);
+}
+
+void TypeAnalyzer::settleTransfers() {
+    auto isKnown = [](const Type *type) { return type->isInteger() || type->isFloat() || type->isPointer(); };
+
+    std::vector<std::pair<const Term *, const Term *>> transfers;
+    std::vector<const Term *> values;
+    std::vector<const Term *> registers;
+    bool changed = false;
+
+    foreach (const auto &functionAndLiveness, livenesses_) {
+        foreach (const Term *term, functionAndLiveness.second->liveTerms()) {
+            if (auto unary = term->asUnaryOperator()) {
+                if (unary->operatorKind() == UnaryOperator::FLOAT_TO_BITS || unary->operatorKind() == UnaryOperator::BITS_TO_FLOAT) {
+                    transfers.push_back(std::make_pair(unary, unary->operand()));
+                    /* The result of an operator is an integer. */
+                    auto operand = unary->operand();
+                    if (unary->operatorKind() == UnaryOperator::BITS_TO_FLOAT &&
+                        (operand->asUnaryOperator() || operand->asBinaryOperator()) && !isKnown(types_.getType(operand))) {
+                        types_.getType(operand)->makeInteger();
+                        changed = true;
+                    }
+                } else if (unary->operatorKind() == UnaryOperator::FLOAT_VALUE) {
+                    values.push_back(unary);
+                }
+            } else if (auto access = term->asMemoryLocationAccess()) {
+                if (architecture_.getRegisterClass(access->memoryLocation()) != arch::Architecture::FLOAT_REGISTER) {
+                    registers.push_back(term);
+                }
+            }
+        }
+    }
+
+    /*
+     * Vector registers and copies of memory hold any kind of data. Such a
+     * value gets the kind of the values that it is made of or used for.
+     * A general register holds an integer unless something shows the opposite.
+     */
+    auto unite = [&](bool all) {
+        boost::unordered_set<const Type *> general;
+        foreach (const Term *term, registers) {
+            general.insert(types_.getType(term));
+        }
+
+        bool united = false;
+        foreach (const auto &transfer, transfers) {
+            auto first = types_.getType(transfer.first);
+            auto second = types_.getType(transfer.second);
+            if (first == second || (isKnown(first) && isKnown(second))) continue;
+            if (!isKnown(first) && !isKnown(second)) {
+                if (!all) continue;
+                first->makeInteger();
+                first->makeUnsigned();
+            } else {
+                auto unknown = isKnown(first) ? second : first;
+                auto known = isKnown(first) ? first : second;
+                if (known->isFloat() && general.find(unknown) != general.end()) {
+                    unknown->makeInteger();
+                    united = true;
+                    continue;
+                }
+            }
+            first->unionSet(second);
+            united = true;
+        }
+        return united;
+    };
+
+    if (changed) propagateTypes();
+    while (unite(false)) propagateTypes();
+
+    /* A register that holds a result is a hint, too. */
+    foreach (auto function, functions_.list()) {
+        auto signature = signatures_.getSignature(function);
+        auto result = signature ? signature->returnValue().get() : nullptr;
+        if (result && result->asMemoryLocationAccess() && !isKnown(types_.getType(result)) &&
+            architecture_.getRegisterClass(result->asMemoryLocationAccess()->memoryLocation()) == arch::Architecture::FLOAT_REGISTER) {
+            types_.getType(result)->makeFloat();
+        }
+    }
+    propagateTypes();
+    while (unite(false)) propagateTypes();
+    while (unite(true)) propagateTypes();
+
+    changed = false;
+    foreach (const Term *term, values) {
+        if (!isKnown(types_.getType(term))) {
+            types_.getType(term)->makeFloat();
+            changed = true;
+        }
+    }
+    if (changed) propagateTypes();
 }
 
 void TypeAnalyzer::uniteTypesOfAssignedTerms() {
@@ -110,6 +211,30 @@ void TypeAnalyzer::uniteVariableTypes() {
     }
 }
 
+namespace {
+
+void setKind(Type *type, QChar kind) {
+    typedef calling::LibraryFunctions Functions;
+    switch (kind.toLatin1()) {
+        case Functions::INT: case Functions::LONG: case Functions::LONG_LONG:
+            type->makeInteger();
+            type->makeSigned();
+            break;
+        case Functions::UNSIGNED: case Functions::SIZE: case Functions::UNSIGNED_LONG_LONG:
+            type->makeInteger();
+            type->makeUnsigned();
+            break;
+        case Functions::POINTER:
+            type->makePointer();
+            break;
+        case Functions::FLOAT: case Functions::DOUBLE:
+            type->makeFloat();
+            break;
+    }
+}
+
+} // anonymous namespace
+
 void TypeAnalyzer::uniteArgumentTypes() {
     foreach (auto function, functions_.list()) {
         const auto &dataflow = *dataflows_.at(function);
@@ -130,10 +255,24 @@ void TypeAnalyzer::uniteArgumentTypes() {
                 if (auto call = statement->asCall()) {
                     if (auto callHook = hooks_.getCallHook(call)) {
                         if (auto signature = signatures_.getSignature(call)) {
+                            // The calls of a library function have nothing in common:
+                            // memcpy() and free() accept all kinds of pointers.
+                            const auto &kinds = signature->kinds();
+                            int index = 0;
                             foreach (const auto &term, signature->arguments()) {
-                                types_.getType(term.get())->unionSet(types_.getType(callHook->getArgumentTerm(term.get())));
+                                auto argument = callHook->getArgumentTerm(term.get());
+                                if (++index < kinds.size() && kinds[index] != calling::LibraryFunctions::UNKNOWN) {
+                                    setKind(types_.getType(term.get()), kinds[index]);
+                                    setKind(types_.getType(argument), kinds[index]);
+                                } else {
+                                    types_.getType(term.get())->unionSet(types_.getType(argument));
+                                }
                             }
-                            if (auto returnValue = signature->returnValue().get()) {
+                            auto returnValue = signature->returnValue().get();
+                            if (returnValue && !kinds.isEmpty() && kinds[0] != calling::LibraryFunctions::UNKNOWN) {
+                                setKind(types_.getType(returnValue), kinds[0]);
+                                setKind(types_.getType(callHook->getReturnValueTerm(returnValue)), kinds[0]);
+                            } else if (returnValue) {
                                 types_.getType(returnValue)->unionSet(types_.getType(callHook->getReturnValueTerm(returnValue)));
                             }
                         }
@@ -142,7 +281,12 @@ void TypeAnalyzer::uniteArgumentTypes() {
                     if (dflow::isReturn(jump, dataflow)) {
                         if (auto returnHook = hooks_.getReturnHook(jump)) {
                             if (auto signature = signatures_.getSignature(function)) {
-                                if (auto returnValue = signature->returnValue().get()) {
+                                const auto &kinds = signature->kinds();
+                                const auto *returnValue = signature->returnValue().get();
+                                if (returnValue && !kinds.isEmpty() && kinds[0] != calling::LibraryFunctions::UNKNOWN) {
+                                    setKind(types_.getType(returnValue), kinds[0]);
+                                    setKind(types_.getType(returnHook->getReturnValueTerm(returnValue)), kinds[0]);
+                                } else if (returnValue) {
                                     types_.getType(returnValue)->unionSet(types_.getType(returnHook->getReturnValueTerm(returnValue)));
                                 }
                             }
@@ -205,6 +349,22 @@ void TypeAnalyzer::analyze(const Term *term) {
         case Term::BINARY_OPERATOR:
             analyze(term->asBinaryOperator());
             break;
+        case Term::HELPER: {
+            auto helper = term->asHelper();
+            auto set = [&](Type *type) {
+                if (helper->representation() == Helper::FLOATS) {
+                    type->makeFloat();
+                } else {
+                    type->makeInteger();
+                    type->makeUnsigned();
+                }
+            };
+            set(types_.getType(helper));
+            foreach (const auto &operand, helper->operands()) {
+                set(types_.getType(operand.get()));
+            }
+            break;
+        }
         default:
             unreachable();
             break;
@@ -219,7 +379,6 @@ void TypeAnalyzer::analyze(const UnaryOperator *unary) {
         case UnaryOperator::FLOAT_VALUE:
             // A transfer through S/D may carry an integer into SCVTF.
             // Propagate the consumer's type through the load or spill.
-            type->makeFloat();
             type->unionSet(operandType);
             break;
         case UnaryOperator::FLOAT_NEGATE:
@@ -234,13 +393,11 @@ void TypeAnalyzer::analyze(const UnaryOperator *unary) {
             type->makeFloat();
             break;
         case UnaryOperator::BITS_TO_FLOAT:
-            // A scalar register may be an integer temporary until SCVTF.
-            if (type->isInteger()) {
-                type->unionSet(operandType);
-            } else {
-                type->makeFloat();
-                operandType->makeInteger();
-            }
+            // Either side can be an integer or a number; see settleTransfers().
+            break;
+        case UnaryOperator::FLOAT_TO_BITS:
+            // Vector registers wrap around.
+            type->makeUnsigned();
             break;
         case UnaryOperator::FLOAT_FROM_SIGNED:
         case UnaryOperator::FLOAT_FROM_UNSIGNED:
@@ -256,7 +413,6 @@ void TypeAnalyzer::analyze(const UnaryOperator *unary) {
             break;
         case UnaryOperator::FLOAT_IS_NAN:
         case UnaryOperator::FLOAT_TO_UNSIGNED:
-        case UnaryOperator::FLOAT_TO_BITS:
             operandType->makeFloat();
             type->makeInteger();
             type->makeUnsigned();
@@ -421,13 +577,14 @@ void TypeAnalyzer::analyze(const BinaryOperator *binary) {
                     } else if (rightValue->isProduct()) {
                         leftType->makePointer();
                     } else if (leftValue->abstractValue().isConcrete()) {
-                        if (leftValue->abstractValue().asConcrete().value() < 4096) {
+                        // Small numbers, also negative ones, are offsets.
+                        if (leftValue->abstractValue().asConcrete().absoluteValue() < 4096 && !dflow::isAddress(binary->left(), dataflow)) {
                             leftType->makeInteger();
                         } else {
                             leftType->makePointer();
                         }
                     } else if (rightValue->abstractValue().isConcrete()) {
-                        if (rightValue->abstractValue().asConcrete().value() < 4096) {
+                        if (rightValue->abstractValue().asConcrete().absoluteValue() < 4096 && !dflow::isAddress(binary->right(), dataflow)) {
                             rightType->makeInteger();
                         } else {
                             rightType->makePointer();

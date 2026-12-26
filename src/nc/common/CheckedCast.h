@@ -68,13 +68,13 @@ namespace nc {
         To
     >::type checked_cast(From *source) {
         static_assert(boost::is_pointer<To>::value, "Target type must be a pointer");
-#ifndef NDEBUG
+#ifdef NC_CHECK_CASTS
         To result = dynamic_cast<To>(source);
         assert(source == nullptr || result != nullptr);
         return result;
 #else
         return static_cast<To>(source);
-#endif // NDEBUG
+#endif // NC_CHECK_CASTS
     }
 
     /**

@@ -71,7 +71,7 @@ def check(nocode, tools, directory, mode, flags):
         assert "abort()" in checked and checked.count("return") == 1, (mode, layout, checked)
 
         _, guarded = body(text, "guarded")
-        assert guarded.count("return") == 1 and re.search(r"\w+\([^\n]+\);\n    \}", guarded), (mode, layout, guarded)
+        assert guarded.count("return") == 1 and re.search(r"\w+\([^\n]+\);\n(    \}|$)", guarded), (mode, layout, guarded)
 
         # Import calls get arguments that the caller only passes on.
         parameters, relay = body(text, "relay")

@@ -25,6 +25,8 @@
 
 #include <nc/config.h>
 
+#include <QString>
+
 #include <boost/optional.hpp>
 #include <boost/unordered_map.hpp>
 #include <boost/unordered_set.hpp>
@@ -38,11 +40,14 @@ class SizedValue;
 namespace core {
 
 namespace likec {
+    class ArrayType;
     class CallOperator;
     class Block;
     class Expression;
     class LabelDeclaration;
     class Statement;
+    class StructType;
+    class Type;
 }
 
 namespace ir {
@@ -52,6 +57,8 @@ class BinaryOperator;
 class BasicBlock;
 class CFG;
 class Dominators;
+class Dereference;
+class Helper;
 class Intrinsic;
 class Jump;
 class JumpTarget;
@@ -61,6 +68,7 @@ class UnaryOperator;
 namespace cflow {
     class Graph;
     class Node;
+    class Switch;
 }
 
 namespace dflow {
@@ -96,8 +104,25 @@ class DefinitionGenerator: public DeclarationGenerator {
     likec::FunctionDefinition *definition_;
 
     boost::unordered_map<const ir::vars::Variable *, likec::VariableDeclaration *> variableDeclarations_;
+
+    /** Local variables that only hold floating-point numbers, although their type says something else. */
+    boost::unordered_set<const ir::vars::Variable *> floatVariables_;
+    /** Local variable that other functions access as a structure. */
+    struct StructObject {
+        ByteSize begin; ///< Offset of the first byte in the stack frame.
+        ByteSize end; ///< Offset after the last byte.
+        const likec::StructType *type;
+        likec::VariableDeclaration *declaration; ///< Can be nullptr.
+    };
+    std::vector<StructObject> structObjects_; ///< Structures ordered by their offsets.
+    bool hasStructObjects_; ///< Whether the previous vector is valid.
+    typedef std::pair<const Term *, likec::VariableDeclaration *> SavedIndex;
+    /** Variables for the indexes that change before the jump of their switch. */
+    boost::unordered_map<const Jump *, likec::VariableDeclaration *> indexes_;
+    boost::unordered_map<const Statement *, std::vector<SavedIndex>> savedIndexes_; ///< The same variables by the statement they are set before.
     boost::unordered_map<BitAddr, const vars::Variable *> sharedVariables_; ///< Local variables with a pointer to them, by their address.
     boost::unordered_map<const BasicBlock *, likec::LabelDeclaration *> labels_;
+    boost::unordered_map<const BasicBlock *, bool> catchingHandlers_; ///< Exception handlers; false if they only destroy objects.
     boost::unordered_map<const Term *, boost::optional<bool>> isSubstituted_;
 
 public:
@@ -189,6 +214,58 @@ private:
     void makeStatements(const std::vector<cflow::Node *> &nodes, likec::Block *block, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB, SwitchContext &switchContext);
 
     /**
+     * \param basicBlock Valid pointer to a basic block.
+     *
+     * \return True iff the code of the basic block has statements besides its terminator.
+     */
+    bool hasStatements(const BasicBlock *basicBlock);
+
+    /**
+     * \param basicBlock Valid pointer to a basic block.
+     * \param other      Valid pointer to another basic block.
+     *
+     * \return True if the code of the first basic block matters when the program goes on with the other one.
+     */
+    bool hasEffect(const BasicBlock *basicBlock, const BasicBlock *other);
+
+    /**
+     * \param witch Valid pointer to a switch.
+     *
+     * \return True if the code between the bounds check and the jump must not run when the check fails.
+     */
+    bool hasEffectOutOfBounds(const cflow::Switch *witch);
+
+    /**
+     * Finds the switches whose index has another value when the program
+     * jumps, and creates variables for the original values.
+     */
+    void findUnstableIndexes();
+
+    /**
+     * \param index Index of a switch and the variable for it.
+     *
+     * \return Expression that sets the variable.
+     */
+    std::unique_ptr<likec::Expression> makeIndexAssignment(const SavedIndex &index);
+
+    /**
+     * Sets the variables for the indexes that a statement computes.
+     *
+     * \param statement Valid pointer to a statement whose code follows.
+     * \param block     Valid pointer to the block that gets the code.
+     */
+    void saveIndexes(const Statement *statement, likec::Block *block);
+
+    /**
+     * \param jump Valid pointer to a jump with a jump table.
+     * \param term Valid pointer to a term with the value of the index.
+     * \param type Valid pointer to the type of the index.
+     *
+     * \return Expression for the index.
+     */
+    std::unique_ptr<likec::Expression> makeIndex(const Jump *jump, const Term *term, const likec::Type *type);
+
+    /**
      * Creates an expression from a condition node.
      *
      * \param node Valid pointer to the node.
@@ -244,6 +321,16 @@ private:
     std::unique_ptr<likec::Statement> makeJump(const BasicBlock *target, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB);
 
     /**
+     * Many functions have a single block with the return instruction.
+     *
+     * \param[in] basicBlock    Valid pointer to the target of a jump.
+     *
+     * \return Pointer to a return statement that can replace a goto to the
+     *         basic block, or nullptr if the basic block does more than that.
+     */
+    std::unique_ptr<likec::Statement> makeSharedReturn(const BasicBlock *basicBlock);
+
+    /**
      * Creates an appropriate LikeC statement for a jump to the given target.
      *
      * \param[in] jump          Valid pointer to a jump statement.
@@ -256,6 +343,65 @@ private:
      * \return Pointer to the created return, goto, break, or continue statement, or nullptr if the target is equal to nextBB.
      */
     std::unique_ptr<likec::Statement> makeJump(const Jump *jump, const JumpTarget &target, const BasicBlock *nextBB, const BasicBlock *breakBB, const BasicBlock *continueBB);
+
+    /**
+     * \param dereference Valid pointer to a dereference.
+     *
+     * \return Pointer to an expression reading an element of a constant table.
+     *         Can be nullptr, if the address does not belong to one.
+     */
+    std::unique_ptr<likec::Expression> makeTableElement(const Dereference *dereference);
+
+    /**
+     * \param term Valid pointer to a term representing an argument or a return value.
+     *
+     * \return Valid pointer to an expression having the type used in the prototype.
+     */
+    std::unique_ptr<likec::Expression> makePrototypeValue(const Term *term);
+
+    /**
+     * Finds variables that the function only copies and calculates with. All
+     * the fields of some structures have the same type. If one of them is a
+     * pointer, the variables for the other ones would become pointers, too.
+     */
+    void findFloatVariables();
+
+    /**
+     * \param[in] term Valid pointer to a term.
+     *
+     * \return Valid pointer to the type of a variable or of the memory which the term accesses.
+     */
+    const likec::Type *makeAccessType(const Term *term);
+
+    /**
+     * \param[in] expression Valid pointer to an expression.
+     *
+     * \return True if the expression is a floating-point number.
+     */
+    bool isFloat(const likec::Expression *expression);
+
+    /**
+     * \param[in] term Valid pointer to a read term.
+     * \param[in] value Valid pointer to the term whose value the read term has.
+     *
+     * \return Valid pointer to an expression for the value. If it is a
+     *         floating-point number, but the term is not, these are its bits.
+     */
+    std::unique_ptr<likec::Expression> makeSubstitute(const Term *term, const Term *value);
+
+    /**
+     * Creates a switch statement consisting of jumps only for a jump via a
+     * table that is not a part of a switch region.
+     *
+     * \param[in] jump          Valid pointer to the jump.
+     * \param[in] target        Target of the jump having a jump table.
+     * \param[in] nextBB        Pointer to the basic block, whose code will textually
+     *                          follow the basic block of the created statement. Can be nullptr.
+     * \param[in] continueBB    Pointer to the basic block getting control by continue statement. Can be nullptr.
+     *
+     * \return Pointer to the created statement. Can be nullptr, if the index in the table is not known.
+     */
+    std::unique_ptr<likec::Statement> makeSwitch(const Jump *jump, const JumpTarget &target, const BasicBlock *nextBB, const BasicBlock *continueBB);
 
     /**
      * Creates a LikeC expression for given term and sets the pointer to source IR term
@@ -304,13 +450,37 @@ private:
     std::unique_ptr<likec::Expression> doMakeExpression(const Intrinsic *intrinsic);
 
     /**
+     * Creates high-level expression from the given term.
+     *
+     * \param[in] helper Valid pointer to the term.
+     *
+     * \return Valid pointer to the created high-level expression.
+     */
+    std::unique_ptr<likec::Expression> doMakeExpression(const Helper *helper);
+
+    /**
      * \param[in] name Name of an intrinsic function.
      * \param[in] returnType Valid pointer to a LikeC type.
      *
      * \return Valid pointer to a LikeC call expression calling an intrinsic
      *         with the given name and return type without arguments.
      */
-    std::unique_ptr<likec::CallOperator> makeIntrinsicCall(QLatin1String name, const likec::Type *returnType);
+    std::unique_ptr<likec::CallOperator> makeIntrinsicCall(QString name, const likec::Type *returnType);
+
+    /**
+     * \param term Valid pointer to a term whose bits represent a floating-point number.
+     *
+     * \return Valid pointer to an expression of a floating-point type.
+     */
+    std::unique_ptr<likec::Expression> makeFloatExpression(const Term *term);
+
+    /**
+     * \param term          Valid pointer to a term.
+     * \param expression    Valid pointer to a floating-point expression with the value of the term.
+     *
+     * \return Valid pointer to an expression of the type that the term has.
+     */
+    std::unique_ptr<likec::Expression> makeFloatResult(const Term *term, std::unique_ptr<likec::Expression> expression);
 
     /**
      * Creates an integer constant with given value from given term.
@@ -321,6 +491,35 @@ private:
     std::unique_ptr<likec::Expression> makeConstant(const Term *term, const SizedValue &value);
 
     /**
+     * \param[in] variable Valid pointer to an array or a structure in the stack frame.
+     *
+     * \return Valid pointer to the type for declaring the variable.
+     */
+    const likec::ArrayType *makeFrameObjectType(const vars::Variable *variable);
+
+    /**
+     * Creates the address of a part of an array or a structure in the stack frame.
+     *
+     * \param[in] variable  Valid pointer to the variable.
+     * \param[in] offset    Offset of the part in bytes.
+     * \param[in] type      Valid pointer to the type of the address.
+     *
+     * \return Valid pointer to the expression.
+     */
+    std::unique_ptr<likec::Expression> makeFrameObjectAddress(const vars::Variable *variable, ByteSize offset,
+                                                              const likec::Type *type);
+
+    /**
+     * Creates an access to a part of an array or a structure in the stack frame.
+     *
+     * \param[in] variable Valid pointer to the variable.
+     * \param[in] term     Valid pointer to the term.
+     *
+     * \return Valid pointer to the expression.
+     */
+    std::unique_ptr<likec::Expression> makeFrameObjectAccess(const vars::Variable *variable, const Term *term);
+
+    /**
      * Creates the address of a local variable that a pointer refers to.
      *
      * \param[in] term Valid pointer to a term having this address as its value.
@@ -328,6 +527,56 @@ private:
      * \return Valid pointer to the expression.
      */
     std::unique_ptr<likec::Expression> makeSharedVariableAddress(const Term *term);
+
+    /**
+     * Finds local variables whose addresses are passed to other functions as
+     * pointers to structures.
+     */
+    void findStructObjects();
+
+    /**
+     * \param[in] begin Offset in the stack frame.
+     * \param[in] end   Offset after the last byte.
+     *
+     * \return Pointer to the structure that covers all these bytes. Can be nullptr.
+     */
+    StructObject *getStructObject(ByteSize begin, ByteSize end);
+
+    /**
+     * \param[in] term Valid pointer to a term.
+     *
+     * \return True if the value of the term is an address of a local variable.
+     */
+    bool isLocalAddress(const Term *term);
+
+    /**
+     * \return Number of structures that have a declaration.
+     */
+    std::size_t getNumberOfStructObjects() const;
+
+    /**
+     * \param[in] object Structure in the stack frame.
+     *
+     * \return Expression for the entire structure.
+     */
+    std::unique_ptr<likec::Expression> makeStructObject(StructObject &object);
+
+    /**
+     * \param[in] object Structure in the stack frame.
+     * \param[in] offset Offset in the structure.
+     * \param[in] type   Type of the address.
+     *
+     * \return Expression for the address of a part of the structure.
+     */
+    std::unique_ptr<likec::Expression> makeStructObjectAddress(StructObject &object, ByteSize offset, const likec::Type *type);
+
+    /**
+     * \param[in] object Structure in the stack frame.
+     * \param[in] term   Valid pointer to a term that accesses the structure.
+     *
+     * \return Expression for the accessed part of the structure.
+     */
+    std::unique_ptr<likec::Expression> makeStructObjectAccess(StructObject &object, const Term *term);
 
     /**
      * Creates an access to a variable associated with a term.
@@ -347,6 +596,20 @@ private:
      *         code for the argument term must be generated.
      */
     const Term *getSubstitute(const Term *read);
+
+    /**
+     * Like the previous function, but the given term can also read only the
+     * low part of the value.
+     */
+    const Term *getSubstitutedDefinition(const Term *read);
+
+    /**
+     * \param[in] read  Valid pointer to a term being read.
+     * \param[in] write Valid pointer to its definition.
+     *
+     * \return True if both are integers, and the term reads the low part of the register.
+     */
+    bool isLowPart(const Term *read, const Term *write);
 
     /**
      * \param[in] write Valid pointer to a write term.

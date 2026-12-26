@@ -144,7 +144,8 @@ def check(nocode, expected, path):
         assert f"return {result};" in run(nocode, *thumb, path)
     path.write_bytes(bytes.fromhex("0020 0021 0028 08bf 4841 40eb0100 7047"))
     text = run(nocode, *thumb, path)
-    assert "if (1)" in text and " + 1;" in text and "__asm__" not in text, text
+    # The flags are known, so the branch that is never taken is not printed.
+    assert "if (" not in text and " = 1;" in text and " + 1;" in text and "__asm__" not in text, text
     for endian in ("<", ">"):
         def arm32(*words, flags=0):
             body = b"".join(struct.pack(endian + "I", w) for w in (*words, 0xe12fff1e))

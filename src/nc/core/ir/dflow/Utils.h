@@ -83,6 +83,33 @@ bool isReturnAddress(const Term *term, const Dataflow &dataflow);
  */
 bool isRegisterSave(const Term *write, const MemoryLocation &stackPointer, const Dataflow &dataflow);
 
+/**
+ * \param[in] term      Valid pointer to a term with a known value.
+ * \param[in] dataflow  Dataflow information.
+ *
+ * \return True if the program computes the value from an address that is
+ *         relative to the program counter. Small values are addresses, too.
+ */
+bool isAddress(const Term *term, const Dataflow &dataflow);
+
+/**
+ * \param[in] term      Valid pointer to a term with a known value.
+ * \param[in] dataflow  Dataflow information.
+ *
+ * \return False if the value is a number for sure, although something can be
+ *         at the same address. Only use this for AArch64, where compilers
+ *         do not load an address with a single MOV.
+ */
+bool mayBeAddress(const Term *term, const Dataflow &dataflow);
+
+/**
+ * \param[in] definition   Valid pointer to a term.
+ *
+ * \return True if the term is the rest of a register that a write to its lower
+ *         part cleared. The zeroes aren't an argument or a result.
+ */
+bool isCleared(const Term *definition);
+
 } // namespace dflow
 } // namespace ir
 } // namespace core

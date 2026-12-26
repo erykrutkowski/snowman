@@ -24,6 +24,11 @@
 
 #include "Dataflow.h"
 
+#include <climits>
+#include <iterator>
+
+#include <nc/common/Foreach.h>
+
 #include "Value.h"
 
 namespace nc {
@@ -53,8 +58,31 @@ const Value *Dataflow::getValue(const Term *term) const {
     return const_cast<Dataflow *>(this)->getValue(term);
 }
 
+bool Dataflow::isInFrameObject(const MemoryLocation &memoryLocation) const {
+    if (frameObjects_.empty() || !memoryLocation || memoryLocation.domain() != MemoryDomain::STACK) return false;
+
+    // The objects are ordered and do not overlap. Find the first one that
+    // ends after the beginning of the location.
+    foreach (const auto &object, frameObjects_) {
+        if (object.second * CHAR_BIT > memoryLocation.addr()) return object.first * CHAR_BIT < memoryLocation.endAddr();
+    }
+    return false;
+}
+
+boost::optional<ByteSize> Dataflow::getPointedFrameObject(const Term *term) const {
+    if (frameObjects_.empty()) return boost::none;
+    const auto *value = getValue(term);
+    if (!value->isStackOffset()) return boost::none;
+
+    auto i = frameObjects_.upper_bound(value->stackOffset());
+    if (i == frameObjects_.begin() || std::prev(i)->second < value->stackOffset()) return boost::none;
+    return std::prev(i)->first;
+}
+
 bool Dataflow::isSharedVariableAddress(const Term *term) const {
-    if (sharedVariables_.empty() || !term->isRead()) return false;
+    if (!term->isRead()) return false;
+    if (getPointedFrameObject(term)) return true;
+    if (sharedVariables_.empty()) return false;
     const auto *value = getValue(term);
     return value->isStackOffset() && sharedVariables_.count(value->stackOffset());
 }

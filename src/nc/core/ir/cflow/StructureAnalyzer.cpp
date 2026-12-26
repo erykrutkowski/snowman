@@ -138,6 +138,9 @@ bool StructureAnalyzer::reduceBlock(Node *entry) {
     std::vector<Node *> traverse;
     Node *node = entry;
     do {
+        // A condition inside a block would not be reduced to an if any more.
+        // Unoptimized code often jumps to a condition that follows directly.
+        if (node->isFork() && node->isCondition()) break;
         traverse.push_back(node);
         node = node->uniqueSuccessor();
     } while (node && node->uniquePredecessor());
@@ -224,7 +227,8 @@ bool StructureAnalyzer::reduceCompoundCondition(Node *entry) {
     Node *right = entry->outEdges()[1]->head();
 
 #define REDUCE(left, right)                                                                 \
-    if (left->inEdges().size() == 1 && left->isFork() && left->isCondition() &&             \
+    if (left->inEdges().size() == 1 && !left->hasOtherPredecessors() &&                     \
+        left->isFork() && left->isCondition() &&                                            \
         ((left->outEdges()[0]->head() == right && left->outEdges()[1]->head() != entry) ||  \
          (left->outEdges()[1]->head() == right && left->outEdges()[0]->head() != entry)))   \
     {                                                                                       \
@@ -388,7 +392,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
     std::size_t jumpTableSize = 0;
 
     if (const Jump *jump = basicEntry->basicBlock()->getJump()) {
-        if (jump->isUnconditional() && jump->thenTarget().table()) {
+        if (jump->isUnconditional() && jump->thenTarget().table() && !misc::getOnlyTableTarget(jump, dataflow_)) {
             arrayAccess = misc::recognizeJumpTableAccess(jump->thenTarget().address(), dataflow_).entry;
             jumpTableSize = jump->thenTarget().table()->size();
         }
@@ -408,6 +412,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
      * }
      */
     BasicNode *boundsCheckNode = nullptr;
+    const Term *boundsCheckTerm = nullptr;
 
     if (Node *node = entry->uniquePredecessor()) {
         if (BasicNode *basicBlockNode = node->as<BasicNode>()) {
@@ -415,6 +420,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
                 if (auto boundsCheck = misc::recognizeBoundsCheck(jump, entry->getEntryBasicBlock(), dataflow_)) {
                     if (misc::isSameIndex(boundsCheck.index(), arrayAccess.index(), dataflow_)) {
                         boundsCheckNode = basicBlockNode;
+                        boundsCheckTerm = boundsCheck.index();
                         jumpTableSize = std::min(jumpTableSize, static_cast<std::size_t>(boundsCheck.maxValue() + 1));
                     }
                 }
@@ -541,7 +547,7 @@ bool StructureAnalyzer::reduceSwitch(Node *entry) {
 
     if (boundsCheckNode) {
         subregion->nodes().push_back(boundsCheckNode);
-        subregion->setBoundsCheckNode(boundsCheckNode);
+        subregion->setBoundsCheck(boundsCheckNode, boundsCheckTerm);
         subregion->setEntry(boundsCheckNode);
     } else {
         subregion->setEntry(entry);
@@ -589,6 +595,7 @@ Region *StructureAnalyzer::insertSubregion(Region *region, std::unique_ptr<Regio
         region->nodes().end());
 
     subregion->setParent(region);
+    if (subregion->entry()->hasOtherPredecessors()) subregion->setHasOtherPredecessors();
     region->nodes().push_back(subregion.get());
 
     /*
@@ -611,6 +618,7 @@ Region *StructureAnalyzer::insertSubregion(Region *region, std::unique_ptr<Regio
                     edgesToSubregion.push_back(edge);
                     tails.push_back(edge->tail());
                 } else {
+                    if (edge->head() != subregion->entry()) edge->head()->setHasOtherPredecessors();
                     duplicateEdges.push_back(edge);
                 }
             }

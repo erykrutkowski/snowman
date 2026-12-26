@@ -71,6 +71,9 @@ private:
     /** Memory location of the variable. */
     MemoryLocation memoryLocation_;
 
+    /** The variable is an array or a structure in the stack frame. */
+    bool isFrameObject_;
+
 public:
     /**
      * Constructor.
@@ -79,9 +82,12 @@ public:
      * \param[in] termsAndLocations List of terms and their memory
      *                              locations belonging to the variable.
      * \param[in] memoryLocation Valid memory location of the variable.
+     * \param[in] isFrameObject Whether the variable is an array or a structure in the stack frame.
      */
-    Variable(Scope scope, std::vector<TermAndLocation> termsAndLocations, const MemoryLocation &memoryLocation):
-        scope_(scope), termsAndLocations_(std::move(termsAndLocations)), memoryLocation_(memoryLocation)
+    Variable(Scope scope, std::vector<TermAndLocation> termsAndLocations, const MemoryLocation &memoryLocation,
+             bool isFrameObject = false):
+        scope_(scope), termsAndLocations_(std::move(termsAndLocations)), memoryLocation_(memoryLocation),
+        isFrameObject_(isFrameObject)
     {
         assert(memoryLocation);
     }
@@ -122,6 +128,12 @@ public:
      * \return Memory location of the variable.
      */
     const MemoryLocation &memoryLocation() const { return memoryLocation_; }
+
+    /**
+     * \return True if the variable is an array or a structure in the stack frame
+     *         that is accessed through a computed address. Such a variable can have no terms.
+     */
+    bool isFrameObject() const { return isFrameObject_; }
 };
 
 } // namespace vars

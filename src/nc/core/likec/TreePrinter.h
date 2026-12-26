@@ -39,6 +39,7 @@ class MemberAccessOperator;
 class MemberDeclaration;
 class Return;
 class Statement;
+class InitializerList;
 class String;
 class StructTypeDeclaration;
 class Switch;
@@ -94,6 +95,7 @@ private:
     void doPrint(const LabelIdentifier *node);
     void doPrint(const MemberAccessOperator *node);
     void doPrint(const String *node);
+    void doPrint(const InitializerList *node);
     void doPrint(const Typecast *node);
     void doPrint(const UnaryOperator *node);
     void doPrint(const VariableIdentifier *node);

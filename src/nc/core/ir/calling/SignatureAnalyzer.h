@@ -25,6 +25,11 @@
 namespace nc {
 
 namespace core {
+
+namespace arch {
+    class Architecture;
+}
+
 namespace ir {
 
 class Call;
@@ -60,6 +65,7 @@ class SignatureAnalyzer {
     const liveness::Livenesses &livenesses_;
     const CancellationToken &canceled_;
     const LogToken &log_;
+    const arch::Architecture *architecture_;
 
     struct Referrers {
         std::vector<const Function *> functions;
@@ -85,6 +91,9 @@ class SignatureAnalyzer {
     /** Mapping from the terms for the other result registers in a hook to the term for the first one. */
     boost::unordered_map<const Term *, const Term *> extensionTerm2returnValueTerm_;
 
+    /** Mapping from a potential return value to the calls it can reach as an argument. */
+    boost::unordered_map<const Term *, std::vector<std::pair<const Call *, MemoryLocation>>> returnValueTerm2nextCalls_;
+
     /** Mapping from a function to the term use information for this function. */
     boost::unordered_map<const Function *, std::unique_ptr<dflow::Uses>> function2uses_;
 
@@ -99,6 +108,30 @@ class SignatureAnalyzer {
 
     /** Callees that accept a variable number of arguments. */
     boost::unordered_set<CalleeId> variadic_;
+
+    /** Numbers of named arguments of a variadic function. */
+    struct NamedArguments {
+        std::size_t general; ///< Those passed in general-purpose registers.
+        std::size_t floating; ///< Those passed in floating-point registers.
+        bool known; ///< The function is known by its name, not by its code.
+    };
+
+    /** A function with a known prototype. */
+    struct KnownFunction {
+        QString kinds; ///< Kinds of the return value and the named arguments. See LibraryFunctions.
+        std::vector<MemoryLocation> arguments; ///< Locations of the named arguments.
+        MemoryLocation returnValue; ///< Location of the return value. Invalid if there is none.
+        bool variadic; ///< The function accepts more arguments.
+    };
+
+    /** Mapping from the id of a library function to its prototype. */
+    boost::unordered_map<CalleeId, KnownFunction> id2knownFunction_;
+
+    /** Mapping from a variadic callee to the numbers of its named arguments. */
+    boost::unordered_map<CalleeId, NamedArguments> id2namedArguments_;
+
+    /** Mapping from a call with a format string to the kinds of its variable arguments. */
+    boost::unordered_map<const Call *, QString> call2format_;
 
     /** Mapping from a callee id to the list of its formal arguments. */
     boost::unordered_map<CalleeId, std::vector<MemoryLocation>> id2arguments_;
@@ -123,6 +156,16 @@ class SignatureAnalyzer {
 
     /** Mapping from a callee id to the estimated return value location. */
     boost::unordered_map<CalleeId, MemoryLocation> id2returnValue_;
+
+    /**
+     * Kinds of the results that seem to be narrower than the register. If a
+     * function clears the rest of the register, it can also return a wide
+     * unsigned number. Only an unsigned result has the right value in both cases.
+     */
+    boost::unordered_map<CalleeId, QChar> id2returnKind_;
+
+    /** Results that a caller uses, and does not only pass on by its own return. */
+    boost::unordered_map<CalleeId, MemoryLocation> usedReturnValues_;
 
 public:
     /**
@@ -227,6 +270,77 @@ private:
     std::vector<MemoryLocation> getSavedRegisters(const Function *function, const Convention &convention);
 
     /**
+     * Finds argument registers that a function stores only because it saves
+     * the state of the processor. Every program that can throw an exception
+     * has such a function.
+     *
+     * \param[in] function      Valid pointer to a function.
+     * \param[in] convention    Calling convention of the function.
+     *
+     * \return The saved registers, or an empty list if this is an ordinary function.
+     */
+    std::vector<MemoryLocation> getSavedState(const Function *function, const Convention &convention);
+
+    /**
+     * Remembers that callers use the result of a function. The results of
+     * other functions that it returns are then used too.
+     *
+     * \param calleeId  Valid callee id.
+     * \param location  Location of the return value.
+     *
+     * \return True if this was not known before.
+     */
+    bool addUsedReturnValue(const CalleeId &calleeId, const MemoryLocation &location);
+
+    /**
+     * \param jump      Valid pointer to a return.
+     * \param location  Location of a potential return value.
+     *
+     * \return True if the register only has leftovers at the return: the
+     *         argument on one path, and results of ignored calls on others.
+     */
+    bool isLeftover(const Jump *jump, const MemoryLocation &location);
+
+    /**
+     * \param[in] jump Valid pointer to a return.
+     * \param[in] location Valid memory location of a possible return value.
+     *
+     * \return True if the location only has an address there that the function
+     *         moves over an array, as the instructions with write-back do.
+     */
+    bool isMovedAddress(const Jump *jump, const MemoryLocation &location);
+
+    /**
+     * \param calleeId Valid callee id.
+     *
+     * \return True if there is no function with this id, or only an import stub.
+     */
+    bool hasUnknownBody(const CalleeId &calleeId) const;
+
+    /**
+     * Finds calls of functions with known prototypes.
+     *
+     * \param image Pointer to the image with the names of functions. Can be NULL.
+     */
+    void computeKnownFunctions(const image::Image *image);
+
+    /**
+     * Finds calls with constant format strings.
+     *
+     * \param image Pointer to the image with the names of functions and the strings. Can be NULL.
+     */
+    void computeFormats(const image::Image *image);
+
+    /**
+     * \param call          Valid pointer to a call with a format string.
+     * \param calleeId      Id of the called function.
+     *
+     * \return Locations of the variable arguments in the order of the format
+     *         string, or nothing if the call does not set all of them.
+     */
+    boost::optional<std::vector<MemoryLocation>> getFormattedArguments(const Call *call, const CalleeId &calleeId);
+
+    /**
      * \param[in] term Valid pointer to a term that reads memory.
      * \param[in] uses Uses of the terms of the function.
      *
@@ -243,6 +357,18 @@ private:
      *         false if only a guess about a call shows the read.
      */
     std::vector<std::pair<MemoryLocation, bool>> getUndefinedUses(const Function *function);
+
+    /**
+     * Adds the parameters that a function ignores before one on the stack.
+     * The first arguments are in registers, so all of these must be in use.
+     *
+     * \param[in] functions Functions with the same address.
+     * \param[in] convention Calling convention of the functions.
+     * \param[in,out] arguments Memory locations of the arguments.
+     * \param[in,out] proven Those of the arguments that certainly exist.
+     */
+    void addIgnoredArguments(const std::vector<const Function *> &functions, const Convention &convention,
+                             std::vector<MemoryLocation> &arguments, std::vector<MemoryLocation> &proven);
 
     /**
      * \param[in] call     Valid pointer to a call.
@@ -277,6 +403,25 @@ private:
      *         return and never read.
      */
     std::vector<MemoryLocation> getUnusedReturnValueLocations(const Jump *jump);
+
+    /**
+     * \param[in] jump      Valid pointer to a return jump.
+     * \param[in] location  Lowest bits of a register with the return value.
+     * \param[in] exact     Whether zero that is written to the whole register is a wide value.
+     *
+     * \return Number of bits that the function computes for this register.
+     */
+    BitSize getReturnedSize(const Jump *jump, const MemoryLocation &location, bool exact = false);
+
+    /**
+     * \param[in] function   Valid pointer to a function.
+     * \param[in] definition Valid pointer to a term that writes to the return register.
+     * \param[in] location   Memory location of the return register.
+     *
+     * \return True if the function prepares its result there. Otherwise, a
+     *         compiler would have used another register, because some are free.
+     */
+    bool isPreparedResult(const Function *function, const Term *definition, const MemoryLocation &location);
 
     /**
      * \param definition    Write to the register after the first return value location.

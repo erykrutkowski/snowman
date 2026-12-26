@@ -4,6 +4,11 @@
 // Configuration. Ok to change.
 // -------------------------------------------------------------------------- //
 
+/** Check the dynamic type of every downcast in debug builds. This takes a quarter of the time. */
+#ifndef NDEBUG
+#define NC_CHECK_CASTS
+#endif
+
 /** Enable assertions for all configurations. */
 #undef NDEBUG
 

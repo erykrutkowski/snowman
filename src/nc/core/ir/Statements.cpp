@@ -55,6 +55,7 @@ Assignment::Assignment(std::unique_ptr<Term> left, std::unique_ptr<Term> right):
     assert(left_->size() == right_->size());
 
     left_->setStatement(this);
+    left_->setAccessType(Term::WRITE);
     right_->setStatement(this);
 }
 
@@ -72,6 +73,7 @@ Touch::Touch(std::unique_ptr<Term> term, Term::AccessType accessType):
     assert(term_);
 
     term_->setStatement(this);
+    term_->setAccessType(accessType);
 }
 
 std::unique_ptr<Statement> Touch::doClone() const {
@@ -99,7 +101,7 @@ void Touch::print(QTextStream &out) const {
 }
 
 Call::Call(std::unique_ptr<Term> target):
-    Statement(CALL)
+    Statement(CALL), handler_(nullptr)
 {
     setTarget(std::move(target));
 }
@@ -112,7 +114,10 @@ void Call::setTarget(std::unique_ptr<Term> target) {
 }
 
 std::unique_ptr<Statement> Call::doClone() const {
-    return std::make_unique<Call>(target()->clone());
+    auto call = std::make_unique<Call>(target()->clone());
+    call->setHandler(handler());
+    std::unique_ptr<Statement> result(std::move(call));
+    return result;
 }
 
 void Call::print(QTextStream &out) const {

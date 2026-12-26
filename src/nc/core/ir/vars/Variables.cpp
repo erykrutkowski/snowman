@@ -21,6 +21,14 @@ void Variables::addVariable(std::unique_ptr<Variable> variable) {
     variables_.push_back(std::move(variable));
 }
 
+void Variables::addFrameObject(const Function *function, ByteSize offset, std::unique_ptr<Variable> variable) {
+    assert(function != nullptr);
+    assert(variable != nullptr && variable->isFrameObject());
+
+    frameObjects_[std::make_pair(function, offset)] = variable.get();
+    addVariable(std::move(variable));
+}
+
 } // namespace vars
 } // namespace ir
 } // namespace core

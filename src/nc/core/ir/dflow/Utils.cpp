@@ -24,6 +24,7 @@
 
 #include "Utils.h"
 
+#include <boost/unordered_map.hpp>
 #include <boost/unordered_set.hpp>
 
 #include <nc/common/Foreach.h>
@@ -115,6 +116,81 @@ bool isRegisterSave(const Term *write, const MemoryLocation &stackPointer, const
         if (access && access->memoryLocation() == stackPointer) return true;
     }
     return false;
+}
+
+namespace {
+
+/**
+ * Checks where a known value comes from.
+ */
+class AddressFinder {
+    const Dataflow &dataflow_;
+    bool certain_; ///< Whether the origin must be an address for sure.
+    boost::unordered_map<const Term *, bool> results_;
+
+public:
+    AddressFinder(const Dataflow &dataflow, bool certain): dataflow_(dataflow), certain_(certain) {}
+
+    bool hasAddress(const Term *term, int depth = 0) {
+        if (depth > 64) return !certain_;
+        term = getFirstCopy(term, dataflow_);
+        // A value that depends on itself says nothing.
+        const auto inserted = results_.insert(std::make_pair(term, certain_));
+        if (!inserted.second) return inserted.first->second;
+        const bool result = compute(term, depth);
+        results_[term] = result;
+        return result;
+    }
+
+private:
+    bool compute(const Term *term, int depth) {
+        if (const auto *constant = term->asConstant()) return constant->isAddress();
+        if (const auto *binary = term->asBinaryOperator()) {
+            switch (binary->operatorKind()) {
+                case BinaryOperator::ADD:
+                    return hasAddress(binary->left(), depth + 1) || hasAddress(binary->right(), depth + 1);
+                case BinaryOperator::SUB:
+                    return hasAddress(binary->left(), depth + 1);
+                case BinaryOperator::OR:
+                    // MOVZ and MOVK can build an absolute address.
+                    return !certain_ && binary->size() == 64;
+                default:
+                    return false;
+            }
+        }
+        if (const auto *unary = term->asUnaryOperator()) {
+            return unary->operatorKind() == UnaryOperator::TRUNCATE && hasAddress(unary->operand(), depth + 1);
+        }
+        const auto &location = dataflow_.getMemoryLocation(term);
+        // Unoptimized code keeps variables on the stack.
+        if (term->isRead() && location && (term->asMemoryLocationAccess() || location.domain() == MemoryDomain::STACK)) {
+            const auto &chunks = dataflow_.getDefinitions(term).chunks();
+            if (chunks.size() == 1 && chunks.front().location() == location) {
+                foreach (const auto *definition, chunks.front().definitions()) {
+                    const bool result = definition->source() ? hasAddress(definition->source(), depth + 1) : !certain_;
+                    if (result != certain_) return result;
+                }
+                return certain_;
+            }
+        }
+        return !certain_;
+    }
+};
+
+} // anonymous namespace
+
+bool isAddress(const Term *term, const Dataflow &dataflow) {
+    return AddressFinder(dataflow, true).hasAddress(term);
+}
+
+bool mayBeAddress(const Term *term, const Dataflow &dataflow) {
+    return AddressFinder(dataflow, false).hasAddress(term);
+}
+
+bool isCleared(const Term *definition) {
+    if (!definition->isWrite() || !definition->source()) return false;
+    const auto *intrinsic = definition->source()->asIntrinsic();
+    return intrinsic && intrinsic->intrinsicKind() == Intrinsic::CLEARED_BITS;
 }
 
 } // namespace dflow

@@ -44,22 +44,6 @@ void Term::setStatement(const Statement *statement) {
     callOnChildren([statement](Term *term) { term->setStatement(statement); });
 }
 
-Term::AccessType Term::accessType() const {
-    assert(statement() && "Each term must belong to a statement.");
-
-    if (auto assignment = statement()->asAssignment()) {
-        if (assignment->left() == this) {
-            return WRITE;
-        } else {
-            return READ;
-        }
-    } else if (auto touch = statement()->asTouch()) {
-        return touch->term() == this ? touch->accessType() : READ;
-    } else {
-        return READ;
-    }
-}
-
 const Term *Term::source() const {
     assert(statement() && "Each term must belong to a statement.");
 

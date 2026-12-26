@@ -337,6 +337,15 @@ begin hints
     add x0, x0, x1
 end hints
 
+/* XPACLRI removes the signature from X30. This address has none. */
+begin strip_signature
+    mov x5, x30
+    and x30, x1, #0xffffffff
+    hint #7
+    add x0, x30, x0
+    mov x30, x5
+end strip_signature
+
 .macro float name, insn:vararg
 begin \name
     scvtf d0, w0
@@ -410,6 +419,52 @@ begin outlined
     ldp x19, x30, [sp], #16
 end outlined
 
+// The moved code can also select a value, and return flags.
+.type moved_limit, %function
+moved_limit:
+    fcmp d0, d8
+    fcsel d0, d0, d8, mi
+    fcmp d0, d9
+    ret
+.size moved_limit, .-moved_limit
+.type moved_test, %function
+moved_test:
+    fcmp d0, d1
+    fcsel d0, d1, d0, mi
+    fcmp d0, d2
+    ret
+.size moved_test, .-moved_test
+
+begin outlined_select
+    stp x29, x30, [sp, #-32]!
+    stp d8, d9, [sp, #16]
+    scvtf d0, w0
+    scvtf d8, w1
+    scvtf d9, w2
+    bl moved_limit
+    cset w9, gt
+    fneg d0, d0
+    bl moved_limit
+    cinc w9, w9, mi
+    fcvtzs x0, d0
+    add x0, x9, x0, lsl #2
+    ldp d8, d9, [sp, #16]
+    ldp x29, x30, [sp], #32
+end outlined_select
+begin outlined_flags
+    str x30, [sp, #-16]!
+    scvtf d0, w0
+    scvtf d1, w1
+    scvtf d2, w2
+    bl moved_test
+    fcsel d2, d1, d0, gt
+    bl moved_test
+    cset w0, eq
+    fcvtzs x1, d2
+    add x0, x0, x1, lsl #1
+    ldr x30, [sp], #16
+end outlined_flags
+
 // GCC keeps arguments in place if it knows that the callee ignores them.
 begin simple_leaf
     add x0, x0, x0, lsl #1
@@ -421,5 +476,28 @@ begin surviving
     sub x0, x0, x1
     ldp x29, x30, [sp], #16
 end surviving
+
+// LLVM saves the flags in a register when it needs them again.
+begin saved_flags
+    cmp x0, x1
+    mrs x9, nzcv
+    cmp w2, w3
+    csel x10, x0, x2, lt
+    msr nzcv, x9
+    csel x11, x1, x3, hi
+    cset w12, vs
+    add x0, x10, x11, lsl #3
+    adc x0, x0, x12
+    eor x0, x0, x9, lsr #28
+end saved_flags
+begin flags_from_integer
+    lsl x9, x0, #28
+    msr nzcv, x9
+    csinv x0, x1, x2, le
+    cinc x0, x0, ls
+    cneg x0, x0, mi
+    msr nzcv, xzr
+    cinc x0, x0, cc
+end flags_from_integer
 
 .section .note.GNU-stack,"",%progbits

@@ -46,6 +46,7 @@
 #include <nc/core/input/Utils.h>
 #include <nc/core/ir/calling/ArmJni.h>
 
+#include "ExceptionTables.h"
 #include "elf32.h"
 #include "elf64.h"
 
@@ -191,6 +192,11 @@ public:
             foreach (auto &relocation, indexAndTable.second) {
                 image_->addRelocation(std::move(relocation));
             }
+        }
+
+        // The addresses in an object file are not final.
+        if (ehdr_.e_machine == EM_AARCH64 && ehdr_.e_type != ET_REL) {
+            readExceptionTables(image_, byteOrder_, sizeof(typename Elf::Addr));
         }
     }
 

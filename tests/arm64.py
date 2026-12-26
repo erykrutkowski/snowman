@@ -1,4 +1,5 @@
 """Small A64 tests. Never execute the generated ELF or PE files."""
+import re
 import struct
 import sys
 import tempfile
@@ -80,6 +81,9 @@ def check(nocode, path):
     ]:
         write(*words)
         result_text = run(nocode, path)
+        if result.startswith("0xffffff"):
+            # The unsigned type shows that the upper half of X0 is clear.
+            assert "uint32_t fun_" in result_text, (words, result_text)
         assert f"return {result};" in result_text and "__asm__" not in result_text, (words, result_text)
     # X1 = -7. Only ADD allows the simplifier to swap the operands.
     for op, expression in ((0x8b000020, "x0 - 7"), (0x8b010000, "x0 - 7"),
@@ -88,7 +92,7 @@ def check(nocode, path):
         assert f"return {expression};" in run(nocode, path)
     write(0x92800000, 0xd2800001, 0xf100003f, 0x1a810000, RET)  # CSEL W0, W0, W1, EQ
     output = run(nocode, path)
-    assert "0xffffffff" in output and "__asm__" not in output, output
+    assert "uint32_t fun_" in output and "0xffffffff" in output and "__asm__" not in output, output
     write(0xb4000060, MOV42, RET, MOV7, RET)  # CBZ
     output = run(nocode, path)
     assert "if (" in output and "return 7;" in output and "return 42;" in output, output
@@ -116,36 +120,43 @@ def check(nocode, path):
     # Scalar D-register integer operations. A shift by 64 must never
     # turn into an out-of-range C++ shift or a wrapped shift by zero.
     for op, result in ((0x7f400400, "return 0;"), (0x5f400400, ">> 63"),
-                       (0x7f401400, "return static_cast<uint64_t>(x0);"),
-                       (0x5f405400, "return static_cast<uint64_t>(x0);"),
+                       (0x7f401400, "x0"),
+                       (0x5f405400, "x0"),
                        (0x2f07e7e0, "return 0xffffffffffffffff;"),
                        (0x2f04e6a0, "return 0xff0000ff00ff00ff;")):
         write(0x9e670000, op, 0x9e660000, RET)
         output = run(nocode, path)
         assert result in output and "__asm__" not in output and ">> 64" not in output, output
-    # Packed ADD of 64-bit lanes works on the two halves. Keep SSHR explicit.
-    write(0x4ee08400, 0x4f400400, 0x0f3f0400, RET)
-    assert run(nocode, path).count("__asm__") == 2
+    # Packed operations work on the two halves. Other lanes than those of 64
+    # bits need a function: ADD .2D, SSHR .2D #64, SSHR .2S #1, UMOV.
+    write(0x4ee08400, 0x4f400400, 0x0f3f0400, 0x9e660000, RET)
+    output = run(nocode, path)
+    assert "__asm__" not in output and "vshr_n_s32(" in output and ">> 63" in output and ">> 64" not in output, output
     write(0xdac01800, RET)
     assert "ctz x0, x0" in run(nocode, "--print-instructions", path)
     assert "std::countr_zero(x0)" in run(nocode, path)
     write(0xfc627800, RET)  # LDR D0, [X0, X2, LSL #3]
     output = run(nocode, path)
     assert "double " in output and "__asm__" not in output, output
-    write(0xf8a16800, 0x3dc00020, 0x4e21d400, RET)  # PRFM, and packed FADD stay opaque. LDR Q copies two halves.
+    write(0xf8a16800, 0x3dc00020, 0x4e21d400, 0x9e660000, RET)  # PRFM stays opaque. LDR Q copies two halves.
     output = run(nocode, path)
-    assert "prfm " in output and "ldr q0," not in output and "fadd v0.4s," in output, output
-    # Fixed-point, packed and different rounding modes cannot reuse FCVTZS.
-    write(0x1e18e000, 0x0ea1b800, 0x1e200000, 0x9e610000, 0x1e244000, 0x1e67c000, RET)
-    output = run(nocode, path)
-    assert output.count("__asm__") == 6 and "std::isnan(" not in output, output
-    for op, rounding in ((0x1e300000, "floor"), (0x1e280000, "ceil"), (0x1e240000, "round")):
+    assert output.count("__asm__") == 1 and "prfm " in output and "vadd_f32(" in output, output
+    for op, expected in ((0x1e18e000, " * 256.0f"), (0x1e58c400, " * 32768.0"), (0x1e02e000, " / 256.0f"),  # Fixed-point.
+                         (0x0ea1b800, "vcvt_s32_f32("), (0x4ea1b800, "vcvt_s32_f32("), (0x5ea1b800, "vcvt_s32_f32("),
+                         (0x1e244000, "roundevenf("), (0x1e274000, "std::rint("), (0x1e67c000, "std::nearbyint("),
+                         (0x1e214800, "fmaximumf("), (0x1e615800, "fminimum("), (0x1e216800, "std::fmax("), (0x1e617800, "std::fmin("),
+                         (0x1ac14800, "__crc32w("), (0x9ac15c00, "__crc32cd("), (0x1ac04000, "__crc32b(")):
+        general = 0x1e000000 <= op < 0x1f000000 and expected[1] == "*" or op & 0x7f000000 == 0x1a000000
+        write(op, *(() if general else (0x9e660000,)), RET)
+        output = run(nocode, path)
+        assert expected in output and "__asm__" not in output, (hex(op), expected, output)
+    for op, rounding in ((0x1e300000, "std::floor"), (0x1e280000, "std::ceil"), (0x1e240000, "std::round"), (0x1e200000, "roundeven")):
         for wide in (0, 1 << 31):
             for double in (0, 1 << 22):
                 for unsigned in (0, 1 << 16):
                     write(op | wide | double | unsigned, RET)
                     output = run(nocode, path)
-                    assert f"std::{rounding}(" in output and "__asm__" not in output, output
+                    assert re.search(rounding + r"f?\(", output) and "__asm__" not in output, output
                     assert ("std::isnan(" in output) == (not unsigned), output
     write(0xffffffff, RET)
     assert ".inst 0xffffffff" in run(nocode, path)

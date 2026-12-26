@@ -25,11 +25,13 @@
 
 #include <nc/config.h>
 
+#include <map>
 #include <memory>
 #include <set>
 #include <utility>
 #include <vector>
 
+#include <boost/optional.hpp>
 #include <boost/unordered_map.hpp>
 
 #include <nc/common/Range.h>
@@ -75,6 +77,9 @@ private:
 
     /** Offsets of local variables that are used both directly and through a pointer. */
     std::set<ByteSize> sharedVariables_;
+
+    /** Offsets of the first byte and past the last byte of arrays in the stack frame. */
+    std::map<ByteSize, ByteSize> frameObjects_;
 
 public:
     /**
@@ -202,9 +207,40 @@ public:
     const std::set<ByteSize> &sharedVariables() const { return sharedVariables_; }
 
     /**
+     * \return Arrays and structures in the stack frame that are accessed through
+     *         a computed address: offsets of the first byte and past the last byte.
+     *
+     * A write through such an address can change any part of the object.
+     * Therefore, reaching definitions of these memory locations are unknown.
+     */
+    std::map<ByteSize, ByteSize> &frameObjects() { return frameObjects_; }
+
+    /**
+     * \return Arrays and structures in the stack frame that are accessed through
+     *         a computed address: offsets of the first byte and past the last byte.
+     */
+    const std::map<ByteSize, ByteSize> &frameObjects() const { return frameObjects_; }
+
+    /**
+     * \param[in] memoryLocation Memory location. Can be invalid.
+     *
+     * \return True if the location overlaps with an object accessed through a computed address.
+     */
+    bool isInFrameObject(const MemoryLocation &memoryLocation) const;
+
+    /**
      * \param[in] term Valid pointer to a term.
      *
-     * \return True if the term is read and its value is the address of a shared variable.
+     * \return Offset of the frame object that the value of the term points to. The value
+     *         can also point past the last byte. If there is no such object, boost::none.
+     */
+    boost::optional<ByteSize> getPointedFrameObject(const Term *term) const;
+
+    /**
+     * \param[in] term Valid pointer to a term.
+     *
+     * \return True if the term is read and its value is the address of a shared variable
+     *         or points into a frame object.
      */
     bool isSharedVariableAddress(const Term *term) const;
 

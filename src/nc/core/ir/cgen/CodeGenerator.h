@@ -25,9 +25,12 @@
 
 #include <nc/config.h>
 
+#include <map>
+#include <set>
 #include <vector>
 
 #include <boost/noncopyable.hpp>
+#include <boost/optional.hpp>
 #include <boost/unordered_map.hpp>
 
 #include <nc/core/ir/MemoryLocation.h>
@@ -119,6 +122,25 @@ class CodeGenerator: boost::noncopyable {
 
     /** Mapping of functions to their declarations. */
     boost::unordered_map<const calling::FunctionSignature *, likec::FunctionDeclaration *> signature2declaration_;
+
+    std::set<ByteAddr> dataAddresses_; ///< Addresses that the program refers to.
+    boost::optional<std::set<ByteAddr>> jumpTables_; ///< Addresses of jump tables.
+    std::map<ByteAddr, likec::VariableDeclaration *> constantTables_; ///< Declarations of tables in read-only memory.
+
+    /**
+     * \return Addresses that the program refers to.
+     */
+    const std::set<ByteAddr> &dataAddresses();
+
+    /**
+     * \return Addresses of the jump tables that became switch statements.
+     */
+    const std::set<ByteAddr> &jumpTables();
+
+    /**
+     * Sets the initial values of the tables.
+     */
+    void fillConstantTables();
 
 public:
 
@@ -233,6 +255,16 @@ public:
     const likec::Type *makeVariableType(const vars::Variable *variable);
 
     /**
+     * The bits of a value can have another type in the function than the
+     * value has in the prototype, e.g. after they were moved between registers.
+     *
+     * \param term Valid pointer to a term representing an argument or a return value.
+     *
+     * \return Valid pointer to the LikeC type of the argument or the return value.
+     */
+    const likec::Type *makePrototypeType(const Term *term);
+
+    /**
      * \param[in] variable Valid pointer to a global variable.
      *
      * \return Valid pointer to corresponding global variable declaration.
@@ -247,6 +279,29 @@ public:
      *         Can be nullptr.
      */
     std::unique_ptr<likec::Expression> makeInitialValue(const MemoryLocation &memoryLocation, const likec::Type *type);
+
+    /**
+     * \param[in] value     Constant value.
+     * \param[in] isPointer Whether the value is known to be a pointer.
+     *
+     * \return Pointer to an identifier of the function or to the string at this address.
+     *         Can be nullptr.
+     */
+    std::unique_ptr<likec::Expression> makeKnownAddress(ConstantValue value, bool isPointer);
+
+    /**
+     * Declares an array for a table in read-only memory.
+     *
+     * \param[in] address     Address of the table.
+     * \param[in] elementType Valid pointer to the type of an element.
+     * \param[in] size        Size of the part of the table that is accessed, if known.
+     *
+     * \return Pointer to the declaration of the array. Its elements can have
+     *         another type, if there was an access of this type before. Can be
+     *         nullptr, if this is not a constant or its size is not clear.
+     */
+    likec::VariableDeclaration *makeConstantTable(ByteAddr address, const likec::Type *elementType,
+                                                  const boost::optional<ByteSize> &size);
 
     /**
      * Creates a function's declaration, if it was not yet, and adds it to the compilation unit.

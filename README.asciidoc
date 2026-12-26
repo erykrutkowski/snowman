@@ -10,7 +10,7 @@ SmartDec authors' work. The original source archive matched all 1,032 files
 at commit `6fed71c`. The branch `recovered` continues its 730-commit history.
 The tag `recovered-20221208171505` marks the unmodified snapshot.
 
-Download https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.4[Snowman v0.2.0-rc.4]
+Download https://github.com/erykrutkowski/snowman/releases/tag/v0.2.0-rc.5[Snowman v0.2.0-rc.5]
 or follow the build instructions below. The Linux x86-64 package includes
 the desktop application and CLI with all eight input architectures enabled.
 See the link:doc/release.md[release notes and runtime requirements].

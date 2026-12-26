@@ -28,7 +28,11 @@ ctest --test-dir build --output-on-failure -R 'images|corpus'
 |`arm64-corpus` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang C++ on Unix |Cross-compile C and carry-chain assembly to AArch64 ELF, recompile the resulting pseudocode and compare it with reference functions on the host.
 |`android-arm` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Build ARM, Thumb-2 and optionally AArch64 shared libraries. Check mixed code and data, C++ and JNI exports, stripped symbols and arithmetic results at three optimization levels.
 |`android-imports` |Python, `NC_TEST_LLVM_DIR` |Build shared libraries with four kinds of relocations for ARM, Thumb and AArch64. Check the names of imports, tail calls, functions that never return, jump tables, function pointers, and unused and variadic parameters.
-|`arm-semantics` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare 205 A32, 189 T32 and 157 A64 assembly functions with stored results from QEMU.
+|`arm-semantics` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare 349 A32, 269 T32, 162 A64 and 1,298 A64 vector functions with stored results from QEMU.
+|`arm-calls` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Check prototypes, variable arguments, library calls and ignored results on ARM, Thumb and AArch64. Recompile the AArch64 output and compare it with the original C.
+|`arm-structure` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Count the jumps that are left in conditions, loops and switches, then compare the results. Check ARM32 jump tables, indirect tail calls and dead code.
+|`arm64-random`, `arm64-random-numbers` |Python, ARM64 enabled, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Generate C programs, build them at six optimization levels and compare the recovered pseudocode with the original. The second test adds the bits of floating-point numbers and lists of local variables.
+|`arm-random` |Python, `NC_TEST_LLVM_DIR`, native x86 GNU/Clang with C++20 and 32-bit libraries (`-m32`) |The same as `arm64-random` for ARM and Thumb code without NEON. The recovered code runs as a 32-bit program of the build host.
 |`arm-jni` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare named JNI arguments and values in normal and stripped libraries. Check descriptor escapes, register gaps, mixed floating-point and integer order, prefix-free layouts, aliases, table call arguments and rejected lookalikes. Follow interface pointers through variables, parameters and registered methods. The optional `--ndk` run compiles calls of 28 functions with Android's `jni.h`.
 |`arm-numeric` |Python, `NC_TEST_LLVM_DIR`, native GNU/Clang with C++20 on Unix |Compare scalar floating-point, bit transfers and integer results from Android and Linux ELF libraries and PIEs, including base and hard-float ARM32.
 |`mips` |Python, `NC_ENABLE_MIPS=ON` |Return values, pre-slot branch inputs, slot execution order, invalid transfers and unsupported ABI flags in both byte orders.
@@ -126,11 +130,26 @@ functions. Sanitizer builds also run the recompiled AArch64 pseudocode
 under UBSan. To check a packaged binary against all eight targets, run
 `python3 tests/architectures.py /path/to/bin/nocode`.
 
+=== Compare random programs
+
+link:../tests/random_programs.py[The generator] writes C without undefined
+behavior. The registered tests run a few seeds, including those that found
+mistakes. Run other seeds after a change of an analysis:
+
+[source,sh]
+----
+python3 tests/random_programs.py build/nocode/nocode "$LLVM_BIN" g++ build/tests/fuzz --seeds=100-199
+python3 tests/random_programs.py build/nocode/nocode "$LLVM_BIN" g++ build/tests/fuzz --seeds=100-199 --numbers --ubsan
+----
+
+Each program has its own directory with the source, the library, the
+pseudocode and the comparison. Add a seed that fails to the test.
+
 === Compare instructions with QEMU
 
 link:../tests/semantics.py[The driver] assembles
 link:../tests/fixtures/arm32_semantics.S[one fixture for A32 and T32] and
-link:../tests/fixtures/arm64_semantics.S[one for A64]. It compiles the recovered
+link:../tests/fixtures/arm64_semantics.S[two] link:../tests/fixtures/arm64_vector.S[for A64]. It compiles the recovered
 functions for the host and runs them on boundary and pseudorandom inputs. The
 expected checksums are stored next to the fixtures. The normal test compares
 with them and needs no emulator. After a change of a fixture, compute them

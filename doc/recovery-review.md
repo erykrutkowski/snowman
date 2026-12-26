@@ -1,5 +1,26 @@
 # Recovery review and regression results
 
+## RC5
+
+The baseline is the RC4 release at `fc6707f`. The review compared both versions
+on generated programs, eight runtime libraries of NDK 30 and other Android
+libraries. The [engineering notes](engineering.md#rc5-arm-calls-vectors-and-control-flow)
+list the changes.
+
+| Check | Observation |
+| --- | --- |
+| Random programs | 1,080 programs for AArch64, ARM and Thumb, at six optimization levels. RC4 recovers 142 with the right results, RC5 1,078. No program got worse. In the two others, the output copies the return address without using it. |
+| x86 | 40 programs for x86-64 and 40 for i686. RC5 recovers five that RC4 did not, all for x86-64, and none got worse. The others fail in both versions. |
+| Instructions | The recovered C++ of 349 A32, 269 T32, 162 A64 and 1,298 A64 vector functions gives the results of QEMU. |
+| OpenMP runtime, AArch64 | 271 instructions stay as assembly, 5,605 in RC4. There are 6,681 `goto` statements, 9,750 in RC4. No computed jump is left. |
+| OpenMP runtime, ARM32 | 4,205 `goto` statements, 10,578 in RC4. 17 jumps to computed or unknown addresses are left, 280 in RC4. |
+| Time | The two OpenMP files need 13 to 23 percent more processor time than with RC4, and slightly less memory. |
+
+The new tests found mistakes that were older than RC5, for example the sign
+of register offsets, and one that its development added. That rule took a
+return for a call if LR had held a variable. No fixture covered it, but a
+random program did.
+
 ## RC4
 
 The baseline is the RC3 release at `0b0f168`. The review covered the code
@@ -47,7 +68,7 @@ output run on the test machine.
 
 An example of the protected AArch64 case is the compiler-generated
 `GetArrayLength` wrapper. Snowman used to print `(*x0)->f558()` after the
-entry hint. It now retains `paciasp` and prints
+entry hint. It now prints
 `/* JNIEnv[171] GetArrayLength */ (*x0)->f558(x0, x2)`. This depends on
 the actual table and argument reads. An unrelated hint or receiver
 prevents the match.

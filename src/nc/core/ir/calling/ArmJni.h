@@ -50,6 +50,18 @@ public:
      */
     static MemoryLocation getReturnValueLocation(const Convention &convention, QChar kind);
 
+    /**
+     * Computes where the arguments are, according to AAPCS64 and the base variant
+     * of AAPCS. JNI uses the latter for armeabi-v7a, too.
+     *
+     * \param[in]  convention   Calling convention.
+     * \param[in]  kinds        One letter per argument.
+     * \param[out] result       Locations of the arguments.
+     *
+     * \return False if the convention does not describe all of them.
+     */
+    static bool getLayout(const Convention &convention, const QString &kinds, std::vector<MemoryLocation> &result);
+
     /** Letter for the type of the return value. Null if it is unknown. */
     QChar returnKind() const { return returnKind_; }
 

@@ -113,6 +113,13 @@ CallHook::CallHook(const Convention *convention, const CallSignature *signature,
         }
 
         if (signature->returnValue()) {
+            // The callee does not preserve the rest of the register either.
+            if (const auto *access = signature->returnValue()->asMemoryLocationAccess()) {
+                const auto whole = convention->getReturnValueLocationCovering(access->memoryLocation());
+                if (whole && whole.size() > access->memoryLocation().size()) {
+                    statements.push_back(std::make_unique<Touch>(std::make_unique<MemoryLocationAccess>(whole), Term::KILL));
+                }
+            }
             auto clone = signature->returnValue()->clone();
             returnValueTerms_[signature->returnValue().get()] = clone.get();
             addReturnValueWrite(std::move(clone));
