@@ -71,7 +71,8 @@ def pe(*, bits=64, padding=True, reloc=False):
 
 
 def run(binary, *args, error=False):
-    result = subprocess.run([binary, *args], capture_output=True, encoding="utf-8", timeout=60)
+    # A sanitizer build on a busy computer can need a minute for a large program.
+    result = subprocess.run([binary, *args], capture_output=True, encoding="utf-8", timeout=300)
     assert result.returncode == int(error), (args, result)
     if error:
         assert result.stderr.startswith("nocode:"), result
