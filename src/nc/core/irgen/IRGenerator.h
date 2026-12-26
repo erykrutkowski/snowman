@@ -60,6 +60,8 @@ namespace ir {
 
     namespace dflow {
         class Dataflow;
+        class DataflowAnalyzer;
+        class ReachingDefinitions;
     }
 }
 
@@ -404,13 +406,16 @@ private:
      * \param[out] results      Left hand sides of the assignments that compute the value.
      * \param[in]  lowPart      Whether the location can be the low part of what an assignment writes.
      * \param[in]  before       A statement of the basic block, if the value is needed before this one.
+     * \param[out] arguments    Registers whose value at the entry of the function is a possible one, or
+     *                          nullptr if there must be no such register.
      *
      * \return False if the value can come from somewhere else.
      */
     bool findDefinitions(const ir::MemoryLocation &location, const ir::BasicBlock *basicBlock,
                          const Predecessors &predecessors, std::vector<const ir::Term *> &direct,
                          std::vector<const ir::Term *> &results, bool lowPart,
-                         const ir::Statement *before = nullptr);
+                         const ir::Statement *before = nullptr,
+                         std::vector<ir::MemoryLocation> *arguments = nullptr);
 
     /**
      * Computes the values in a basic block, up to the given statement.
@@ -419,6 +424,25 @@ private:
      * \param     dataflow Dataflow where the values must be stored.
      */
     void executeUntil(const ir::Statement *last, ir::dflow::Dataflow &dataflow) const;
+
+    /**
+     * Computes the values in several basic blocks. After a call, only those of
+     * the preserved registers and the definitions known before are kept.
+     *
+     * \param[in] path             Basic blocks in the order of their execution.
+     * \param[in] knownDefinitions Definitions reaching the first basic block.
+     * \param     analyzer         Analyzer that stores the values.
+     */
+    void executePath(const std::vector<ir::BasicBlock *> &path, const ir::dflow::ReachingDefinitions &knownDefinitions,
+                     ir::dflow::DataflowAnalyzer &analyzer) const;
+
+    /**
+     * Finds the targets of the remaining jumps through tables whose index has a
+     * known value.
+     *
+     * \return True if there were such jumps.
+     */
+    bool computeConstantJumps();
 
     /**
      * \param[in] index     Valid pointer to a term.
@@ -496,7 +520,14 @@ private:
      *
      * \return True if this is the address after the last instruction of the function with the jump.
      */
-    bool isFunctionEnd(ByteAddr address, const ir::Jump *jump) const;
+    bool isFunctionEnd(ByteAddr address, const ir::Jump *jump);
+
+    /**
+     * \param address Address in the image.
+     *
+     * \return True if an instruction ends at this address.
+     */
+    bool isCodeEnd(ByteAddr address) const;
 
     /**
      * Guesses which entries belong to a jump table.
@@ -509,7 +540,7 @@ private:
      * \return Number of valid entries.
      */
     std::size_t getJumpTableSize(const std::vector<ByteAddr> &entries, std::size_t maxSize, const ir::Jump *jump,
-                                 const Predecessors &predecessors) const;
+                                 const Predecessors &predecessors);
 
     /**
      * \param address       Address of code that nothing leads to.
