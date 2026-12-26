@@ -5,8 +5,9 @@ accesses in random combinations. Clang builds it for ARM at several levels of
 optimization. The recovered pseudocode and the original C then run on the build
 host with the same inputs. The ARM code itself is never executed. With --numbers
 the programs also use the bits of floating-point numbers as integers.
+For arm and thumb, the C++ compiler must be able to build 32-bit x86 programs.
 
-  random_programs.py nocode llvm-bin c++ out [--seeds=0-9] [--target=arm64] [--levels=O0,O2] [--numbers]
+  random_programs.py nocode llvm-bin c++ out [--seeds=0-9] [--target=arm64,arm,thumb] [--levels=O0,O2] [--numbers]
 """
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -22,8 +23,9 @@ from semantics import PRELUDE
 
 TARGETS = {
     "arm64": ["--target=aarch64-linux-android24"],
-    "arm": ["--target=armv7a-linux-androideabi24", "-marm"],
-    "thumb": ["--target=armv7a-linux-androideabi24", "-mthumb"],
+    # Integer NEON instructions stay assembly on 32-bit ARM.
+    "arm": ["--target=armv7a-linux-androideabi24", "-mcpu=cortex-a15", "-mfpu=vfpv3-d16", "-marm"],
+    "thumb": ["--target=armv7a-linux-androideabi24", "-mcpu=cortex-a15", "-mfpu=vfpv3-d16", "-mthumb"],
 }
 LEVELS = ("O0", "O1", "O2", "O3", "Os", "Oz")
 WORDS = ("uint32_t", "int32_t", "uint64_t", "int64_t")
@@ -289,6 +291,20 @@ int main() {
 """
 
 
+# With 32-bit pointers and the same alignment of 64-bit values as on ARM.
+HOST32 = ["-m32", "-msse2", "-mfpmath=sse", "-malign-double"]
+RUNTIME32 = """
+static void *__return_address() { return nullptr; }
+static void *memset(void *p, int value, size_t size) { return std::memset(p, value, size); }
+static void *__aeabi_memset(void *p, size_t size, int value) { return std::memset(p, value, size); }
+static void *__aeabi_memclr(void *p, size_t size) { return std::memset(p, 0, size); }
+#define __aeabi_memset4 __aeabi_memset
+#define __aeabi_memset8 __aeabi_memset
+#define __aeabi_memclr4 __aeabi_memclr
+#define __aeabi_memclr8 __aeabi_memclr
+"""
+
+
 def adapt(text, program):
     """A main function that calls both versions of every function."""
     body = []
@@ -312,6 +328,8 @@ def adapt(text, program):
             kind, register = re.fullmatch(r"(.*?)([a-z]+\d+)", parameter).groups()
             kind = kind.replace("struct ", "recovered::")
             bank, index = re.fullmatch(r"([a-z]+)(\d+)", register).groups()
+            if bank == "a":
+                index = int(index) - 1  # The n-th argument is on the stack.
             values = double if bank in "ds" else general
             # An unused argument can leave a gap. Its value does not matter.
             value = values[int(index)] if int(index) < len(values) else "0"
@@ -325,9 +343,14 @@ def adapt(text, program):
     return MAIN.replace("BODY", "\n    ".join(body)).replace("ELEMENTS", str(ELEMENTS))
 
 
-def recovered(text):
+def recovered(text, wide):
     """Give every function its own frame, and its registers any initial value."""
     text = re.sub(r"^(\w.*\) \{)$", r"\1 alignas(16) unsigned char frame__[2048];", text, flags=re.M)
+    if not wide:
+        text = re.sub(r"^\w.*\b(memset|__aeabi_mem\w+)\(.*\);$", "", text, flags=re.M)
+        # Without optimizations, the branches of a switch on a constant are
+        # dead code. Nothing shows which function they belong to.
+        return RUNTIME32 + re.sub(r'\bgoto (0x[0-9a-f]+|"\?\?\?");', "__builtin_exit(3);", text)
     # Clang can call memset to initialize an array.
     return re.sub(r"^\w[\w ]*\**(memset\([^)]*(\bx0), [^)]*(\b[wx]1), [^)]*(\bx2)\));$",
                   r"static void *\1 { return std::memset((void *)\2, (int)\3, (size_t)\4); }", text, flags=re.M)
@@ -336,7 +359,8 @@ def recovered(text):
 def check(cli, tools, cxx, root, seed, target, level, ubsan, kind):
     out = root / f"{seed}-{target}-{level}{'-numbers' if kind is Numbers else ''}"
     out.mkdir(parents=True, exist_ok=True)
-    program = kind(seed, target == "arm64", target == "arm64")
+    wide = target == "arm64"
+    program = kind(seed, wide, wide)
     source = program.source()
     (out / "program.c").write_text("#include <stdint.h>\n" + source, encoding="utf-8")
     try:
@@ -344,19 +368,21 @@ def check(cli, tools, cxx, root, seed, target, level, ubsan, kind):
                 "-fno-stack-protector", "-c", out / "program.c", "-o", out / "program.o")
     except subprocess.TimeoutExpired:
         return "skipped", ["Clang does not finish"]
-    command(tools / "ld.lld", "-shared", out / "program.o", "-o", out / "program.so")
+    command(tools / "ld.lld", "-shared", *([] if wide else ["-Bsymbolic"]), out / "program.o", "-o", out / "program.so")
     text = run(cli, out / "program.so")
     (out / "program.cpp").write_text(text, encoding="utf-8")
     opaque = re.findall(r'__asm__\("([^"]*)"\);', text)
     if opaque:
         return "assembly", sorted(set(opaque))
     prelude = re.sub(r"static void \*__zero_stack_offset.*", "#define __zero_stack_offset() ((void *)(frame__ + 1024))", PRELUDE)
+    if not wide:
+        prelude = re.sub(r'^(using u?int128_t|#include "neon.h").*$', "", prelude, flags=re.M)
     (out / "main.cpp").write_text("\n".join([
-        prelude, "#include <cstdio>\n#include <cstring>", "namespace original {", source, "}",
-        "namespace recovered {", recovered(text), "}", adapt(text, program)]), encoding="utf-8")
+        prelude, "#include <cstdio>\n#include <cstdlib>\n#include <cstring>", "namespace original {", source, "}",
+        "namespace recovered {", recovered(text, wide), "}", adapt(text, program)]), encoding="utf-8")
     options = ["-fsanitize=undefined", "-fno-sanitize=alignment", "-fno-sanitize-recover=all"] if ubsan else []
     # The recovered types are guesses, so an integer can become a pointer.
-    result = subprocess.run([cxx, "-std=c++20", "-O1", "-w", "-fpermissive", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", *options, "-iquote", FIXTURES, out / "main.cpp",
+    result = subprocess.run([cxx, "-std=c++20", "-O1", "-w", "-fpermissive", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", *([] if wide else HOST32), *options, "-iquote", FIXTURES, out / "main.cpp",
                              "-o", out / "main"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
                             env={**os.environ, "LC_ALL": "C"})
     if result.returncode:

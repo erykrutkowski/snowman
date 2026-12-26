@@ -65,6 +65,24 @@ if(NC_TEST_LLVM_DIR AND Python3_EXECUTABLE)
         add_test(NAME arm-structure COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/arm_structure.py"
             $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-structure"
             $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+        # The recovered 32-bit code runs as a 32-bit program of the build host.
+        include(CheckCXXSourceCompiles)
+        set(CMAKE_REQUIRED_FLAGS -m32)
+        set(CMAKE_REQUIRED_LIBRARIES -m32)
+        check_cxx_source_compiles("#include <cstdio>\nint main() { return std::puts(\"\") < 0; }" NC_TEST_HOST32)
+        unset(CMAKE_REQUIRED_FLAGS)
+        unset(CMAKE_REQUIRED_LIBRARIES)
+        include(ProcessorCount)
+        ProcessorCount(processors)
+        if(NC_TEST_HOST32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i[3-6]86")
+            # The first seeds are arbitrary, the others found mistakes.
+            add_test(NAME arm-random COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/random_programs.py"
+                $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/arm-random"
+                --target=arm,thumb --seeds=3000-3005,3009,3013,3016,3027,3069,3079,3084,3086,3098
+                $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
+            # It starts one thread per processor.
+            set_tests_properties(arm-random PROPERTIES PROCESSORS "${processors}")
+        endif()
         # The checksums from QEMU are a part of the fixtures. With QEMU itself
         # the test also proves that they are still right.
         find_program(NC_TEST_QEMU_ARM qemu-arm)
@@ -100,8 +118,6 @@ if(NC_ENABLE_ARM64 AND Python3_EXECUTABLE)
             $<TARGET_FILE:nocode> "${NC_TEST_LLVM_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/random-numbers"
             --seeds=0-3,7,12,14,16,267,358 --numbers $<$<BOOL:${ENABLE_SANITIZER}>:--ubsan>)
         # These tests start one thread per processor.
-        include(ProcessorCount)
-        ProcessorCount(processors)
         set_tests_properties(arm64-random arm64-random-numbers PROPERTIES PROCESSORS "${processors}")
     endif()
 endif()
