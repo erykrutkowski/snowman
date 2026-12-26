@@ -337,6 +337,15 @@ begin hints
     add x0, x0, x1
 end hints
 
+/* XPACLRI removes the signature from X30. This address has none. */
+begin strip_signature
+    mov x5, x30
+    and x30, x1, #0xffffffff
+    hint #7
+    add x0, x30, x0
+    mov x30, x5
+end strip_signature
+
 .macro float name, insn:vararg
 begin \name
     scvtf d0, w0

@@ -128,7 +128,7 @@ void Instruction::print(QTextStream &out) const {
     if (const char *marker = entryMarker()) {
         out << marker;
     } else if (isAuthentication()) {
-        out << (encoding() == 0xd50323bf ? "autiasp" : "autibsp");
+        out << (encoding() == 0xd50323bf ? "autiasp" : encoding() == 0xd50323ff ? "autibsp" : "xpaclri");
     } else if (decoded_) {
         CapstoneInstruction::print(out);
     } else if (isCtz()) {

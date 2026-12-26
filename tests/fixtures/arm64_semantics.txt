@@ -140,6 +140,7 @@ exclusive_byte 9cb8032758e29215
 exclusive_pair 28b4475b03d24c2f
 exclusive_compare c7e632d01a7fe089
 hints 7291c75fbab8641d
+strip_signature 85cc531dbab8641d
 fadd_d b2b451698782e105
 fmsub_d e08e5a9ac5c93576
 fnmul_d f1ab32395c066be9

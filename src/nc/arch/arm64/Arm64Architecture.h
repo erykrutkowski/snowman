@@ -32,8 +32,10 @@ public:
     // The bundled Capstone predates FEAT_CSSC. Match only CTZ W/X.
     bool isCtz() const { return (encoding() & 0x7ffffc00) == 0x5ac01800; }
     const char *entryMarker() const;
-    // AUTIASP and AUTIBSP.
-    bool isAuthentication() const { return encoding() == 0xd50323bf || encoding() == 0xd50323ff; }
+    // AUTIASP, AUTIBSP and XPACLRI.
+    bool isAuthentication() const {
+        return encoding() == 0xd50323bf || encoding() == 0xd50323ff || encoding() == 0xd50320ff;
+    }
     // Branches with pointer authentication, atomic memory operations and
     // LDAPR also came later. NDK libraries select them at run time.
     bool isAuthenticatedBranch() const;
